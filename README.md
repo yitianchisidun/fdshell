@@ -2,21 +2,22 @@
 
 Windows x64 原生运维工作台。把终端、数据库、消息和容器放在同一窗口，按连接管理凭据、只读保护与本机 MCP 授权。
 
-[下载 0.1.61 安装包](https://github.com/yitianchisidun/fdshell/releases/download/v0.1.61/fdshell-0.1.61-x64.msi) · [所有下载与校验值](https://github.com/yitianchisidun/fdshell/releases/latest) · [版本说明](CHANGELOG.md) · [开发指南](docs/01-stack.md)
+[下载 0.1.62 安装包](https://github.com/yitianchisidun/fdshell/releases/download/v0.1.62/fdshell-0.1.62-x64.msi) · [所有下载与校验值](https://github.com/yitianchisidun/fdshell/releases/latest) · [版本说明](CHANGELOG.md) · [开发指南](docs/01-stack.md)
 
 ## 选择版本
 
 | 文件 | 适用场景 |
 | --- | --- |
-| `fdshell-0.1.61-x64.msi` | 首次安装或原位升级。包含容器工具，安装到当前账户 |
-| `fdshell-0.1.61-windows-x64-portable.zip` | 免安装，完整解压后启动 `fdshell.exe` |
-| `fdshell-0.1.61-windows-x64-core.zip` | 精简便携版。只需要终端、数据库或消息功能时可选 |
-| `fdshell-0.1.61-windows-x64-docker-tools.zip` | 为同版本精简包补齐容器命令行工具，解压到主程序所在目录 |
+| `fdshell-0.1.62-x64.msi` | 首次安装或原位升级。包含容器工具，安装到当前账户 |
+| `fdshell-0.1.62-offline-x64.msi` | 含达梦专用运行时，适合离线部署。与标准安装包二选一 |
+| `fdshell-0.1.62-windows-x64-portable.zip` | 免安装，完整解压后启动 `fdshell.exe` |
+| `fdshell-0.1.62-windows-x64-core.zip` | 精简便携版。只需要终端、数据库或消息功能时可选 |
+| `fdshell-0.1.62-windows-x64-docker-tools.zip` | 为同版本精简包补齐容器命令行工具，解压到主程序所在目录 |
 
-本次构建未做代码签名。下载后用 PowerShell 核对文件，结果应与同一发布页的 `SHA256SUMS-0.1.61.txt` 一致。
+本次构建未做代码签名。下载后用 PowerShell 核对文件，结果应与同一发布页的 `SHA256SUMS-0.1.62.txt` 一致。
 
 ```powershell
-Get-FileHash .\fdshell-0.1.61-x64.msi -Algorithm SHA256
+Get-FileHash .\fdshell-0.1.62-x64.msi -Algorithm SHA256
 ```
 
 升级前先保存草稿并退出应用。安装版与便携版使用同一份当前用户数据，卸载不会删除连接库。进入 **应用设置 → 版本信息** 可手动检查更新。启用自动检查后，应用启动约 10 秒后检查一次，正常间隔 6 小时。发现新正式版后显示更新提示，由你决定是否下载安装。0.1.61 起，常规检查直接读取公开发布页的最新标签，无需 GitHub 登录。无法核对安装包摘要时仍可查看发布说明。
@@ -35,7 +36,7 @@ Get-FileHash .\fdshell-0.1.61-x64.msi -Algorithm SHA256
 | [Docker](docs/13-docker.md) | 查找镜像与标签、部署容器、打开交互终端、查看日志和资源趋势、使用 Compose |
 | [MCP 与审计](docs/09-agent-security.md) | 按连接启用、按范围审批，查看操作记录和在线客户端 |
 
-SSH 需要系统 OpenSSH 客户端。首次连接应通过可信渠道核实主机指纹。达梦需要 JDK 17 或更新版本，按[驱动安装说明](docs/14-review.md)单独配置。容器工作区需要可访问的 Docker Engine。程序不附带数据库、消息服务器或容器引擎。
+SSH 需要系统 OpenSSH 客户端。首次连接应通过可信渠道核实主机指纹。达梦已内置官方 JDBC 驱动，优先使用本机 Java 17+。没有兼容 Java 时，仅在首次连接达梦时自动准备专用运行时（约 32 MiB）。离线便携环境可将同一发布页的 `fdshell-dm-runtime-17.0.21.1_2-x64.zip` 原样放在 `fdshell.exe` 旁，详见[达梦连接](docs/14-review.md)。容器工作区需要可访问的 Docker Engine。程序不附带数据库、消息服务器或容器引擎。
 
 ## 编辑与显示
 

@@ -76,7 +76,12 @@ impl Client {
         let approve = async {
             if let Some(scopes) = grant {
                 let pending = session.pending().ok_or("no prompt")?;
-                assert_eq!(pending.need, Scope::Snapshot);
+                let expected = match name {
+                    SUMMARY => Scope::Snapshot,
+                    SQL => Scope::Inspect,
+                    _ => return Err("unexpected first tool"),
+                };
+                assert_eq!(pending.need, expected);
                 assert!(session.decide(&pending, Some((scopes, 15))));
             } else {
                 assert!(session.pending().is_none())
@@ -241,6 +246,22 @@ async fn sql_dm_tls_rpc() -> Check {
     p.set_dm_store_pass(&secret("FDSHELL_DM_KEYSTORE_PASSWORD_FILE")?)?;
     let pass = secret("FDSHELL_DM35")?;
     p.set_password(pass.trim())?;
+    // MCP can be the first consumer on a machine with no system Java.
+    // Verify provisioning through a scoped RPC before any direct connection.
+    let mut first = Client::open()?;
+    first.access.refresh(std::slice::from_ref(&p), |_| None);
+    let items = first.discover().await?;
+    let output = first
+        .call(
+            SQL,
+            json!({"connectionId":items[0]["connectionId"],"command":"time"}),
+            Some(vec![Scope::Inspect]),
+            true,
+        )
+        .await?;
+    assert!(!output.is_empty() && !output.contains(&p.user));
+    first.audited("fdshell_sql_inspect(time)", p.id, true, "执行完成")?;
+    drop(first);
     let mut link = adapter::sql_link(&p, pass.trim()).await?;
     let table = format!("A000RPC_{:016X}", getrandom::u64().map_err(|_| "rand")?);
     let crate::catalog::Link::Dm(db) = &mut link else {

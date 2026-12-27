@@ -8,11 +8,11 @@
                   DowngradeErrorMessage="已安装更高版本的 [ProductName]。" />
     <Binary Id="UpgradeHelper" SourceFile="$(var.UpgradeHelper)" />
     <CustomAction Id="RestorePrevious" BinaryRef="UpgradeHelper" Execute="rollback" Impersonate="yes"
-                  ExeCommand='restore "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+                  ExeCommand='restore "old-[PREVIOUSRUNTIME]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
     <CustomAction Id="StagePrevious" BinaryRef="UpgradeHelper" Execute="deferred" Impersonate="yes"
-                  ExeCommand='stage "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+                  ExeCommand='stage "old-[PREVIOUSRUNTIME]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
     <CustomAction Id="CommitUpgrade" BinaryRef="UpgradeHelper" Execute="commit" Impersonate="yes"
-                  ExeCommand='commit "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+                  ExeCommand='commit "old-[PREVIOUSRUNTIME]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
     <CustomAction Id="RestoreRemoval" BinaryRef="UpgradeHelper" Execute="rollback" Impersonate="yes"
                   ExeCommand='uninstall-restore "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
     <CustomAction Id="StageRemoval" BinaryRef="UpgradeHelper" Execute="deferred" Impersonate="yes"
@@ -46,6 +46,10 @@
       <RegistrySearch Id="PreviousDesktop" Root="HKCU" Key="Software\$(var.Name)\Installer"
                       Name="Desktop" Type="raw" Bitness="always64" />
     </Property>
+    <Property Id="PREVIOUSRUNTIME" Secure="yes">
+      <RegistrySearch Id="FindOfflineImage" Root="HKCU" Key="Software\$(var.Name)\Installer"
+                      Name="OfflineRuntime" Type="raw" Bitness="always64" />
+    </Property>
     <Property Id="INSTALLFOLDER" Secure="yes" />
     <Property Id="PREVIOUSFOLDER" Secure="yes">
       <RegistrySearch Id="FindInstallFolder" Root="HKCU" Key="Software\$(var.Name)\Installer"
@@ -62,6 +66,7 @@
             <RegistryValue Root="HKCU" Key="Software\$(var.Name)\Installer" Name="Path"
                            Type="string" Value="[INSTALLFOLDER]" />
             <File Id="Executable" Source="$(var.Executable)" Name="fdshell.exe" Vital="yes" />
+            <File Id="DamengLicense" Source="$(var.Bin)\dameng-LICENSE.txt" />
             <File Id="Images" Source="$(var.Bin)\image-LICENSE.txt" />
             <File Id="Devicon" Source="$(var.Bin)\devicon-LICENSE.txt" />
             <File Id="EguiGlass" Source="$(var.Bin)\egui-glass-LICENSE.txt" />
@@ -77,6 +82,13 @@
             <File Id="Winsafe" Source="$(var.Bin)\winsafe-LICENSE.txt" />
             <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
           </Component>
+          <?ifdef Runtime?>
+          <Component Id="RuntimeImage" Guid="$(var.RuntimeGuid)">
+            <RegistryValue Root="HKCU" Key="Software\$(var.Name)\Installer" Name="OfflineRuntime"
+                           Type="string" Value="$(var.RuntimeName)" KeyPath="yes" />
+            <File Id="DmRuntime" Source="$(var.Runtime)" />
+          </Component>
+          <?endif?>
         </Directory>
       </Directory>
     </StandardDirectory>
@@ -98,6 +110,9 @@
     </StandardDirectory>
     <Feature Id="Main" Title="$(var.Name)" Level="1">
       <ComponentRef Id="Application" />
+      <?ifdef Runtime?>
+      <ComponentRef Id="RuntimeImage" />
+      <?endif?>
       <ComponentRef Id="Menu" />
       <ComponentRef Id="Desktop" />
     </Feature>

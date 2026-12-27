@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import winreg
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -102,9 +103,15 @@ def run(wix):
         # Packaging can refresh bin/fdshell.exe during a maintenance test.
         exe = Path(shutil.copyfile(ROOT / "bin/fdshell.exe", root / "fdshell.exe"))
         expected_hash = digest(exe)
-        one = build(wix, root / "a", test_id, executable=exe)
-        two = build(wix, root / "b", test_id, executable=exe)
-        fault = build(wix, root / "rollback", test_id, executable=exe, test_rollback=True)
+        offline = any((ROOT / "dist").glob("fdshell-dm-runtime-*.zip"))
+        # Only the three isolated package builds can overlap. MSI actions stay serial.
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            builds = (
+                pool.submit(build, wix, root / "a", test_id, executable=exe),
+                pool.submit(build, wix, root / "b", test_id, executable=exe, offline=offline),
+                pool.submit(build, wix, root / "rollback", test_id, executable=exe, test_rollback=True),
+            )
+            one, two, fault = (task.result() for task in builds)
         installer = Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"
 
         warnings = []
@@ -125,6 +132,9 @@ def run(wix):
             if any(marker in details for code in ("1926", "1909")
                    for marker in (f"1: {code} ", f"错误 {code}", f"警告 {code}", f"Warning {code}", f"Error {code}")):
                 warnings.append((action, package.parent.name, options))
+                for line in details.splitlines():
+                    if "1926" in line or "1909" in line:
+                        print(line[:260])
             if result.returncode:
                 raise RuntimeError(f"MSI {action} returned {result.returncode}, sample {name}")
 
@@ -134,7 +144,8 @@ def run(wix):
             assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
             assert digest(path / "fdshell.exe") == expected_hash
             notices = {f.name for f in (ROOT / "bin").glob("*-LICENSE.txt")}
-            assert {"egui-glass-LICENSE.txt", "mqtt-LICENSE.txt", "queue-LICENSE.txt", "docker-LICENSE.txt"} <= notices
+            assert not list(path.glob("fdshell-dm-runtime-*.zip"))
+            assert {"dameng-LICENSE.txt", "egui-glass-LICENSE.txt", "mqtt-LICENSE.txt", "queue-LICENSE.txt", "docker-LICENSE.txt"} <= notices
             assert {f.name for f in path.glob("*-LICENSE.txt")} == notices
             for notice in notices:
                 assert digest(path / notice) == digest(ROOT / "bin" / notice)
@@ -147,6 +158,10 @@ def run(wix):
             print("PASS interrupted replacement restores the previous executable")
             apply("/i", two)
             active = two
+            if offline:
+                [runtime] = path.glob("fdshell-dm-runtime-*.zip")
+                assert digest(runtime) == digest(ROOT / "dist" / runtime.name)
+                print("PASS upgrade to offline edition, verified runtime ZIP")
             assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
             assert digest(path / "fdshell.exe") == expected_hash
             assert other.read_text(encoding="ascii") == "retain"
@@ -172,8 +187,13 @@ def run(wix):
             assert digest(custom / "fdshell.exe") == expected_hash
             notice = custom / "image-LICENSE.txt"
             notice.unlink()
+            if offline:
+                [image] = custom.glob("fdshell-dm-runtime-*.zip")
+                image.unlink()
             apply("/i", two, "REINSTALL=ALL", "REINSTALLMODE=amus")
             assert digest(notice) == digest(ROOT / "bin" / notice.name)
+            if offline:
+                assert digest(image) == digest(ROOT / "dist" / image.name)
             apply("/i", two, "REINSTALL=Main", "REINSTALLMODE=amus")
             apply("/fs", two)
             assert start.is_file(), "Missing start menu shortcut after repair"
@@ -181,7 +201,13 @@ def run(wix):
             apply("/fa", two)
             assert start.is_file()
             assert (custom / "fdshell.exe").exists() and not path.exists()
-            apply("/i", two, "REMOVE=Main")
+            if offline:
+                apply("/i", one)
+                active = one
+                assert not image.exists() and not installed(name, "OfflineRuntime")
+                assert digest(custom / "fdshell.exe") == expected_hash
+                print("PASS switching back to standard removes only the managed runtime")
+            apply("/i", active, "REMOVE=Main")
             assert not installed(name)
         finally:
             if installed(name):

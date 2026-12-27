@@ -2040,26 +2040,53 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "TLS は無効です。信頼できるネットワークでのみ使用してください。",
             "TLS is off. Use trusted networks only.",
         ],
-        "缺少达梦 JDBC 驱动" => [
-            "缺少達夢 JDBC 驅動程式",
-            "DM JDBC ドライバーがありません",
-            "Missing DM JDBC driver",
+        "内置驱动 · JDBC 8.1.5.45" => [
+            "內建驅動程式 · JDBC 8.1.5.45",
+            "内蔵ドライバー · JDBC 8.1.5.45",
+            "Built-in driver · JDBC 8.1.5.45",
+        ],
+        "优先使用本机 Java 17+。缺少时，首次连接会自动准备专用运行时，联网下载约 32 MiB。" => {
+            [
+                "優先使用本機 Java 17+。若缺少，首次連線會自動準備專用執行環境，線上下載約 32 MiB。",
+                "ローカルの Java 17 以降を優先します。ない場合は初回接続時に専用ランタイムを準備します。ダウンロードは約 32 MiB です。",
+                "Uses local Java 17+ when available. Otherwise, the first connection prepares a private runtime (about 32 MiB online).",
+            ]
+        }
+        "离线环境请使用离线安装包，或将运行时压缩包放在程序旁。" => [
+            "離線時請使用離線安裝包，或將執行環境壓縮包放在程式旁。",
+            "オフラインの場合はオフライン版を使うか、アプリと同じ場所にランタイムの ZIP を置いてください。",
+            "Offline, use the offline installer or place the runtime ZIP next to the app.",
+        ],
+        "无法释放内置达梦驱动，请检查本机目录权限和磁盘空间。" => [
+            "無法解壓內建達夢驅動程式，請檢查本機目錄權限和磁碟空間。",
+            "DM ドライバーを展開できません。書き込み権限と空き容量を確認してください。",
+            "Cannot extract the DM driver. Check permissions and disk space.",
+        ],
+        "无法获取达梦运行时，请检查网络或使用离线安装包。" => [
+            "無法取得達夢執行環境，請檢查網路或使用離線安裝包。",
+            "DM ランタイムを取得できません。ネットワークを確認するかオフライン版を使ってください。",
+            "Cannot download the DM runtime. Check the network or use the offline installer.",
+        ],
+        "达梦运行时校验失败，请重新获取官方离线安装包。" => [
+            "達夢執行環境驗證失敗，請重新取得官方離線安裝包。",
+            "DM ランタイムの検証に失敗しました。オフライン版を再取得してください。",
+            "DM runtime verification failed. Get a fresh offline installer.",
+        ],
+        "无法准备达梦运行时，请检查本机目录权限和磁盘空间。" => [
+            "無法準備達夢執行環境，請檢查本機目錄權限和磁碟空間。",
+            "DM ランタイムを準備できません。書き込み権限と空き容量を確認してください。",
+            "Cannot prepare the DM runtime. Check permissions and disk space.",
+        ],
+        "无法启动达梦运行时，请检查本机 Java 或使用离线安装包。" => [
+            "無法啟動達夢執行環境，請檢查本機 Java 或使用離線安裝包。",
+            "DM ランタイムを起動できません。Java を確認するかオフライン版を使ってください。",
+            "Cannot start the DM runtime. Check Java or use the offline installer.",
         ],
         "安装目录" => ["安裝目錄", "インストール先", "Installation folder"],
-        "请安装或校验达梦驱动，运行 scripts/install_dm_driver.ps1。" => [
-            "請執行 scripts/install_dm_driver.ps1 安裝或驗證達夢驅動。",
-            "scripts/install_dm_driver.ps1 で DM ドライバーをインストールまたは検証してください。",
-            "Run scripts/install_dm_driver.ps1 to install or verify the DM driver.",
-        ],
         "请分批复制自动生成和手动指定自增值的行。" => [
             "請分批複製自動產生和手動指定識別值的列。",
             "自動採番と手入力の行を別々にコピーしてください。",
             "Copy rows with generated and explicit identity values separately.",
-        ],
-        "达梦需要完整 Java 17 或更高版本，请检查 JAVA_HOME。" => [
-            "達夢需要完整 Java 17 或以上版本，請檢查 JAVA_HOME。",
-            "Java 17 以降の完全版が必要です。JAVA_HOME を確認してください。",
-            "DM requires a full Java 17 or later. Check JAVA_HOME.",
         ],
         "达梦登录失败，请检查地址、账号和密码。" => [
             "達夢登入失敗，請檢查位址、帳號和密碼。",

@@ -10,8 +10,6 @@ type Pending = crate::task::Task<(u128, Option<String>)>;
 pub(crate) struct Check {
     pub(super) connection_page: usize,
     pending: Option<Pending>,
-    dm_probe: Option<crate::task::Task<bool>>,
-    dm_installed: Option<bool>,
     dm_picker: Option<crate::files::picker::Selection>,
     dm_preview: Option<Zeroizing<String>>,
     pub(super) pem: Option<crate::task::Task<Option<Zeroizing<String>>>>,
@@ -29,51 +27,14 @@ impl Check {
         };
     }
     pub(super) fn invalidate_input(&mut self) {
-        let driver = (self.dm_probe.take(), self.dm_installed.take());
         let picker = self.dm_picker.take();
         self.reset_form();
         self.dm_picker = picker;
-        (self.dm_probe, self.dm_installed) = driver;
     }
-    // This only detects absence. The adapter verifies the driver hash before use.
-    pub(super) fn dm_driver(&mut self, ui: &mut Ui, rt: &Runtime) {
-        let jar = crate::catalog::dm::JAR;
-        let folder = "fdshell/drivers";
-        if self.dm_installed.is_none() && self.dm_probe.is_none() {
-            self.dm_probe = Some(crate::task::Task::start(
-                rt,
-                ui.ctx(),
-                "缺少达梦 JDBC 驱动",
-                async move {
-                    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
-                        return Ok(false);
-                    };
-                    let path = std::path::PathBuf::from(base).join(folder).join(jar);
-                    Ok(tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file()))
-                },
-            ));
-        }
-        if let Some(result) = self.dm_probe.as_mut().and_then(crate::task::Task::poll) {
-            self.dm_installed = Some(result.unwrap_or(false));
-            self.dm_probe = None;
-        }
-        let title = if self.dm_installed == Some(false) {
-            egui::RichText::new(l("缺少达梦 JDBC 驱动")).color(ui.visuals().warn_fg_color)
-        } else {
-            egui::RichText::new(format!("{}  ·  JDBC  ·  Java 17+", l("驱动")))
-        };
-        crate::ui::theme::disclosure(title).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.caption(l("安装目录"));
-                ui.monospace(r"%LOCALAPPDATA%\fdshell\drivers");
-                if super::icon_button(ui, "copy-path", l("复制"), vec2(26., 26.)).clicked() {
-                    ui.ctx().copy_text(r"%LOCALAPPDATA%\fdshell\drivers".into());
-                }
-            });
-            ui.monospace(jar);
-            ui.caption(l(
-                "请安装或校验达梦驱动，运行 scripts/install_dm_driver.ps1。",
-            ));
+    pub(super) fn dm_driver(ui: &mut Ui) {
+        crate::ui::theme::disclosure(egui::RichText::new(l("内置驱动 · JDBC 8.1.5.45"))).show(ui, |ui| {
+            ui.caption(l("优先使用本机 Java 17+。缺少时，首次连接会自动准备专用运行时，联网下载约 32 MiB。"));
+            ui.caption(l("离线环境请使用离线安装包，或将运行时压缩包放在程序旁。"));
         });
     }
     pub(super) fn dm_tls(&mut self, ui: &mut Ui, p: &mut Profile) {
@@ -285,9 +246,6 @@ impl Check {
         if stop {
             self.pending = None;
             return;
-        }
-        if p.driver == "dm" {
-            self.dm_installed = None;
         }
         let mut profile = p.clone();
         if profile.name.trim().is_empty() {

@@ -483,7 +483,7 @@ impl Desktop {
                         }
                         if dm {
                             self.check.dm_tls(ui, p);
-                            self.check.dm_driver(ui, &self.runtime);
+                            super::check::Check::dm_driver(ui);
                         } else if p.tls {
                             ui.caption(tr(
                                 z,

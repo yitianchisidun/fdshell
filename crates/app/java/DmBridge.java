@@ -62,6 +62,15 @@ public final class DmBridge {
                 try (ResultSet rs = ps.executeQuery()) {
                     ResultSetMetaData md = rs.getMetaData();
                     int n = md.getColumnCount();
+                    if (op == 5) {
+                        // Result metadata for a zero-row projection, never table data.
+                        out.writeInt(0); out.writeInt(n);
+                        for (int i=1;i<=n;i++) {
+                            write(md.getColumnName(i));
+                            out.writeInt(md.isAutoIncrement(i) ? 1 : 0);
+                        }
+                        return;
+                    }
                     int[] types = new int[n];
                     out.writeInt(0); out.writeInt(n);
                     for (int i=0;i<n;i++) {

@@ -302,13 +302,33 @@ impl Request {
                     db,
                     entry: Some(self.event(target, "取消执行", false)),
                 };
-                let outcome = tokio::select! {
-                    biased;
-                    _=revision.changed()=>("取消执行",Err(EXPIRED)),
-                    _=grant.ended()=>("取消执行",Err(consent::ENDED)),
-                    r=tokio::time::timeout(Duration::from_secs(15),tool.execute(p.clone(),line))=>match r{
-                        Ok(output)=>("执行完成",output),
-                        Err(_)=>("执行超时",Err(EXECUTION_TIMEOUT))
+                // A cold DM runtime may need a download. Keep that wait
+                // cancellable without extending the execution budget of any tool.
+                let ready = if p.driver == "dm" {
+                    tokio::select! {
+                        biased;
+                        _ = revision.changed() => Err(EXPIRED),
+                        _ = grant.ended() => Err(consent::ENDED),
+                        prepared = crate::catalog::dm::prepare_runtime() => prepared.map_err(|_| {
+                            "RUNTIME_UNAVAILABLE: check the DM runtime or use the offline installer."
+                        }),
+                    }
+                } else {
+                    Ok(())
+                };
+                let outcome = if let Err(reason) = ready {
+                    ("取消执行", Err(reason))
+                } else if !grant.valid() {
+                    ("取消执行", Err(consent::ENDED))
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = revision.changed() => ("取消执行", Err(EXPIRED)),
+                        _ = grant.ended() => ("取消执行", Err(consent::ENDED)),
+                        r = tokio::time::timeout(Duration::from_secs(15), tool.execute(p.clone(), line)) => match r {
+                            Ok(output) => ("执行完成", output),
+                            Err(_) => ("执行超时", Err(EXECUTION_TIMEOUT)),
+                        }
                     }
                 };
                 guard.entry = None;

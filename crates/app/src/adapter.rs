@@ -144,6 +144,14 @@ const SQL_TEST: &str = "数据库未返回预期的测试结果。";
 const SSH_TEST: &str = "SSH 未能确认登录，请检查主机信任、账号与认证方式。";
 const TIMEOUT: &str = "操作超时，请检查网络和服务器状态。";
 
+fn connection_budget(p: &Profile) -> Duration {
+    if p.driver == "dm" {
+        crate::catalog::dm::SESSION_TIMEOUT
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
 /// Validate a draft without saving it, browsing metadata or opening a session.
 pub(crate) async fn test_connection(
     p: &Profile,
@@ -153,7 +161,7 @@ pub(crate) async fn test_connection(
     if !p.valid() {
         return Err("目标无效，请编辑连接。");
     }
-    timeout(Duration::from_secs(10), async {
+    timeout(connection_budget(p), async {
         let valid = match p.driver.as_str() {
             "dm" => crate::catalog::dm::Session::open(p, secret)
                 .await?
@@ -215,9 +223,16 @@ pub(crate) async fn run(p: &Profile, secret: &str, tcp: bool, key: String) -> An
     if !p.valid() {
         return Err("目标无效，请编辑连接。");
     }
-    timeout(Duration::from_secs(10), request(p, secret, tcp, key))
-        .await
-        .map_err(|_| TIMEOUT)?
+    timeout(
+        if tcp {
+            Duration::from_secs(10)
+        } else {
+            connection_budget(p)
+        },
+        request(p, secret, tcp, key),
+    )
+    .await
+    .map_err(|_| TIMEOUT)?
 }
 pub(crate) async fn list_databases(
     p: &Profile,
@@ -227,7 +242,7 @@ pub(crate) async fn list_databases(
     if !p.valid() || !p.database.is_empty() {
         return Err("目标无效，请编辑连接。");
     }
-    timeout(Duration::from_secs(10), async {
+    timeout(connection_budget(p), async {
         let link = match p.driver.as_str() {
             "postgres" | "mysql" | "dm" => sql_link(p, secret).await?,
             _ => return Err("请选择支持的数据库。"),

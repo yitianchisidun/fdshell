@@ -1,39 +1,21 @@
 //! DM8 JDBC process scoped to one authenticated Link. No TCP listener.
+mod runtime;
 use super::{FAIL, FIELDS, Result, TableMeta, ident};
 use crate::Profile;
 use sha2::{Digest, Sha256};
 use std::{env, path::PathBuf, process::Stdio};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout},
 };
-pub(crate) const JAR: &str = "DmJdbcDriver8-8.1.5.45.jar";
-const BRIDGE: &[(&str, &[u8])] = &[
-    (
-        "DmBridge.class",
-        include_bytes!(concat!(env!("OUT_DIR"), "/DmBridge.class")),
-    ),
-    (
-        "DmTls.class",
-        include_bytes!(concat!(env!("OUT_DIR"), "/DmTls.class")),
-    ),
-    (
-        "DmSocket.class",
-        include_bytes!(concat!(env!("OUT_DIR"), "/DmSocket.class")),
-    ),
-    (
-        "DmGreeting.class",
-        include_bytes!(concat!(env!("OUT_DIR"), "/DmGreeting.class")),
-    ),
-    (
-        "DmProvider.class",
-        include_bytes!(concat!(env!("OUT_DIR"), "/DmProvider.class")),
-    ),
-];
-pub(super) const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const JDBC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dm.jar"));
+const BRIDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dm-bridge.jar"));
+// Includes the bounded first-use runtime download. The actual database
+// handshake retains its own independent twenty second deadline.
+pub(crate) const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
 const TLS_ERROR: &str = "达梦安全连接失败，请检查加密模式、证书、主机名和登录凭据。";
-const DRIVER: &str = "请安装或校验达梦驱动，运行 scripts/install_dm_driver.ps1。";
-const JVM: &str = "达梦需要完整 Java 17 或更高版本，请检查 JAVA_HOME。";
+const DRIVER: &str = "无法释放内置达梦驱动，请检查本机目录权限和磁盘空间。";
+const JVM: &str = "无法启动达梦运行时，请检查本机 Java 或使用离线安装包。";
 const IO: &str = "达梦连接中断，请刷新核实操作结果。";
 const DENIED: &str = "达梦操作失败，请检查权限、约束和数据格式。";
 const LARGE: &str = "结果过大，请缩小范围。";
@@ -44,62 +26,31 @@ pub(crate) struct Session {
     output: Box<BufReader<ChildStdout>>,
     pub schema: String,
 }
-fn java() -> Result<PathBuf> {
-    let path = env::var_os("PATH").unwrap_or_default();
-    let dirs = env::split_paths(&path)
-        .filter(|p| p.is_absolute())
-        .collect::<Vec<_>>();
-    env::var_os("JAVA_HOME")
-        .map(|p| PathBuf::from(p).join("bin"))
-        .into_iter()
-        .chain(
-            dirs.iter()
-                .filter(|d| d.join("javac.exe").is_file())
-                .cloned(),
-        )
-        .chain(dirs.iter().cloned())
-        .map(|dir| dir.join("java.exe"))
-        .find(|p| p.is_absolute() && p.is_file())
-        .ok_or(JVM)
-}
 fn digest(b: &[u8]) -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
 }
-fn launch() -> Result<Child> {
+/// Keep first-use provisioning outside a short SQL execution deadline. This
+/// latch never authorizes a JVM. Session::open rechecks the image on each use.
+pub(crate) async fn prepare_runtime() -> Result<()> {
+    static READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    READY
+        .get_or_try_init(|| async { runtime::java().await.map(|_| ()) })
+        .await
+        .copied()
+}
+
+fn launch(java: PathBuf) -> Result<Child> {
     let dir = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or(DRIVER)?).join("fdshell/drivers");
-    let jar = dir.join(JAR);
-    let hash = Sha256::digest(std::fs::read(&jar).map_err(|_| DRIVER)?);
-    if digest(&hash) != "551cbdb59142af00841828a8737cbeae29bcb306db8e026686b580ae01b240db" {
-        return Err(DRIVER);
-    }
     let mut hash = Sha256::new();
-    for (_, data) in BRIDGE {
-        hash.update(data);
-    }
+    hash.update(Sha256::digest(JDBC));
+    hash.update(BRIDGE);
     let classes = dir.join(format!("bridge-{}", digest(&hash.finalize())));
     std::fs::create_dir_all(&classes).map_err(|_| JVM)?;
-    for &(name, data) in BRIDGE {
-        let class = classes.join(name);
-        if !class.exists() {
-            let tmp = classes.join(format!("{}.tmp", getrandom::u64().map_err(|_| JVM)?));
-            std::fs::write(&tmp, data).map_err(|_| JVM)?;
-            if std::fs::rename(&tmp, &class).is_err() {
-                let _ = std::fs::remove_file(tmp);
-            }
-        }
-        if std::fs::read(class).map_err(|_| JVM)? != data {
-            return Err(JVM);
-        }
-    }
-    let mut cmd = Command::new(java()?);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    cmd.env_clear();
-    for key in ["SYSTEMROOT", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"] {
-        if let Some(v) = env::var_os(key) {
-            cmd.env(key, v);
-        }
-    }
+    let jar = classes.join("dm.jar");
+    runtime::install(&jar, JDBC)?;
+    let bridge = classes.join("dm-bridge.jar");
+    runtime::install(&bridge, BRIDGE)?;
+    let mut cmd = runtime::command(&java);
     cmd.current_dir(&dir)
         .args([
             "-Xmx192m",
@@ -108,7 +59,7 @@ fn launch() -> Result<Child> {
             "-Dfile.encoding=UTF-8",
             "-cp",
         ])
-        .arg(env::join_paths([classes, jar]).map_err(|_| JVM)?)
+        .arg(env::join_paths([bridge, jar]).map_err(|_| JVM)?)
         .arg("DmBridge")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -119,11 +70,6 @@ fn launch() -> Result<Child> {
 }
 impl Session {
     pub(crate) async fn open(p: &Profile, secret: &str) -> Result<Self> {
-        tokio::time::timeout(SESSION_TIMEOUT, Self::authenticate(p, secret))
-            .await
-            .map_err(|_| IO)?
-    }
-    async fn authenticate(p: &Profile, secret: &str) -> Result<Self> {
         let store_pass = if p.tls {
             let profile = p.clone();
             Some(
@@ -145,7 +91,21 @@ impl Session {
         {
             return Err(FAIL);
         }
-        let mut child = tokio::task::spawn_blocking(launch)
+        let java = runtime::java().await?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            Self::login(p, secret, java, store_pass),
+        )
+        .await
+        .map_err(|_| IO)?
+    }
+    async fn login(
+        p: &Profile,
+        secret: &str,
+        java: PathBuf,
+        store_pass: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<Self> {
+        let mut child = tokio::task::spawn_blocking(move || launch(java))
             .await
             .map_err(|_| JVM)??;
         let mut c = Self {
@@ -219,7 +179,7 @@ impl Session {
     }
     async fn request(&mut self, op: u8, sql: &str, args: &[(Option<&str>, bool)]) -> Result<()> {
         self.input.write_u8(op).await.map_err(|_| IO)?;
-        if op < 2 {
+        if op < 2 || op == 5 {
             self.write(Some(sql)).await?;
             self.input
                 .write_i32(args.len() as i32)
@@ -312,7 +272,7 @@ impl Session {
         };
         args.extend(edge);
         let sql = format!(
-            "SELECT OWNER FROM (SELECT DISTINCT OWNER FROM ALL_OBJECTS UNION SELECT USER FROM DUAL UNION SELECT NAME FROM SYS.SYSOBJECTS WHERE TYPE$='SCH' AND PID=TO_NUMBER(SYS_CONTEXT('USERENV','SESSION_USERID'))) D WHERE 1=1 {filter} {cond} ORDER BY OWNER {dir} LIMIT 201"
+            "SELECT OWNER FROM (SELECT OWNER FROM ALL_OBJECTS UNION SELECT USER FROM DUAL UNION SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE='SCH' AND OWNER=USER) D WHERE 1=1 {filter} {cond} ORDER BY OWNER {dir} LIMIT 201"
         );
         Ok(self
             .rows(&sql, &args)
@@ -381,15 +341,39 @@ pub(super) async fn columns(c: &mut Session, t: &Table) -> Result<Vec<Values>> {
     if t.schema != c.schema {
         return Err(FAIL);
     }
-    let mut rows=c.rows("SELECT a.COLUMN_NAME,a.DATA_TYPE,COALESCE(a.DATA_PRECISION,NULLIF(a.CHAR_LENGTH,0),a.DATA_LENGTH),a.DATA_SCALE,a.NULLABLE,k.POSITION,a.DATA_DEFAULT,cc.COMMENTS,BITAND(sc.INFO2,1),a.VIRTUAL_COLUMN,a.CHAR_LENGTH
+    let mut rows=c.rows("SELECT a.COLUMN_NAME,a.DATA_TYPE,COALESCE(a.DATA_PRECISION,NULLIF(a.CHAR_LENGTH,0),a.DATA_LENGTH),a.DATA_SCALE,a.NULLABLE,k.POSITION,a.DATA_DEFAULT,cc.COMMENTS,0,a.VIRTUAL_COLUMN,a.CHAR_LENGTH
  FROM ALL_TAB_COLS a
  LEFT JOIN (SELECT i.OWNER,i.TABLE_NAME,i.COLUMN_NAME,i.POSITION FROM ALL_CONSTRAINTS p JOIN ALL_CONS_COLUMNS i ON p.OWNER=i.OWNER AND p.CONSTRAINT_NAME=i.CONSTRAINT_NAME WHERE p.CONSTRAINT_TYPE='P') k ON k.OWNER=a.OWNER AND k.TABLE_NAME=a.TABLE_NAME AND k.COLUMN_NAME=a.COLUMN_NAME
  LEFT JOIN ALL_COL_COMMENTS cc ON cc.OWNER=a.OWNER AND cc.TABLE_NAME=a.TABLE_NAME AND cc.COLUMN_NAME=a.COLUMN_NAME
- LEFT JOIN ALL_OBJECTS o ON o.OWNER=a.OWNER AND o.OBJECT_NAME=a.TABLE_NAME AND o.OBJECT_TYPE='TABLE'
- LEFT JOIN SYS.SYSCOLUMNS sc ON sc.ID=o.OBJECT_ID AND sc.NAME=a.COLUMN_NAME
  WHERE a.OWNER=? AND a.TABLE_NAME=? AND a.HIDDEN_COLUMN='NO' ORDER BY a.COLUMN_ID",&[&t.schema,&t.name]).await?;
     if rows.is_empty() || rows.len() > FIELDS {
         return Err(UNSUPPORTED);
+    }
+    // Ordinary accounts cannot read SYS.SYSCOLUMNS. Ask the driver for
+    // identity flags without retrieving any records. Fail closed on DDL drift.
+    if t.base {
+        let sql = format!(
+            "SELECT * FROM {}.{} WHERE 1=0",
+            ident(&t.schema, true)?,
+            ident(&t.name, true)?
+        );
+        c.request(5, &sql, &[]).await?;
+        let n = c.int().await?;
+        if !(0..=FIELDS as i32).contains(&n) {
+            return Err(LARGE);
+        }
+        let mut matches = n as usize == rows.len();
+        for i in 0..n as usize {
+            let name = c.read().await?;
+            let auto = c.int().await?;
+            if let Some(row) = rows.get_mut(i) {
+                matches &= name.is_some() && name == row[0];
+                row[8] = Some(auto.to_string());
+            }
+        }
+        if !matches {
+            return Err(UNSUPPORTED);
+        }
     }
     // ALL_TAB_COLS on DM8 exposes JSON storage as a flagged BLOB. Normalize
     // before preview, edits, export and migration choose their wire format.

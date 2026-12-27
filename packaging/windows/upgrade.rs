@@ -37,6 +37,15 @@ fn run() -> io::Result<()> {
     let action = op.to_str().ok_or(io::ErrorKind::InvalidInput)?;
     let uninstall = action.starts_with("uninstall-");
     let repair = action.starts_with("repair-");
+    let previous = mode.as_deref().and_then(|m| m.strip_prefix("old-"));
+    if repair && previous.is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mode = if previous.is_some() {
+        None
+    } else {
+        mode.as_deref()
+    };
     if repair != mode.is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -45,15 +54,25 @@ fn run() -> io::Result<()> {
         .or_else(|| action.strip_prefix("repair-"))
         .unwrap_or(action);
     let directory = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    let names = &[
-        "fdshell.exe",
-        "image-LICENSE.txt",
-        "devicon-LICENSE.txt",
-        "rfd-LICENSE.txt",
-        "quick-xml-LICENSE.txt",
-        "futures-util-LICENSE.txt",
-        "winsafe-LICENSE.txt",
-    ];
+    // Freeze the WiX file list at build time. Never infer ownership from
+    // directory contents or trust a list supplied at installation time.
+    let names: Vec<_> = env!("FDSHELL_MSI_FILES").split(';').collect();
+    // When changing editions the old MSI removes its runtime component.
+    // Protect only the registered archive, never a user-provided offline ZIP.
+    if let Some(old) = previous.filter(|s| !s.is_empty() && !names.contains(s)) {
+        if !old.starts_with("fdshell-dm-runtime-")
+            || !old.ends_with("-x64.zip")
+            || old.len() > 100
+            || !old
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let target = directory.join(old);
+        let backup = directory.join(format!(".{old}-{id}.rollback"));
+        transfer(&target, &backup, action, true)?;
+    }
     // Only stage files the engine will actually recreate. /fs touches links alone.
     let files = if mode.as_ref().is_some_and(|m| !m.contains('a')) {
         &names[..0]

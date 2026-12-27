@@ -6,6 +6,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=assets/update.ico");
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=../../queuebridge");
+    println!("cargo:rerun-if-changed=../../scripts/dm_bundle.py");
+    println!("cargo:rerun-if-changed=../../bin/dameng-LICENSE.txt");
     println!("cargo:rerun-if-changed=java/DmBridge.java");
     println!("cargo:rerun-if-changed=java/DmTls.java");
     if !Command::new("javac")
@@ -16,6 +18,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .success()
     {
         return Err("DM JDBC bridge build failed".into());
+    }
+    let driver = PathBuf::from(env::var("OUT_DIR")?).join("dm.jar");
+    if !Command::new("python")
+        .args(["../../scripts/dm_bundle.py", "--driver"])
+        .arg(&driver)
+        .status()?
+        .success()
+    {
+        return Err("Unable to verify DM JDBC driver".into());
     }
     let bridge = PathBuf::from(env::var("OUT_DIR")?).join("queuebridge.exe");
     if !Command::new("go")

@@ -138,6 +138,9 @@ func execute(in io.Reader) (out result) {
 	if dec.Decode(&q) != nil {
 		return result{Error: "input"}
 	}
+	if q.Driver == "dm-runtime" {
+		return dmRuntime(q)
+	}
 	if q.Driver == "release" {
 		return publicRelease(q)
 	}
