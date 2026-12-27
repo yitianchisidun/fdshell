@@ -1,0 +1,156 @@
+//! The journal owns two independent random keys. Only opaque equality tags
+//! are indexed. Neither raw client strings nor tool arguments enter this layer.
+use super::{ACTIONS, CLIENTS, COMMANDS, Entry, SERVICES, client_parts, label, ordinal};
+use crate::storage::Key;
+use rusqlite::{Connection, Error, Result, Row, params, types::Value};
+use std::time::{Duration, UNIX_EPOCH};
+use zeroize::Zeroizing;
+
+const BODY: &[u8] = b"fdshell/audit/v3/body";
+const INDEX: &[u8] = b"fdshell/audit/v3/index";
+pub(super) const COLUMNS: [&str; 7] = [
+    "client", "session", "target", "service", "action", "command", "ok",
+];
+pub(super) const TABLE: &str = "CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id>0),
+    payload BLOB NOT NULL CHECK(length(payload)=92),
+    client BLOB NOT NULL, session BLOB NOT NULL, target BLOB NOT NULL,
+    service BLOB NOT NULL, action BLOB NOT NULL, command BLOB NOT NULL, ok BLOB NOT NULL
+) STRICT";
+pub(super) const KEYS: &str = "CREATE TABLE protection (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    body BLOB NOT NULL CHECK(length(body) BETWEEN 1 AND 4096),
+    idx BLOB NOT NULL CHECK(length(idx) BETWEEN 1 AND 4096),
+    proof BLOB NOT NULL CHECK(length(proof)=44)
+) STRICT";
+const BAD: Error = Error::InvalidQuery;
+type Fields = [i64; 8];
+
+pub(super) struct Keys {
+    body: Key,
+    index: Key,
+}
+impl Keys {
+    pub(super) fn create(db: &Connection) -> Result<Self> {
+        let (body, wrapped) = Key::generate(BODY).map_err(|_| BAD)?;
+        let (index, idx) = Key::generate(INDEX).map_err(|_| BAD)?;
+        let proof = body
+            .seal(&index.search_tag(255, 0).map_err(|_| BAD)?, BODY)
+            .map_err(|_| BAD)?;
+        db.execute(
+            "INSERT INTO protection VALUES(1,?,?,?)",
+            params![wrapped, idx, proof],
+        )?;
+        Ok(Self { body, index })
+    }
+    pub(super) fn load(db: &Connection) -> Result<Self> {
+        db.query_row(
+            "SELECT body,idx,proof FROM protection WHERE id=1",
+            [],
+            |r| {
+                let body = Key::restore(r.get_ref(0)?.as_blob()?, BODY).map_err(|_| BAD)?;
+                let index = Key::restore(r.get_ref(1)?.as_blob()?, INDEX).map_err(|_| BAD)?;
+                let proof = body.open(r.get_ref(2)?.as_blob()?, BODY).map_err(|_| BAD)?;
+                if proof.as_slice() != index.search_tag(255, 0).map_err(|_| BAD)? {
+                    return Err(BAD);
+                }
+                Ok(Self { body, index })
+            },
+        )
+    }
+    pub(super) fn tag(&self, column: &str, value: i64) -> Result<Value> {
+        let i = COLUMNS.iter().position(|&c| c == column).ok_or(BAD)?;
+        Ok(Value::Blob(
+            self.index
+                .search_tag(i as u8, value)
+                .map_err(|_| BAD)?
+                .to_vec(),
+        ))
+    }
+    pub(super) fn insert(&self, db: &Connection, id: i64, event: &Entry) -> Result<()> {
+        let (client, session) = client_parts(&event.client);
+        let fields: Fields = [
+            i64::try_from(
+                event
+                    .at
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| BAD)?
+                    .as_millis(),
+            )
+            .map_err(|_| BAD)?,
+            client as i64,
+            session.unwrap_or(0),
+            event
+                .target
+                .map(|v| i64::try_from(v).ok().filter(|v| *v > 0).ok_or(BAD))
+                .transpose()?
+                .unwrap_or(0),
+            ordinal(SERVICES, event.service)? as i64,
+            ordinal(ACTIONS, event.action)? as i64,
+            event
+                .command
+                .map(|c| ordinal(COMMANDS, c).map(|v| v as i64))
+                .transpose()?
+                .unwrap_or(-1),
+            i64::from(event.ok),
+        ];
+        let mut bytes = Zeroizing::new([0; 64]);
+        for (out, n) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(fields) {
+            out.copy_from_slice(&n.to_le_bytes());
+        }
+        let payload = self
+            .body
+            .seal(&*bytes, &id.to_le_bytes())
+            .map_err(|_| BAD)?;
+        let mut args = vec![Value::Integer(id), Value::Blob(payload)];
+        for (column, n) in COLUMNS.iter().zip(&fields[1..]) {
+            args.push(self.tag(column, *n)?);
+        }
+        db.prepare_cached("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)")?
+            .execute(rusqlite::params_from_iter(args))?;
+        Ok(())
+    }
+    pub(super) fn decode(&self, r: &Row<'_>) -> Result<(u64, Entry)> {
+        let id: u64 = r.get(0)?;
+        let bytes = self
+            .body
+            .open(r.get_ref(1)?.as_blob()?, &id.to_le_bytes())
+            .map_err(|_| BAD)?;
+        if bytes.len() != 64 {
+            return Err(BAD);
+        }
+        let mut fields: Fields = [0; 8];
+        for (n, part) in fields.iter_mut().zip(bytes.as_chunks::<8>().0) {
+            *n = i64::from_le_bytes(*part);
+        }
+        for (i, n) in fields[1..].iter().enumerate() {
+            if r.get_ref(i + 2)?.as_blob()?
+                != self.index.search_tag(i as u8, *n).map_err(|_| BAD)?
+            {
+                return Err(BAD);
+            }
+        }
+        let [ms, client, session, target, service, action, command, ok] = fields;
+        let name = label(CLIENTS, client as usize)?;
+        Ok((
+            id,
+            Entry {
+                at: UNIX_EPOCH
+                    .checked_add(Duration::from_millis(ms as u64))
+                    .ok_or(BAD)?,
+                client: if session > 0 {
+                    format!("{name} #{session}")
+                } else {
+                    name.to_owned()
+                },
+                target: (target > 0).then_some(target as u64),
+                service: label(SERVICES, service as usize)?,
+                action: label(ACTIONS, action as usize)?,
+                command: (command >= 0)
+                    .then(|| label(COMMANDS, command as usize))
+                    .transpose()?,
+                ok: ok == 1,
+            },
+        ))
+    }
+}

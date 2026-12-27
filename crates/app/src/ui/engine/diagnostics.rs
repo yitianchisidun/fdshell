@@ -1,0 +1,314 @@
+use super::*;
+pub(super) fn bucket(s: &str) -> usize {
+    match s {
+        "running" => 1,
+        "paused" => 2,
+        "exited" | "created" => 3,
+        _ => 4,
+    }
+}
+pub(super) fn status(s: &str) -> &str {
+    match s {
+        "running" => l("运行中"),
+        "paused" => l("已暂停"),
+        "exited" => l("已退出"),
+        "created" => l("已创建"),
+        "dead" => l("异常"),
+        "restarting" => l("重启中"),
+        "removing" => l("移除中"),
+        _ => s,
+    }
+}
+pub(super) fn counts(rows: &[Item]) -> [usize; 5] {
+    let mut counts = [rows.len(), 0, 0, 0, 0];
+    for r in rows {
+        counts[bucket(&r.kind)] += 1;
+    }
+    counts
+}
+pub(super) fn overview(ui: &mut Ui, counts: &[usize; 5], current: &mut usize) {
+    let pal = theme::colors(ui);
+    let labels = [l("全部"), l("运行中"), l("已暂停"), l("未运行"), l("其他")];
+    let colors = [pal.heading, pal.success, pal.warn, pal.muted, pal.failure];
+    let n = if counts[4] == 0 && *current != 4 {
+        4
+    } else {
+        5
+    };
+    Frame::NONE
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            ui.columns(n, |cols| {
+                for (i, col) in cols.iter_mut().enumerate() {
+                    let (rect, hit) = col.allocate_exact_size(
+                        vec2(col.available_width(), 54.),
+                        egui::Sense::click(),
+                    );
+                    let selected = *current == i;
+                    let painter = col.painter();
+                    theme::tile(col, rect, &hit, selected);
+                    painter.text(
+                        egui::pos2(rect.center().x, rect.top() + 16.),
+                        egui::Align2::CENTER_CENTER,
+                        counts[i],
+                        egui::FontId::proportional(17.),
+                        colors[i],
+                    );
+                    painter.text(
+                        egui::pos2(rect.center().x, rect.top() + 38.),
+                        egui::Align2::CENTER_CENTER,
+                        labels[i],
+                        egui::FontId::proportional(12.),
+                        pal.heading,
+                    );
+                    if selected {
+                        painter.hline(
+                            rect.shrink(6.).x_range(),
+                            rect.bottom() - 1.,
+                            egui::Stroke::new(2_f32, pal.indicator),
+                        );
+                    }
+                    hit.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            col.is_enabled(),
+                            selected,
+                            labels[i],
+                        )
+                    });
+                    if hit
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *current = i;
+                    }
+                }
+            });
+        });
+}
+#[derive(Default)]
+pub(super) struct Logs {
+    query: String,
+    issues: bool,
+    matches: crate::search::Rows<bool>,
+    lines: Vec<(std::ops::Range<usize>, bool)>,
+}
+pub(super) fn issue(s: &str) -> bool {
+    [
+        "error",
+        "fatal",
+        "panic",
+        "warn",
+        "exception",
+        "failed",
+        "错误",
+        "警告",
+    ]
+    .iter()
+    .any(|k| s.contains(k))
+}
+impl Logs {
+    pub(super) fn invalidate(&mut self) {
+        self.matches = Default::default();
+        self.lines.clear();
+    }
+
+    fn filter(&mut self, text: &str) -> bool {
+        let lines = &mut self.lines;
+        self.matches.update(&self.query, self.issues, |hits| {
+            let needle = self.query.to_lowercase();
+            let mut offset = 0;
+            lines.clear();
+            for (i, part) in text.split_inclusive('\n').enumerate() {
+                // Match str::lines for CRLF, blank rows and an unterminated tail.
+                let line = part.lines().next().unwrap_or_default();
+                let lower = line.to_lowercase();
+                let highlight = issue(&lower);
+                lines.push((offset..offset + line.len(), highlight));
+                if (!self.issues || highlight) && lower.contains(&needle) {
+                    hits.push(i);
+                }
+                offset += part.len();
+            }
+        })
+    }
+
+    pub(super) fn show(&mut self, ui: &mut Ui, text: &str) {
+        ui.horizontal_wrapped(|ui| {
+            ui.allocate_ui(vec2((ui.available_width() - 154.).max(134.), 28.), |ui| {
+                search_box(ui, &mut self.query, l("搜索日志"), "", 28.)
+            });
+            theme::checkbox(ui, &mut self.issues, l("仅警告和错误"));
+        });
+        self.filter(text);
+        let pal = theme::colors(ui);
+        let count = self.lines.len();
+        let rows = self.matches.indices();
+        ui.horizontal(|ui| {
+            ui.caption(format!("{} / {}", rows.len(), count));
+            if ui
+                .add_enabled_ui(!rows.is_empty(), |ui| {
+                    icon_button(ui, "copy", l("复制筛选结果"), vec2(24., 24.)).clicked()
+                })
+                .inner
+            {
+                ui.ctx().copy_text(
+                    rows.iter()
+                        .map(|&i| &text[self.lines[i].0.clone()])
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
+            }
+        });
+        if rows.is_empty() {
+            ui.caption(l("暂无数据"));
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt("docker-log")
+            .auto_shrink([false, true])
+            .stick_to_bottom(self.query.is_empty())
+            .show(ui, |ui| {
+                for &i in rows {
+                    let n = i + 1;
+                    let (range, highlight) = &self.lines[i];
+                    let s = &text[range.clone()];
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui(vec2(31., 16.), |ui| {
+                            ui.set_width(31.);
+                            ui.caption(n.to_string());
+                        });
+                        ui.add(
+                            egui::Label::new(RichText::new(s).monospace().color(if *highlight {
+                                pal.warn
+                            } else {
+                                pal.ink
+                            }))
+                            .wrap()
+                            .selectable(true),
+                        );
+                    });
+                }
+            });
+    }
+}
+// Parse argv only. No implicit shell, variable expansion, pipes or redirects.
+pub(super) fn argv(text: &str) -> Option<String> {
+    let text = text.trim();
+    let args = if text.starts_with('[') {
+        serde_json::from_str::<Vec<String>>(text).ok()?
+    } else {
+        let mut a = vec![];
+        let mut word = String::new();
+        let mut quoted = None;
+        let mut started = false;
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if quoted == Some(c) {
+                quoted = None;
+            } else if c == '\\'
+                && quoted != Some('\'')
+                && chars.peek().is_some_and(|n| {
+                    *n == '"'
+                        || *n == '\\'
+                        || (quoted.is_none() && (*n == '\'' || n.is_whitespace()))
+                })
+            {
+                word.push(chars.next()?);
+                started = true;
+            } else if quoted.is_none() && matches!(c, '\'' | '"') {
+                quoted = Some(c);
+                started = true;
+            } else if quoted.is_none() && c.is_whitespace() {
+                if started {
+                    a.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            } else {
+                word.push(c);
+                started = true;
+            }
+        }
+        if quoted.is_some() {
+            return None;
+        }
+        if started {
+            a.push(word);
+        }
+        a
+    };
+    if args.first()?.is_empty() || args.iter().any(|s| s.contains('\0')) {
+        return None;
+    }
+    serde_json::to_string(&args)
+        .ok()
+        .filter(|s| s.len() <= 8192)
+}
+#[test]
+fn log_index_preserves_line_numbers_and_invalidates_on_refresh() {
+    let mut w = Workspace::default();
+    w.record_detail("logs", "AB\r\n\nWARN\r\n错误".into());
+    assert!(w.logs.filter(&w.content));
+    assert_eq!(w.logs.matches.indices(), [0, 1, 2, 3]);
+    for (i, line) in w.content.lines().enumerate() {
+        assert_eq!(&w.content[w.logs.lines[i].0.clone()], line);
+    }
+    w.logs.issues = true;
+    assert!(w.logs.filter(&w.content));
+    assert_eq!(w.logs.matches.indices(), [2, 3]);
+    w.logs.query = "wArn".into();
+    assert!(w.logs.filter(&w.content));
+    assert_eq!(w.logs.matches.indices(), [2]);
+    assert!(!w.logs.filter(&w.content));
+    w.record_detail("logs", "AB\r\n\nINFO\r\n错误".into());
+    assert!(w.logs.filter(&w.content));
+    assert!(w.logs.matches.indices().is_empty());
+}
+#[test]
+fn resource_filters_skip_stable_frames_and_reset_on_same_size_refresh() {
+    let item = |name: &str, kind: &str| Item {
+        name: name.into(),
+        kind: kind.into(),
+        info: "DB / ready".into(),
+        key: "F012".into(),
+        ..Default::default()
+    };
+    let mut w = Workspace::default();
+    w.replace_rows(vec![item("API", "running"), item("服务Ö", "exited")]);
+    assert!(w.filter_rows());
+    assert_eq!(w.matches.indices(), [0, 1]);
+    for query in ["dB", "F012", "服务ö", "EXITED"] {
+        w.search = query.into();
+        assert!(w.filter_rows());
+        assert!(w.matches.indices().contains(&1));
+    }
+    w.state_filter = 3;
+    assert!(w.filter_rows());
+    assert_eq!(w.matches.indices(), [1]);
+    for _ in 0..1000 {
+        assert!(!w.filter_rows());
+    }
+    w.counts = Some(counts(&w.rows));
+    assert_eq!(w.counts, Some([2, 1, 0, 1, 0]));
+    w.replace_rows(vec![item("worker", "exited"), item("db", "paused")]);
+    assert!(w.counts.is_none());
+    assert_eq!(counts(&w.rows), [2, 0, 1, 1, 0]);
+    assert!(w.filter_rows());
+    assert_eq!(w.matches.indices(), [0]);
+    w.state_filter = 1;
+    assert!(w.filter_rows());
+    assert!(w.matches.indices().is_empty());
+}
+#[test]
+fn exec_uses_argv_without_implicit_shell() {
+    assert_eq!(
+        argv(r#"echo "two words" '' $HOME"#).as_deref(),
+        Some(r#"["echo","two words","","$HOME"]"#)
+    );
+    assert_eq!(
+        argv(r#"["busybox","df","-h"]"#).as_deref(),
+        Some(r#"["busybox","df","-h"]"#)
+    );
+    assert!(argv("echo 'open").is_none() && argv("[]").is_none() && argv("  ").is_none());
+}

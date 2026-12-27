@@ -1,0 +1,594 @@
+//! Render complete service workspaces against disposable local fixtures.
+//! Text and icon hit tests are constrained to visibly painted shapes.
+use super::*;
+use crate::ui::test_frame::Capture;
+use std::{env, path::PathBuf};
+
+type Check<T> = Result<T, Box<dyn std::error::Error>>;
+struct Screen {
+    ctx: egui::Context,
+    capture: Capture,
+    root: PathBuf,
+    clicks: usize,
+    shots: usize,
+}
+impl Screen {
+    fn new(rt: &Runtime, dark: bool) -> Check<Self> {
+        let ctx = scene();
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        let capture = Capture::new(rt, &ctx)?;
+        let root = PathBuf::from(env::var("FDSHELL_SERVICE_SHOTS")?);
+        Ok(Self {
+            ctx,
+            capture,
+            root,
+            clicks: 0,
+            shots: 0,
+        })
+    }
+    fn render(
+        &mut self,
+        events: Vec<egui::Event>,
+        paint: &mut impl FnMut(&mut Ui),
+        shot: Option<&str>,
+    ) -> Check<egui::FullOutput> {
+        let out = frame(&self.ctx, events, paint);
+        let path = shot.map(|name| self.root.join(format!("{name}.png")));
+        self.capture.push(&self.ctx, &out, path.as_deref())?;
+        Ok(out)
+    }
+    fn step(&mut self, key: &str, mut paint: impl FnMut(&mut Ui)) -> TestResult {
+        self.render(vec![], &mut paint, None)?;
+        if let Some(name) = key.strip_prefix('#') {
+            for _ in 0..10 {
+                self.render(vec![], &mut paint, None)?;
+            }
+            self.render(vec![], &mut paint, Some(name))?;
+            self.shots += 1;
+            return Ok(());
+        }
+        if let Some(text) = key.strip_prefix('=') {
+            self.render(vec![egui::Event::Text(text.to_owned())], &mut paint, None)?;
+            return Ok(());
+        }
+        if key.is_empty() {
+            return Ok(());
+        }
+        let out = self.render(vec![], &mut paint, None)?;
+        let icon = key.strip_prefix('@');
+        let symbol = if let Some(name) = icon {
+            // Ask the actual icon painter for the texture coordinates of this glyph.
+            let reference = frame(&scene(), vec![], |ui| {
+                let side = if name == "mqtt-options-large" {
+                    18.
+                } else {
+                    theme::ICON
+                };
+                crate::ui::icons::paint_glyph(
+                    ui,
+                    name.trim_end_matches("-large"),
+                    egui::Rect::from_min_size(egui::pos2(30., 30.), vec2(side, side)),
+                );
+            });
+            reference.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) => m.vertices.first().map(|v| v.uv),
+                _ => None,
+            })
+        } else {
+            None
+        };
+        let mut matches = out.shapes.iter().filter_map(|s| {
+            let pos = match &s.shape {
+                egui::Shape::Text(t)
+                    if icon.is_none()
+                        && (t.galley.text() == key.trim_start_matches('<')
+                            || key
+                                .strip_prefix('?')
+                                .is_some_and(|f| t.galley.text().contains(f))) =>
+                {
+                    t.pos + t.galley.size() * 0.5
+                }
+                egui::Shape::Mesh(m)
+                    if symbol.is_some() && m.vertices.first().map(|v| v.uv) == symbol =>
+                {
+                    m.calc_bounds().center()
+                }
+                _ => return None,
+            };
+            s.clip_rect.contains(pos).then_some(pos)
+        });
+        let pos = if key.starts_with('<') {
+            matches.min_by(|a, b| a.x.total_cmp(&b.x))
+        } else {
+            matches.next_back()
+        };
+        let Some(pos) = pos else {
+            self.render(vec![], &mut paint, Some("failure"))?;
+            return Err(format!("missing visible target {key}").into());
+        };
+        self.render(vec![egui::Event::PointerMoved(pos)], &mut paint, None)?;
+        for pressed in [true, false] {
+            self.render(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }],
+                &mut paint,
+                None,
+            )?;
+        }
+        self.clicks += 1;
+        Ok(())
+    }
+    fn report(&self, service: &str) {
+        eprintln!(
+            "verified {service}: {} clicks, {} PNG",
+            self.clicks, self.shots
+        );
+    }
+}
+
+fn resource() -> Check<String> {
+    let name = env::var("FDSHELL_SERVICE_FIXTURE")?;
+    if name.len() != 20
+        || !name.starts_with("lab-")
+        || !name[4..].bytes().all(|v| v.is_ascii_hexdigit())
+    {
+        return Err("isolated fixture required".into());
+    }
+    Ok(name)
+}
+
+#[test]
+fn queue_actions_fit_when_seeking_by_time() -> TestResult {
+    let rt = Runtime::new()?;
+    let ctx = scene();
+    let mut issues = Vec::new();
+    for lang in crate::locale::Language::ALL.into_iter().skip(1) {
+        lang.activate();
+        for driver in ["kafka", "rocketmq", "rabbitmq"] {
+            let mut p = fixture(driver, 1);
+            p.protect = false;
+            let mut w = Workspace {
+                started: true,
+                compose: true,
+                request: Request {
+                    op: driver.into(),
+                    target: "orders".into(),
+                    limit: 10,
+                    timestamp: 1800000000000,
+                    offset: -1,
+                    payload: TEMPLATE.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            w.history.push(
+                Message {
+                    body: b"hello".to_vec(),
+                    ..Default::default()
+                },
+                false,
+            );
+            w.history.select(1, 0);
+            let mut titles = vec![l("发布"), l("收起发布区")];
+            if w.rabbit() {
+                titles.push(label("requeue"));
+            } else {
+                titles.extend([l("读取"), l("查询积压")]);
+            }
+            for width in [420., 840., 1080., 1280., 1600.] {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 800.));
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| w.show(ui, &p, &rt));
+                    },
+                );
+                for title in &titles {
+                    let fits = out.shapes.iter().any(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == *title => s
+                            .clip_rect
+                            .intersect(screen)
+                            .expand(1.)
+                            .contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())),
+                        _ => false,
+                    });
+                    if !fits {
+                        issues.push(format!("{lang:?} {driver} {width} {title}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(issues.is_empty(), "{issues:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Loopback Redis only, scripts/test_service_views.py"]
+fn redis_service_views() -> TestResult {
+    let rt = Runtime::new()?;
+    let mut screen = Screen::new(&rt, false)?;
+    let mut p = fixture("redis", env::var("LOOP_PORT")?.parse()?);
+    p.id = 83;
+    p.database = "3".into();
+    let secret = Zeroizing::new(env::var("LOOP_PASS")?);
+    p.set_password(&secret)?;
+    let key = resource()?;
+    let mut link = rt.block_on(crate::keys::wire::connect(&p, &secret))?;
+    let c = &mut link.inner;
+    assert_eq!(rt.block_on(redis::cmd("DBSIZE").query_async::<u64>(c))?, 0);
+    rt.block_on(
+        redis::cmd("XADD")
+            .arg(&key)
+            .arg("*")
+            .arg("state")
+            .arg("online")
+            .query_async::<String>(c),
+    )?;
+    assert!(
+        rt.block_on(
+            redis::cmd("EXPIRE")
+                .arg(&key)
+                .arg(180)
+                .query_async::<bool>(c)
+        )?
+    );
+    let deadline = rt.block_on(redis::cmd("PEXPIRETIME").arg(&key).query_async::<i64>(c))?;
+    let mut app =
+        crate::Desktop::from_book(rt, &screen.ctx, None, Default::default(), String::new());
+    app.book.profiles.push(p.clone());
+    app.book.hide_preview = false;
+    app.open_console(p.id);
+    let draw = |app: &mut crate::Desktop, ui: &mut Ui| app.redis_console(ui, p.id);
+    for (verb, result) in [
+        ("XLEN", 1),
+        ("EXISTS", 1),
+        ("EXPIRETIME", (deadline + 500) / 1000),
+        ("PEXPIRETIME", deadline),
+    ] {
+        screen.step(&format!("={verb}"), |ui| draw(&mut app, ui))?;
+        if verb == "XLEN" {
+            screen.step("#redis-completion", |ui| draw(&mut app, ui))?;
+        }
+        screen.step(&format!("{verb} <key>"), |ui| draw(&mut app, ui))?;
+        screen.step(&format!("={key}"), |ui| draw(&mut app, ui))?;
+        screen.step(l("执行"), |ui| draw(&mut app, ui))?;
+        let start = Instant::now();
+        while app.consoles[&p.id].busy() {
+            app.poll_consoles(&screen.ctx);
+            assert!(start.elapsed() < Duration::from_secs(8));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let console = &app.consoles[&p.id];
+        assert_eq!(console.error, None);
+        assert_eq!(
+            console
+                .lines
+                .back()
+                .ok_or("missing Redis response")?
+                .reply
+                .as_str(),
+            result.to_string()
+        );
+    }
+    for cmd in [
+        "#redis-deadline",
+        &format!("=DEL {key}"),
+        l("执行"),
+        "#redis-denied",
+    ] {
+        screen.step(cmd, |ui| draw(&mut app, ui))?;
+    }
+    assert!(app.consoles[&p.id].error.is_some());
+    assert_eq!(
+        app.runtime
+            .block_on(redis::cmd("XLEN").arg(&key).query_async::<u64>(c))?,
+        1
+    );
+    for cmd in ["=HELP", l("执行"), "#redis-help", l("清空屏幕")] {
+        screen.step(cmd, |ui| draw(&mut app, ui))?;
+    }
+    assert!(app.consoles[&p.id].lines.is_empty());
+    app.close_console(p.id);
+    assert_eq!(
+        app.runtime
+            .block_on(redis::cmd("DEL").arg(&key).query_async::<u64>(c))?,
+        1
+    );
+    screen.report("redis");
+    Ok(())
+}
+
+#[test]
+#[ignore = "Disposable Mosquitto only, scripts/test_service_views.py"]
+fn mqtt_service_views() -> TestResult {
+    let rt = Runtime::new()?;
+    let mut screen = Screen::new(&rt, true)?;
+    let mut p = fixture(
+        "mqtt",
+        env::var("FDSHELL_MQTT_PORTS")?
+            .split(',')
+            .next()
+            .ok_or("port")?
+            .parse()?,
+    );
+    p.protect = false;
+    p.mqtt.as_mut().ok_or("settings")?.v5 = true;
+    let topic = format!("{}/sensor", resource()?);
+    let mut mqtt = super::super::super::Workspace::with_publish_template();
+    let mut steps = |w: &mut super::super::super::Workspace, keys: &[&str]| -> TestResult {
+        for key in keys {
+            screen.step(key, |ui| w.show(ui, &p, &rt))?;
+            let start = Instant::now();
+            loop {
+                w.poll(&screen.ctx, &p, &rt);
+                assert_eq!(w.error, "", "{key}");
+                if w.pending.is_none()
+                    && (w.session.is_none() || w.ready)
+                    && (*key != l("发布") || w.history.rows.len().is_multiple_of(2))
+                {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(8), "{key}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(())
+    };
+    steps(
+        &mut mqtt,
+        &[
+            l("遗嘱"),
+            l("启用遗嘱"),
+            "#mqtt-will",
+            l("启用遗嘱"),
+            l("遗嘱"),
+            l("连接"),
+        ],
+    )?;
+    assert!(mqtt.ready);
+    mqtt.filter = topic.clone();
+    steps(
+        &mut mqtt,
+        &[
+            l("订阅"),
+            "@mqtt-options-large",
+            "5 min",
+            l("属性"),
+            "JSON",
+            "#mqtt-properties",
+            l("请求与响应"),
+            "#mqtt-response",
+            "@dismiss",
+        ],
+    )?;
+    assert_eq!(mqtt.draft.expiry, 300);
+    assert_eq!(mqtt.draft.content_type, "application/json");
+    mqtt.draft.body = r#"{"reading":15,"voltage":212}"#.into();
+    steps(&mut mqtt, &[l("发布"), "@mqtt-pause"])?;
+    assert_eq!(mqtt.history.paused, Some(2));
+    mqtt.draft.body = r#"{"reading":18,"voltage":208}"#.into();
+    steps(&mut mqtt, &[l("发布"), "#mqtt-paused"])?;
+    assert_eq!(mqtt.history.counts(), [1, 1]);
+    steps(
+        &mut mqtt,
+        &[
+            "@mqtt-play",
+            &format!("{}  2", l("接收")),
+            "?reading\": 18",
+            l("格式化"),
+            "Base64",
+            "#mqtt-base64",
+            l("消息详情"),
+            "#mqtt-details",
+        ],
+    )?;
+    assert_eq!(mqtt.history.direction, Some(false));
+    assert_eq!(mqtt.history.mode, 2);
+    assert_eq!(
+        mqtt.history.rendered,
+        STANDARD.encode(br#"{"reading":18,"voltage":208}"#)
+    );
+    steps(
+        &mut mqtt,
+        &[
+            l("消息详情"),
+            "Base64",
+            l("对比上一条"),
+            "#mqtt-compare",
+            l("对比上一条"),
+            l("趋势"),
+            "reading",
+            "#mqtt-fields",
+            "voltage",
+            "#mqtt-trend",
+            l("断开"),
+        ],
+    )?;
+    assert_eq!(mqtt.history.trend.field.as_deref(), Some("voltage"));
+    assert_eq!(mqtt.history.trend.values, [212., 208.]);
+    assert!(mqtt.session.is_none());
+    screen.report("mqtt");
+    Ok(())
+}
+
+fn queue_steps(
+    screen: &mut Screen,
+    w: &mut Workspace,
+    p: &Profile,
+    rt: &Runtime,
+    keys: &[&str],
+) -> TestResult {
+    for key in keys {
+        eprintln!("{} {key}", p.driver);
+        screen.step(key, |ui| w.show(ui, p, rt))?;
+        let start = Instant::now();
+        loop {
+            screen.step("", |ui| w.show(ui, p, rt))?;
+            assert_eq!(w.error, "", "{} {key}", p.driver);
+            if w.pending.is_none() {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(14), "{key}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "New isolated brokers only, synthetic queue name is mandatory"]
+fn queue_service_views() -> TestResult {
+    let rt = Runtime::new()?;
+    let name = resource()?;
+    for (driver, port) in [("kafka", 19092), ("rocketmq", 19876), ("rabbitmq", 15673)] {
+        let mut screen = Screen::new(&rt, driver == "rocketmq")?;
+        let mut p = fixture(driver, port);
+        p.protect = false;
+        if driver == "rabbitmq" {
+            p.user = "guest".into();
+            p.management = "15674".into();
+            p.set_password("guest")?;
+        }
+        let mut w = Workspace::default();
+        let mut steps =
+            |w: &mut Workspace, keys: &[&str]| queue_steps(&mut screen, w, &p, &rt, keys);
+        steps(&mut w, &[""])?;
+        if driver != "rocketmq" {
+            assert!(!w.resources.iter().any(|r| r.name == name));
+            steps(&mut w, &["@add"])?;
+            w.new_name = name.clone();
+            w.count = 2;
+            let title = label(if driver == "kafka" {
+                "create"
+            } else {
+                "declare"
+            });
+            steps(&mut w, &[title, &format!("#{driver}-create"), title])?;
+            assert!(w.resources.iter().any(|r| r.name == name));
+        }
+        w.filter = name.clone();
+        steps(&mut w, &[&name])?;
+        assert_eq!(w.request.target, name);
+        if driver == "rabbitmq" {
+            let fanout = format!("{name}-all");
+            steps(&mut w, &[&format!("<{}", l("交换机")), "@add", "fanout"])?;
+            w.new_name = fanout.clone();
+            steps(
+                &mut w,
+                &[
+                    "#rabbitmq-fanout",
+                    label("exchange"),
+                    label("exchange"),
+                    &format!("<{}", l("交换机")),
+                    &fanout,
+                ],
+            )?;
+            assert_eq!(w.request.exchange, fanout);
+            assert!(w.request.key.is_empty());
+            steps(&mut w, &[l("绑定"), "#rabbitmq-bind", label("bind")])?;
+            assert_eq!(w.request.exchange, fanout);
+            steps(&mut w, &[l("发布")])?;
+            assert_eq!(w.status, "已发布");
+            assert_eq!(w.history.rows.len(), 1);
+            assert_eq!(w.history.rows[0].msg.topic, fanout);
+            steps(
+                &mut w,
+                &[label("requeue"), "#rabbitmq-requeue", label("requeue")],
+            )?;
+            assert_eq!(w.history.rows.len(), 1);
+            let m = &w.history.rows[0].msg;
+            assert_eq!(m.body, TEMPLATE.as_bytes());
+            assert!(
+                m.properties
+                    .iter()
+                    .any(|(k, v)| k == "Exchange" && v == &fanout)
+            );
+            steps(
+                &mut w,
+                &["@more-actions", label("ack"), "#rabbitmq-ack", l("取消")],
+            )?;
+            assert!(w.confirm.is_none());
+            steps(&mut w, &["@more-actions", label("ack"), label("ack")])?;
+            assert_eq!(w.history.rows.len(), 1);
+            steps(&mut w, &[label("requeue"), label("requeue")])?;
+            assert!(w.history.rows.is_empty());
+        } else {
+            assert_eq!(w.partitions.len(), 2);
+            let target = w.partitions[1].name.clone();
+            steps(&mut w, &[&target, l("写消息")])?;
+            w.request.key = "sensor-37".into();
+            w.request.payload = "status-online".into();
+            w.format = false;
+            if driver == "rocketmq" {
+                w.request.tags = "green".into();
+            }
+            steps(
+                &mut w,
+                &[
+                    l("发布"),
+                    l("收起发布区"),
+                    l("最新"),
+                    l("时间"),
+                    "5 min",
+                    &format!("#{driver}-time"),
+                    l("应用"),
+                ],
+            )?;
+            assert_eq!(w.status, "已发布");
+            assert!(w.request.timestamp > 0);
+            if driver == "kafka" {
+                assert!(w.partitions[1].metrics.is_none());
+                steps(&mut w, &["@reload"])?;
+                assert_eq!(w.partitions[1].metrics.and_then(|m| m.end), Some(1));
+            }
+            steps(&mut w, &["@mqtt-options"])?;
+            w.filter_draft.1 = "sensor-37".into();
+            if driver == "rocketmq" {
+                w.filter_draft.0 = "green".into();
+            }
+            steps(
+                &mut w,
+                &[&format!("#{driver}-filter"), l("应用"), l("读取")],
+            )?;
+            assert_eq!(w.history.rows.len(), 1);
+            assert_eq!(w.history.rows[0].msg.body, b"status-online");
+            steps(
+                &mut w,
+                &[
+                    "status-online",
+                    "@mqtt-details",
+                    &format!("#{driver}-details"),
+                    "@dismiss",
+                ],
+            )?;
+            w.request.payload = TEMPLATE.into();
+            w.format = true;
+            steps(&mut w, &["@paste"])?;
+            assert_eq!(w.request.payload, "status-online");
+            assert!(w.compose && !w.format);
+            w.group = format!("{name}-group");
+            steps(&mut w, &[l("查询积压"), &format!("#{driver}-lag")])?;
+            assert!(
+                w.partitions
+                    .iter()
+                    .any(|i| i.metrics.and_then(|m| m.committed) == Some(-1))
+            );
+            steps(&mut w, &["@mqtt-options", l("恢复默认"), l("应用")])?;
+            assert!(w.read_key.is_empty() && w.read_tag.is_empty());
+        }
+        screen.report(driver);
+    }
+    Ok(())
+}

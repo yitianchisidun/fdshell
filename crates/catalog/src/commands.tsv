@@ -1,0 +1,1197 @@
+redis	ACL	服务管理	管理用户和命令访问权限	6.0.0
+redis	ACL CAT	服务管理	列出权限分类或指定分类下的命令	6.0.0
+redis	ACL DELUSER	服务管理	删除指定用户并断开其连接	6.0.0
+redis	ACL DRYRUN	服务管理	模拟检查用户能否执行指定命令，不执行命令	7.0.0
+redis	ACL GENPASS	服务管理	生成可用作密码的随机字符串	6.0.0
+redis	ACL GETUSER	服务管理	查看指定用户的权限和账号配置	6.0.0
+redis	ACL HELP	服务管理	查看用户权限管理子命令帮助	6.0.0
+redis	ACL LIST	服务管理	列出所有用户的访问控制规则	6.0.0
+redis	ACL LOAD	服务管理	从配置文件重新载入访问控制规则	6.0.0
+redis	ACL LOG	服务管理	查看或重置访问控制违规记录	6.0.0
+redis	ACL SAVE	服务管理	将当前访问控制规则保存到文件	6.0.0
+redis	ACL SETUSER	服务管理	创建用户或调整其访问权限	6.0.0
+redis	ACL USERS	服务管理	列出已配置的用户名	6.0.0
+redis	ACL WHOAMI	服务管理	查看当前连接认证的用户名	6.0.0
+redis	APPEND	字符串	在字符串末尾追加内容并返回新长度	2.0.0
+redis	ARCOUNT	数组	统计数组中非空元素的数量	8.8.0
+redis	ARDEL	数组	删除数组中指定下标的元素	8.8.0
+redis	ARDELRANGE	数组	删除数组一个或多个区间内的元素	8.8.0
+redis	ARGET	数组	读取指定下标的数组元素	8.8.0
+redis	ARGETRANGE	数组	读取指定下标范围的数组元素	8.8.0
+redis	ARGREP	数组	在数组区间内按文本条件匹配元素	8.8.0
+redis	ARINFO	数组	查看数组的存储信息和元数据	8.8.0
+redis	ARINSERT	数组	从插入位置开始连续写入数组元素	8.8.0
+redis	ARLASTITEMS	数组	读取数组中最近插入的元素	8.8.0
+redis	ARLEN	数组	返回数组最大下标加一的逻辑长度	8.8.0
+redis	ARMGET	数组	一次读取多个下标对应的数组元素	8.8.0
+redis	ARMSET	数组	为多个指定下标分别写入数组元素	8.8.0
+redis	ARNEXT	数组	查看下一次插入将使用的数组下标	8.8.0
+redis	AROP	数组	对数组指定范围内的元素进行聚合计算	8.8.0
+redis	ARRING	数组	按固定容量循环写入数组，覆盖较旧元素	8.8.0
+redis	ARSCAN	数组	遍历数组区间并返回已有元素的下标和值	8.8.0
+redis	ARSEEK	数组	调整数组后续写入的游标位置	8.8.0
+redis	ARSET	数组	从指定下标开始连续设置数组元素	8.8.0
+redis	ASKING	集群	允许下一条命令访问正在导入的集群槽	3.0.0
+redis	AUTH	连接	使用密码或用户名和密码验证当前连接	1.0.0
+redis	BGREWRITEAOF	服务管理	在后台重写追加日志以压缩持久化文件	1.0.0
+redis	BGSAVE	服务管理	在后台生成数据库快照	1.0.0
+redis	BITCOUNT	位图	统计位图中值为一的位数	2.6.0
+redis	BITFIELD	位图	读取、写入或递增位串中的整数字段	3.2.0
+redis	BITFIELD_RO	位图	以只读方式提取位串中的整数字段	6.0.0
+redis	BITOP	位图	对多个字符串执行按位运算并写入目标键	2.6.0
+redis	BITPOS	位图	查找第一个指定比特值的位置	2.8.7
+redis	BLMOVE	列表	阻塞等待并将元素从一个列表移动到另一个列表	6.2.0
+redis	BLMPOP	列表	阻塞等待，从首个非空列表弹出一个或多个元素	7.0.0
+redis	BLPOP	列表	阻塞等待并弹出首个非空列表的左端元素	2.0.0
+redis	BRPOP	列表	阻塞等待并弹出首个非空列表的右端元素	2.0.0
+redis	BRPOPLPUSH	列表	已弃用 · 阻塞等待，将源列表尾部元素移到目标列表头部	2.2.0
+redis	BZMPOP	有序集合	阻塞等待并弹出有序集合中的最大或最小分值成员	7.0.0
+redis	BZPOPMAX	有序集合	阻塞等待并弹出最高分成员及分值	5.0.0
+redis	BZPOPMIN	有序集合	阻塞等待并弹出最低分成员及分值	5.0.0
+redis	CLIENT	连接	管理客户端连接和跟踪状态	2.4.0
+redis	CLIENT CACHING	连接	控制下一条命令读取的键是否纳入缓存跟踪	6.0.0
+redis	CLIENT GETNAME	连接	读取当前连接的名称	2.6.9
+redis	CLIENT GETREDIR	连接	获取接收缓存失效通知的重定向连接编号	6.0.0
+redis	CLIENT HELP	连接	查看客户端管理子命令帮助	5.0.0
+redis	CLIENT ID	连接	获取当前连接的唯一编号	5.0.0
+redis	CLIENT INFO	连接	查看当前连接的详细信息	6.2.0
+redis	CLIENT KILL	连接	断开符合指定条件的客户端连接	2.4.0
+redis	CLIENT LIST	连接	列出当前客户端连接及其状态	2.4.0
+redis	CLIENT NO-EVICT	连接	设置当前连接是否免于客户端内存淘汰	7.0.0
+redis	CLIENT NO-TOUCH	连接	控制当前连接访问键时是否更新淘汰统计	7.2.0
+redis	CLIENT PAUSE	连接	暂时停止处理全部客户端命令或写命令	3.0.0
+redis	CLIENT REPLY	连接	控制服务器是否向当前客户端发送命令响应	3.2.0
+redis	CLIENT SETINFO	连接	登记客户端库的名称或版本	7.2.0
+redis	CLIENT SETNAME	连接	设置当前连接的名称	2.6.9
+redis	CLIENT TRACKING	连接	开启或关闭客户端缓存的键跟踪	6.0.0
+redis	CLIENT TRACKINGINFO	连接	查看当前连接的键跟踪设置	6.2.0
+redis	CLIENT UNBLOCK	连接	让指定客户端退出阻塞等待	5.0.0
+redis	CLIENT UNPAUSE	连接	恢复处理被暂停的客户端请求	6.2.0
+redis	CLUSTER	集群	管理集群节点、分片和哈希槽	3.0.0
+redis	CLUSTER ADDSLOTS	集群	将指定哈希槽分配给当前节点	3.0.0
+redis	CLUSTER ADDSLOTSRANGE	集群	将指定范围的哈希槽分配给当前节点	7.0.0
+redis	CLUSTER BUMPEPOCH	集群	按需提升当前节点的配置纪元	3.0.0
+redis	CLUSTER COUNT-FAILURE-REPORTS	集群	统计其他节点对指定节点的故障报告	3.0.0
+redis	CLUSTER COUNTKEYSINSLOT	集群	统计当前节点指定槽中的键数	3.0.0
+redis	CLUSTER DELSLOTS	集群	取消当前节点对指定槽的分配	3.0.0
+redis	CLUSTER DELSLOTSRANGE	集群	取消当前节点对一段槽范围的分配	7.0.0
+redis	CLUSTER FAILOVER	集群	请求将当前副本提升为主节点	3.0.0
+redis	CLUSTER FLUSHSLOTS	集群	清除当前节点的全部哈希槽分配	3.0.0
+redis	CLUSTER FORGET	集群	从当前集群节点记录中移除指定节点	3.0.0
+redis	CLUSTER GETKEYSINSLOT	集群	返回指定槽内不超过给定数量的键名	3.0.0
+redis	CLUSTER HELP	集群	查看集群管理子命令帮助	5.0.0
+redis	CLUSTER INFO	集群	查看集群健康状态和哈希槽统计	3.0.0
+redis	CLUSTER KEYSLOT	集群	计算指定键所属的哈希槽编号	3.0.0
+redis	CLUSTER LINKS	集群	查看与其他集群节点之间的连接信息	7.0.0
+redis	CLUSTER MEET	集群	请求当前节点与另一节点建立集群关系	3.0.0
+redis	CLUSTER MIGRATION	集群	启动、监控或取消槽迁移任务	8.4.0
+redis	CLUSTER MYID	集群	获取当前节点的唯一标识	3.0.0
+redis	CLUSTER MYSHARDID	集群	读取当前节点所属分片的标识	7.2.0
+redis	CLUSTER NODES	集群	查看当前节点已知的集群拓扑	3.0.0
+redis	CLUSTER REPLICAS	集群	列出指定主节点的副本	5.0.0
+redis	CLUSTER REPLICATE	集群	将当前节点设为指定主节点的副本	3.0.0
+redis	CLUSTER RESET	集群	重置当前节点的集群配置与状态	3.0.0
+redis	CLUSTER SAVECONFIG	集群	立即把当前集群配置写入磁盘	3.0.0
+redis	CLUSTER SET-CONFIG-EPOCH	集群	设置当前节点的配置纪元	3.0.0
+redis	CLUSTER SETSLOT	集群	设置指定槽的归属或迁移状态	3.0.0
+redis	CLUSTER SHARDS	集群	列出集群分片及各分片的节点和槽范围	7.0.0
+redis	CLUSTER SLAVES	集群	已弃用 · 列出指定主节点的副本	3.0.0
+redis	CLUSTER SLOT-STATS	集群	查看各哈希槽的资源和访问统计	8.2.0
+redis	CLUSTER SLOTS	集群	已弃用 · 列出哈希槽范围及对应的主节点和副本	3.0.0
+redis	CLUSTER SYNCSLOTS	集群	供集群节点内部协调原子槽迁移	8.4.0
+redis	COMMAND	服务管理	查看服务器支持的命令及元数据	2.8.13
+redis	COMMAND COUNT	服务管理	统计服务器命令总数	2.8.13
+redis	COMMAND DOCS	服务管理	获取指定命令的用法文档	7.0.0
+redis	COMMAND GETKEYS	服务管理	从给定命令参数中提取涉及的键名	2.8.13
+redis	COMMAND GETKEYSANDFLAGS	服务管理	解析命令涉及的键名及读写标记	7.0.0
+redis	COMMAND HELP	服务管理	查看命令元数据查询帮助	5.0.0
+redis	COMMAND INFO	服务管理	查看指定命令的参数数量和属性	2.8.13
+redis	COMMAND LIST	服务管理	按条件列出可用命令名	7.0.0
+redis	CONFIG	服务管理	查询或修改服务器配置	2.0.0
+redis	CONFIG GET	服务管理	读取匹配的配置项及当前值	2.0.0
+redis	CONFIG HELP	服务管理	查看配置管理子命令帮助	5.0.0
+redis	CONFIG RESETSTAT	服务管理	重置服务器运行统计计数器	2.0.0
+redis	CONFIG REWRITE	服务管理	将当前运行配置重写到配置文件	2.8.0
+redis	CONFIG SET	服务管理	在线修改指定配置参数	2.0.0
+redis	COPY	键管理	将源键的值复制到目标键	6.2.0
+redis	DBSIZE	服务管理	统计当前逻辑库中的键数	1.0.0
+redis	DEBUG	服务管理	执行服务器内部调试操作，可能中断服务	1.0.0
+redis	DECR	字符串	将键中存储的整数减一	1.0.0
+redis	DECRBY	字符串	将键中存储的整数减去指定值	1.0.0
+redis	DEL	键管理	删除一个或多个键并返回删除数量	1.0.0
+redis	DELEX	字符串	根据值或摘要比较结果有条件地删除键	8.4.0
+redis	DIGEST	字符串	计算字符串值的 XXH3 摘要	8.4.0
+redis	DISCARD	事务	取消当前事务并丢弃已排队的命令	2.0.0
+redis	DUMP	键管理	将指定键的值序列化为可恢复的二进制数据	2.6.0
+redis	ECHO	连接	原样返回输入内容，用于检查连接	1.0.0
+redis	EVAL	脚本	在服务器端执行指定的 Lua 脚本	2.6.0
+redis	EVALSHA	脚本	按摘要执行已缓存的 Lua 脚本	2.6.0
+redis	EVALSHA_RO	脚本	按摘要执行已缓存的只读脚本	7.0.0
+redis	EVAL_RO	脚本	在服务器端执行只读 Lua 脚本	7.0.0
+redis	EXEC	事务	提交执行事务队列，受监视的键变动时中止	1.2.0
+redis	EXISTS	键管理	统计给定键名中存在的键数	1.0.0
+redis	EXPIRE	键管理	按秒设置键的过期时间，到期后键将失效	1.0.0
+redis	EXPIREAT	键管理	按秒级时间戳设置键的过期时刻	1.2.0
+redis	EXPIRETIME	键管理	获取键的秒级过期时间戳	7.0.0
+redis	FAILOVER	服务管理	协调主节点与副本之间的故障转移	6.2.0
+redis	FCALL	脚本	调用已注册的服务器函数	7.0.0
+redis	FCALL_RO	脚本	调用已注册的只读服务器函数	7.0.0
+redis	FLUSHALL	服务管理	删除实例中所有逻辑库的全部数据	1.0.0
+redis	FLUSHDB	服务管理	删除当前逻辑库中的全部数据	1.0.0
+redis	FUNCTION	脚本	管理服务器端函数库	7.0.0
+redis	FUNCTION DELETE	脚本	删除指定函数库及其中的函数	7.0.0
+redis	FUNCTION DUMP	脚本	序列化导出全部函数库	7.0.0
+redis	FUNCTION FLUSH	脚本	删除服务器上的全部函数库	7.0.0
+redis	FUNCTION HELP	脚本	查看函数库管理子命令帮助	7.0.0
+redis	FUNCTION KILL	脚本	请求终止当前正在运行的函数	7.0.0
+redis	FUNCTION LIST	脚本	列出已加载的函数库和函数信息	7.0.0
+redis	FUNCTION LOAD	脚本	加载并注册服务器端函数库	7.0.0
+redis	FUNCTION RESTORE	脚本	从序列化数据恢复函数库	7.0.0
+redis	FUNCTION STATS	脚本	查看运行中的函数及执行引擎统计	7.0.0
+redis	GEOADD	地理空间	写入或更新成员的经纬度	3.2.0
+redis	GEODIST	地理空间	计算两个成员之间的地理距离	3.2.0
+redis	GEOHASH	地理空间	读取成员坐标对应的地理哈希编码	3.2.0
+redis	GEOPOS	地理空间	读取指定成员的经纬度	3.2.0
+redis	GEORADIUS	地理空间	已弃用 · 按给定坐标和半径查找附近成员	3.2.0
+redis	GEORADIUSBYMEMBER	地理空间	已弃用 · 按指定成员的位置和半径查找附近成员	3.2.0
+redis	GEORADIUSBYMEMBER_RO	地理空间	已弃用 · 以只读方式查询指定成员附近的成员	3.2.10
+redis	GEORADIUS_RO	地理空间	已弃用 · 以只读方式查询指定坐标附近的成员	3.2.10
+redis	GEOSEARCH	地理空间	在圆形或矩形区域内搜索成员	6.2.0
+redis	GEOSEARCHSTORE	地理空间	将地理范围查询结果存入目标有序集合	6.2.0
+redis	GET	字符串	读取指定键的字符串值	1.0.0
+redis	GETBIT	位图	读取字符串中指定偏移位置的位值	2.2.0
+redis	GETDEL	字符串	读取字符串并删除对应的键	6.2.0
+redis	GETEX	字符串	读取字符串并可同时修改或移除有效期	6.2.0
+redis	GETRANGE	字符串	按字节偏移范围读取字符串片段	2.4.0
+redis	GETSET	字符串	已弃用 · 写入新字符串并返回旧值	1.0.0
+redis	HDEL	哈希	从哈希表中删除指定字段	2.0.0
+redis	HELLO	连接	协商连接协议版本并获取服务器信息	6.0.0
+redis	HEXISTS	哈希	检查哈希表中是否存在指定字段	2.0.0
+redis	HEXPIRE	哈希	按秒设置哈希字段的剩余有效期	7.4.0
+redis	HEXPIREAT	哈希	设置哈希字段的秒级过期时间戳	7.4.0
+redis	HEXPIRETIME	哈希	读取哈希字段的秒级过期时间戳	7.4.0
+redis	HGET	哈希	读取哈希表中指定字段的值	2.0.0
+redis	HGETALL	哈希	读取哈希表的全部字段和值，大键慎用	2.0.0
+redis	HGETDEL	哈希	读取指定哈希字段的值并删除这些字段	8.0.0
+redis	HGETEX	哈希	读取哈希字段值并可调整字段有效期	8.0.0
+redis	HINCRBY	哈希	将哈希字段中的整数增加指定值	2.0.0
+redis	HINCRBYFLOAT	哈希	给哈希字段中的数值增加指定浮点数	2.6.0
+redis	HKEYS	哈希	列出哈希表中所有字段名	2.0.0
+redis	HLEN	哈希	统计哈希表中的字段数量	2.0.0
+redis	HMGET	哈希	批量读取多个哈希字段的值	2.0.0
+redis	HMSET	哈希	已弃用 · 批量设置多个哈希字段及其值	2.0.0
+redis	HOTKEYS	服务管理	管理热点键的采集与统计	8.6.0
+redis	HOTKEYS GET	服务管理	按已选指标读取热点键排行榜	8.6.0
+redis	HOTKEYS HELP	服务管理	查看热点键统计子命令帮助	8.6.1
+redis	HOTKEYS RESET	服务管理	清除采集的热点键统计结果	8.6.0
+redis	HOTKEYS START	服务管理	按指定指标开始采集热点键	8.6.0
+redis	HOTKEYS STOP	服务管理	停止当前热点键采集任务	8.6.0
+redis	HPERSIST	哈希	移除指定哈希字段的过期时间	7.4.0
+redis	HPEXPIRE	哈希	按毫秒设置哈希字段的剩余有效期	7.4.0
+redis	HPEXPIREAT	哈希	设置哈希字段的毫秒级过期时间戳	7.4.0
+redis	HPEXPIRETIME	哈希	读取哈希字段的毫秒级过期时间戳	7.4.0
+redis	HPTTL	哈希	按毫秒查询哈希字段的剩余有效期	7.4.0
+redis	HRANDFIELD	哈希	随机读取哈希字段，可同时返回值	6.2.0
+redis	HSCAN	哈希	按游标分批遍历哈希字段	2.8.0
+redis	HSET	哈希	新增或更新哈希字段及其值	2.0.0
+redis	HSETEX	哈希	写入哈希字段并可同时设置字段有效期	8.0.0
+redis	HSETNX	哈希	仅在指定哈希字段不存在时写入值	2.0.0
+redis	HSTRLEN	哈希	查询指定哈希字段值的字节数	3.2.0
+redis	HTTL	哈希	按秒查询哈希字段的剩余有效期	7.4.0
+redis	HVALS	哈希	读取哈希表中全部字段的值	2.0.0
+redis	INCR	字符串	将键中存储的整数加一	1.0.0
+redis	INCRBY	字符串	将键中存储的整数增加指定值	1.0.0
+redis	INCRBYFLOAT	字符串	将键中存储的数值增加指定浮点数	2.6.0
+redis	INCREX	字符串	增加键的数值并设置有效期	8.8.0
+redis	INFO	服务管理	查看服务器运行状态和性能统计	1.0.0
+redis	KEYS	键管理	一次匹配当前库的全部键名，大库可能阻塞	1.0.0
+redis	LASTSAVE	服务管理	查看上次成功保存数据库快照的时间戳	1.0.0
+redis	LATENCY	服务管理	查看或管理服务器延迟监测数据	2.8.13
+redis	LATENCY DOCTOR	服务管理	分析延迟事件并提供诊断建议	2.8.13
+redis	LATENCY GRAPH	服务管理	绘制指定事件的延迟变化图	2.8.13
+redis	LATENCY HELP	服务管理	查看延迟监测子命令帮助	2.8.13
+redis	LATENCY HISTOGRAM	服务管理	查询命令执行延迟的累计分布	7.0.0
+redis	LATENCY HISTORY	服务管理	查看指定事件的历史延迟样本	2.8.13
+redis	LATENCY LATEST	服务管理	查看各事件的最新延迟记录	2.8.13
+redis	LATENCY RESET	服务管理	清除指定事件或全部事件的延迟记录	2.8.13
+redis	LCS	字符串	计算两个字符串之间的最长公共子序列	7.0.0
+redis	LINDEX	列表	读取列表中指定下标的元素	1.0.0
+redis	LINSERT	列表	在指定元素之前或之后插入新值	2.2.0
+redis	LLEN	列表	查询列表中的元素个数	1.0.0
+redis	LMOVE	列表	从源列表一端弹出元素并推入目标列表	6.2.0
+redis	LMPOP	列表	从首个非空列表弹出一个或多个元素	7.0.0
+redis	LOLWUT	服务管理	显示字符画和服务器版本信息	5.0.0
+redis	LPOP	列表	从列表左端移除并返回元素	1.0.0
+redis	LPOS	列表	查找匹配元素在列表中的位置	6.0.6
+redis	LPUSH	列表	将一个或多个元素插入列表左端	1.0.0
+redis	LPUSHX	列表	仅在列表存在时向左端插入元素	2.2.0
+redis	LRANGE	列表	读取指定下标范围内的列表元素	1.0.0
+redis	LREM	列表	按数量和方向删除匹配的列表元素	1.0.0
+redis	LSET	列表	替换列表中指定下标处的元素	1.0.0
+redis	LTRIM	列表	仅保留指定下标区间内的列表元素	1.0.0
+redis	MEMORY	服务管理	查看和管理服务器内存使用情况	4.0.0
+redis	MEMORY DOCTOR	服务管理	分析内存使用异常并给出诊断建议	4.0.0
+redis	MEMORY HELP	服务管理	查看内存管理子命令帮助	4.0.0
+redis	MEMORY MALLOC-STATS	服务管理	输出内存分配器的详细统计信息	4.0.0
+redis	MEMORY PURGE	服务管理	请求内存分配器将空闲内存归还操作系统	4.0.0
+redis	MEMORY STATS	服务管理	查看内存分配和碎片等统计	4.0.0
+redis	MEMORY USAGE	服务管理	估算指定键及其值占用的内存字节数	4.0.0
+redis	MGET	字符串	批量读取多个键的字符串值	1.0.0
+redis	MIGRATE	键管理	将指定键迁移到另一实例	2.6.0
+redis	MODULE	服务管理	管理服务器扩展模块	4.0.0
+redis	MODULE HELP	服务管理	查看模块管理子命令帮助	5.0.0
+redis	MODULE LIST	服务管理	列出服务器已加载的模块	4.0.0
+redis	MODULE LOAD	服务管理	加载指定扩展模块	4.0.0
+redis	MODULE LOADEX	服务管理	携带配置参数加载扩展模块	7.0.0
+redis	MODULE UNLOAD	服务管理	卸载指定扩展模块	4.0.0
+redis	MONITOR	服务管理	实时查看服务器收到的命令，注意敏感信息和开销	1.0.0
+redis	MOVE	键管理	将键移动到指定逻辑库	1.0.0
+redis	MSET	字符串	一次写入多个字符串键值对	1.0.1
+redis	MSETEX	字符串	批量写入字符串键值并设置共同的有效期	8.4.0
+redis	MSETNX	字符串	仅当全部目标键都不存在时批量写入	1.0.1
+redis	MULTI	事务	开启事务，后续命令进入待执行队列	1.2.0
+redis	OBJECT	键管理	查看指定键的内部对象信息	2.2.3
+redis	OBJECT ENCODING	键管理	查看键值使用的内部编码方式	2.2.3
+redis	OBJECT FREQ	键管理	读取键的近似访问频率计数	4.0.0
+redis	OBJECT HELP	键管理	查看对象信息查询子命令帮助	6.2.0
+redis	OBJECT IDLETIME	键管理	查看键距上次访问的空闲秒数	2.2.3
+redis	OBJECT REFCOUNT	键管理	查看键值对象的引用计数	2.2.3
+redis	PERSIST	键管理	移除键的过期时间，使其永久保留	2.2.0
+redis	PEXPIRE	键管理	以毫秒为单位设置键的过期时间	2.6.0
+redis	PEXPIREAT	键管理	按毫秒级时间戳设置键的过期时刻	2.6.0
+redis	PEXPIRETIME	键管理	获取键的毫秒级过期时间戳	7.0.0
+redis	PFADD	基数统计	向基数估算结构中加入待统计元素	2.8.9
+redis	PFCOUNT	基数统计	估算一个或多个基数统计结构中不同元素的数量	2.8.9
+redis	PFDEBUG	基数统计	检查基数估算结构的内部编码，供调试使用	2.8.9
+redis	PFMERGE	基数统计	合并多个基数估算结构到目标键	2.8.9
+redis	PFSELFTEST	基数统计	执行基数估算算法的内部自检	2.8.9
+redis	PING	连接	检查连接响应或回显指定消息	1.0.0
+redis	PSETEX	字符串	已弃用 · 写入字符串并按毫秒设置有效期	2.6.0
+redis	PSUBSCRIBE	发布订阅	订阅名称符合指定模式的频道	2.0.0
+redis	PSYNC	服务管理	供副本请求部分或完整数据同步	2.8.0
+redis	PTTL	键管理	按毫秒查询键的剩余有效期	2.6.0
+redis	PUBLISH	发布订阅	向指定频道发布消息	2.0.0
+redis	PUBSUB	发布订阅	查看发布订阅频道及订阅者统计	2.8.0
+redis	PUBSUB CHANNELS	发布订阅	列出当前有订阅者的普通频道	2.8.0
+redis	PUBSUB HELP	发布订阅	查看发布订阅统计子命令帮助	6.2.0
+redis	PUBSUB NUMPAT	发布订阅	统计当前订阅的不同频道模式数量	2.8.0
+redis	PUBSUB NUMSUB	发布订阅	统计各指定普通频道的订阅者数量	2.8.0
+redis	PUBSUB SHARDCHANNELS	发布订阅	列出有订阅者的分片频道	7.0.0
+redis	PUBSUB SHARDNUMSUB	发布订阅	统计各指定分片频道的订阅者数量	7.0.0
+redis	PUNSUBSCRIBE	发布订阅	取消按模式订阅的频道	2.0.0
+redis	QUIT	连接	已弃用 · 请求服务器关闭当前客户端连接	1.0.0
+redis	RANDOMKEY	键管理	随机返回当前逻辑库中的一个键名	1.0.0
+redis	READONLY	集群	允许当前连接从集群副本读取可能滞后的数据	3.0.0
+redis	READWRITE	集群	取消当前连接从集群副本读取数据的模式	3.0.0
+redis	RENAME	键管理	将键改名，目标键存在时会被覆盖	1.0.0
+redis	RENAMENX	键管理	仅在目标键不存在时改名	1.0.0
+redis	REPLCONF	服务管理	供主节点和副本交换复制配置与进度信息	3.0.0
+redis	REPLICAOF	服务管理	设置上游复制源或停止跟随上游	5.0.0
+redis	RESET	连接	将当前客户端连接重置为初始状态	6.2.0
+redis	RESTORE	键管理	用序列化数据重建键并指定有效期	2.6.0
+redis	RESTORE-ASKING	服务管理	供集群在槽迁移期间恢复键值	3.0.0
+redis	ROLE	服务管理	查询当前节点的复制角色和同步信息	2.8.12
+redis	RPOP	列表	从列表右端移除并返回元素	1.0.0
+redis	RPOPLPUSH	列表	已弃用 · 将源列表右端元素移到目标列表左端	1.2.0
+redis	RPUSH	列表	向列表右端追加一个或多个元素	1.0.0
+redis	RPUSHX	列表	仅在列表存在时向右端追加元素	2.2.0
+redis	SADD	集合	向集合添加一个或多个成员	1.0.0
+redis	SAVE	服务管理	同步保存数据库快照，期间阻塞其他请求	1.0.0
+redis	SCAN	键管理	按游标分批遍历当前逻辑库的键名	2.8.0
+redis	SCARD	集合	统计集合中的成员数量	1.0.0
+redis	SCRIPT	脚本	管理 Lua 脚本及其缓存	2.6.0
+redis	SCRIPT DEBUG	脚本	控制 Lua 脚本调试模式	3.2.0
+redis	SCRIPT EXISTS	脚本	按摘要检查脚本是否已缓存	2.6.0
+redis	SCRIPT FLUSH	脚本	清空服务器中的脚本缓存	2.6.0
+redis	SCRIPT HELP	脚本	查看脚本管理子命令帮助	5.0.0
+redis	SCRIPT KILL	脚本	请求终止正在执行的 Lua 脚本	2.6.0
+redis	SCRIPT LOAD	脚本	将脚本载入缓存并返回摘要，不立即运行	2.6.0
+redis	SDIFF	集合	返回首个集合中其他集合没有的成员	1.0.0
+redis	SDIFFSTORE	集合	将集合差集保存到目标键	1.0.0
+redis	SELECT	连接	切换当前连接使用的逻辑库	1.0.0
+redis	SET	字符串	写入字符串，可指定写入条件及有效期	1.0.0
+redis	SETBIT	位图	设置字符串中指定偏移位置的位值	2.2.0
+redis	SETEX	字符串	已弃用 · 写入字符串并按秒设置有效期	2.0.0
+redis	SETNX	字符串	已弃用 · 仅在键不存在时写入字符串	1.0.0
+redis	SETRANGE	字符串	从指定字节偏移处覆写部分字符串	2.2.0
+redis	SHUTDOWN	服务管理	请求关闭服务器，持久化行为取决于选项	1.0.0
+redis	SINTER	集合	返回多个集合共有的成员	1.0.0
+redis	SINTERCARD	集合	统计集合交集中的成员数量	7.0.0
+redis	SINTERSTORE	集合	将集合交集保存到目标键	1.0.0
+redis	SISMEMBER	集合	检查指定元素是否属于集合	1.0.0
+redis	SLAVEOF	服务管理	已弃用 · 设置上游复制源或停止跟随上游	1.0.0
+redis	SLOWLOG	服务管理	查看或管理慢查询日志	2.2.12
+redis	SLOWLOG GET	服务管理	读取最近的慢查询日志条目	2.2.12
+redis	SLOWLOG HELP	服务管理	查看慢查询日志子命令帮助	6.2.0
+redis	SLOWLOG LEN	服务管理	统计慢查询日志中的条目数	2.2.12
+redis	SLOWLOG RESET	服务管理	清空全部慢查询日志记录	2.2.12
+redis	SMEMBERS	集合	一次读取集合中的全部成员，大键慎用	1.0.0
+redis	SMISMEMBER	集合	批量检查多个元素是否属于集合	6.2.0
+redis	SMOVE	集合	将指定成员从源集合移动到目标集合	1.0.0
+redis	SORT	键管理	对列表、集合或有序集合排序，可保存结果	1.0.0
+redis	SORT_RO	键管理	只读排序并返回结果，不写入目标键	7.0.0
+redis	SPOP	集合	随机移除并返回一个或多个集合成员	1.0.0
+redis	SPUBLISH	发布订阅	向指定分片频道发布消息	7.0.0
+redis	SRANDMEMBER	集合	随机读取集合成员，保留原集合	1.0.0
+redis	SREM	集合	删除集合中的指定成员	1.0.0
+redis	SSCAN	集合	按游标分批遍历集合成员	2.8.0
+redis	SSUBSCRIBE	发布订阅	订阅指定的分片频道	7.0.0
+redis	STRLEN	字符串	读取字符串值的字节数	2.2.0
+redis	SUBSCRIBE	发布订阅	订阅指定名称的普通频道	2.0.0
+redis	SUBSTR	字符串	已弃用 · 读取字符串指定字节区间的内容	1.0.0
+redis	SUNION	集合	返回多个集合的全部不同成员	1.0.0
+redis	SUNIONSTORE	集合	将多个集合的并集写入目标键	1.0.0
+redis	SUNSUBSCRIBE	发布订阅	取消指定或全部分片频道的订阅	7.0.0
+redis	SWAPDB	服务管理	交换两个逻辑库的全部内容	4.0.0
+redis	SYNC	服务管理	供副本请求全量复制数据	1.0.0
+redis	TIME	服务管理	读取服务器当前的系统时间	2.6.0
+redis	TOUCH	键管理	更新现有键的访问记录并返回命中数	3.2.1
+redis	TRIMSLOTS	服务管理	清理属于指定哈希槽的键	8.4.0
+redis	TTL	键管理	按秒查询键的剩余有效期	1.0.0
+redis	TYPE	键管理	查看指定键的值类型	1.0.0
+redis	UNLINK	键管理	移除键并在后台回收其占用的内存	4.0.0
+redis	UNSUBSCRIBE	发布订阅	取消指定或全部普通频道的订阅	2.0.0
+redis	UNWATCH	事务	解除事务对所有键的监视	2.2.0
+redis	VADD	扩展模块	向向量集合添加或更新成员及其向量	8.0.0
+redis	VCARD	扩展模块	统计向量集合的成员数量	8.0.0
+redis	VDIM	扩展模块	查看向量集合的维度	8.0.0
+redis	VEMB	扩展模块	读取指定成员的向量表示	8.0.0
+redis	VGETATTR	扩展模块	查看向量集合成员的附加属性	8.0.0
+redis	VINFO	扩展模块	查看向量索引的配置与统计信息	8.0.0
+redis	VISMEMBER	扩展模块	检查成员是否存在于向量集合	8.2.0
+redis	VLINKS	扩展模块	查看成员在分层近邻图各层的相邻节点	8.0.0
+redis	VRANDMEMBER	扩展模块	随机读取向量集合中的成员	8.0.0
+redis	VRANGE	扩展模块	按字典顺序区间读取向量集合成员	8.4.0
+redis	VREM	扩展模块	从向量集合中删除指定成员	8.0.0
+redis	VSETATTR	扩展模块	更新向量集合成员的附加属性	8.0.0
+redis	VSIM	扩展模块	按向量相似度搜索最接近的成员	8.0.0
+redis	WAIT	键管理	等待指定数量的副本确认当前连接先前的写入	3.0.0
+redis	WAITAOF	键管理	等待先前写入在本地或副本完成追加日志刷盘	7.2.0
+redis	WATCH	事务	监视指定键，提交事务前若发生变化则中止	2.2.0
+redis	XACK	消息流	确认消费组中指定消息已处理	5.0.0
+redis	XACKDEL	消息流	确认消费组消息并按引用策略删除消息	8.2.0
+redis	XADD	消息流	向消息流追加记录并返回消息编号	5.0.0
+redis	XAUTOCLAIM	消息流	自动接管空闲超过指定时长的待确认消息	6.2.0
+redis	XCFGSET	消息流	设置消息流的幂等生产参数	8.6.0
+redis	XCLAIM	消息流	将符合空闲条件的待确认消息转交指定消费者	5.0.0
+redis	XDEL	消息流	按消息编号删除流中的记录	5.0.0
+redis	XDELEX	消息流	按引用处理策略删除流中的指定消息	8.2.0
+redis	XGROUP	消息流	管理消息流消费组和消费者	5.0.0
+redis	XGROUP CREATE	消息流	为消息流创建消费组	5.0.0
+redis	XGROUP CREATECONSUMER	消息流	在消费组中创建指定消费者	6.2.0
+redis	XGROUP DELCONSUMER	消息流	从消费组删除指定消费者	5.0.0
+redis	XGROUP DESTROY	消息流	删除指定消费组及其待确认记录	5.0.0
+redis	XGROUP HELP	消息流	查看消费组管理子命令帮助	5.0.0
+redis	XGROUP SETID	消息流	调整消费组最后投递的消息编号	5.0.0
+redis	XIDMPRECORD	消息流	供服务器为已有流消息记录幂等元数据	8.6.2
+redis	XINFO	消息流	查看消息流及消费组的统计信息	5.0.0
+redis	XINFO CONSUMERS	消息流	列出消费组内的消费者及其状态	5.0.0
+redis	XINFO GROUPS	消息流	列出消息流中的消费组及其处理进度	5.0.0
+redis	XINFO HELP	消息流	查看消息流信息查询帮助	5.0.0
+redis	XINFO STREAM	消息流	查看消息流的长度、首尾记录等信息	5.0.0
+redis	XLEN	消息流	统计消息流中现存的消息数量	5.0.0
+redis	XNACK	消息流	把已认领消息退回待确认列表，允许重新投递	8.8.0
+redis	XPENDING	消息流	查看消费组尚未确认的消息和等待时间	5.0.0
+redis	XRANGE	消息流	按消息编号升序读取指定范围内的记录	5.0.0
+redis	XREAD	消息流	从一个或多个流读取指定编号之后的消息	5.0.0
+redis	XREADGROUP	消息流	以消费组成员身份读取流消息	5.0.0
+redis	XREVRANGE	消息流	按消息编号降序读取指定范围内的记录	5.0.0
+redis	XSETID	消息流	供内部复制设置消息流的编号等元数据	5.0.0
+redis	XTRIM	消息流	按长度或最小消息编号裁剪消息流	5.0.0
+redis	ZADD	有序集合	向有序集合添加成员或更新其分值	1.2.0
+redis	ZCARD	有序集合	查询有序集合中的成员数量	1.2.0
+redis	ZCOUNT	有序集合	统计指定分值区间内的成员数量	2.0.0
+redis	ZDIFF	有序集合	返回首个有序集合中其他集合没有的成员	6.2.0
+redis	ZDIFFSTORE	有序集合	将有序集合的差集保存到目标键	6.2.0
+redis	ZINCRBY	有序集合	为指定成员的分值增加给定数值	1.2.0
+redis	ZINTER	有序集合	返回多个有序集合的共有成员	6.2.0
+redis	ZINTERCARD	有序集合	统计有序集合交集中的成员数量	7.0.0
+redis	ZINTERSTORE	有序集合	将有序集合的交集保存到目标键	2.0.0
+redis	ZLEXCOUNT	有序集合	统计相同分值下指定字典序区间的成员数量	2.8.9
+redis	ZMPOP	有序集合	从首个非空有序集合弹出高分或低分成员	7.0.0
+redis	ZMSCORE	有序集合	批量查询有序集合中指定成员的分值	6.2.0
+redis	ZPOPMAX	有序集合	移除并返回分值最高的成员及分值	5.0.0
+redis	ZPOPMIN	有序集合	移除并返回分值最低的成员及分值	5.0.0
+redis	ZRANDMEMBER	有序集合	随机读取有序集合成员，可同时返回分值	6.2.0
+redis	ZRANGE	有序集合	按排名、分值或字典序区间读取有序集合成员	1.2.0
+redis	ZRANGEBYLEX	有序集合	已弃用 · 按字典序区间读取同分值成员	2.8.9
+redis	ZRANGEBYSCORE	有序集合	已弃用 · 按分值升序读取指定区间的成员	1.0.5
+redis	ZRANGESTORE	有序集合	将有序集合的区间查询结果保存到目标键	6.2.0
+redis	ZRANK	有序集合	查询指定成员按分值升序排列的排名，从零开始	2.0.0
+redis	ZREM	有序集合	从有序集合删除指定成员	1.2.0
+redis	ZREMRANGEBYLEX	有序集合	删除指定字典序区间的同分值成员	2.8.9
+redis	ZREMRANGEBYRANK	有序集合	删除指定排名区间的有序集合成员	2.0.0
+redis	ZREMRANGEBYSCORE	有序集合	删除指定分值区间的有序集合成员	1.2.0
+redis	ZREVRANGE	有序集合	已弃用 · 按分值降序读取指定排名区间的成员	1.2.0
+redis	ZREVRANGEBYLEX	有序集合	已弃用 · 按字典序逆序读取指定区间的同分值成员	2.8.9
+redis	ZREVRANGEBYSCORE	有序集合	已弃用 · 按分值降序读取指定区间的成员	2.2.0
+redis	ZREVRANK	有序集合	查询指定成员按分值降序排列的排名，从零开始	2.0.0
+redis	ZSCAN	有序集合	按游标分批遍历有序集合成员及分值	2.8.0
+redis	ZSCORE	有序集合	查询有序集合中指定成员的分值	1.2.0
+redis	ZUNION	有序集合	合并多个有序集合并返回并集	6.2.0
+redis	ZUNIONSTORE	有序集合	将有序集合的并集保存到目标键	2.0.0
+mysql	ALTER DATABASE	数据定义	修改数据库的默认字符集、排序规则等属性	8.4
+mysql	ALTER EVENT	数据定义	更改定时事件的调度或执行内容	8.4
+mysql	ALTER FUNCTION	数据定义	修改存储函数的特性或注释	8.4
+mysql	ALTER INSTANCE	数据定义	执行实例级维护，如轮换加密主密钥	8.4
+mysql	ALTER LOGFILE GROUP	数据定义	为日志文件组添加撤销日志文件	8.4
+mysql	ALTER PROCEDURE	数据定义	调整资源组的处理器分配与线程优先级	8.4
+mysql	ALTER RESOURCE GROUP	数据定义	修改存储过程的特性或注释	8.4
+mysql	ALTER SERVER	数据定义	更新远程服务器的连接定义	8.4
+mysql	ALTER TABLE	数据定义	变更表的列、索引、约束或存储选项	8.4
+mysql	ALTER TABLESPACE	数据定义	调整表空间的存储属性或数据文件	8.4
+mysql	ALTER USER	数据定义	更改账号认证方式、密码策略或锁定状态	8.4
+mysql	ALTER VIEW	数据定义	重新定义已有视图的查询	8.4
+mysql	ANALYZE TABLE	数据库管理	更新表统计信息，帮助优化器选择执行计划	8.4
+mysql	BEGIN	事务	开始一个事务，存储程序中也用作语句块起点	8.4
+mysql	BEGIN END	事务	把多条语句组成存储程序中的复合语句块	8.4
+mysql	BINLOG	数据库管理	供日志工具重放编码后的二进制日志事件	8.4
+mysql	CACHE INDEX	数据库管理	为 MyISAM 表的索引指定键缓存	8.4
+mysql	CALL	数据库管理	调用存储过程并传递参数	8.4
+mysql	CASE	数据库管理	根据表达式或条件选择执行分支	8.4
+mysql	CHANGE REPLICATION FILTER	数据库管理	调整副本接收和应用数据的过滤规则	8.4
+mysql	CHANGE REPLICATION SOURCE TO	数据库管理	修改复制通道的来源及连接参数	8.4
+mysql	CHECK TABLE	数据库管理	检查表或视图的完整性与兼容性	8.4
+mysql	CHECKSUM TABLE	数据库管理	计算表数据的校验和以比较内容	8.4
+mysql	CLONE	数据库管理	通过克隆插件复制本地或远程实例的数据	8.4
+mysql	CLOSE	数据库管理	关闭已打开的游标	8.4
+mysql	COMMIT	事务	提交当前事务并保留更改	8.4
+mysql	CREATE DATABASE	数据定义	创建数据库并指定默认字符集等选项	8.4
+mysql	CREATE EVENT	数据定义	创建按计划自动执行的事件	8.4
+mysql	CREATE FUNCTION	数据定义	定义可在表达式中调用的函数	8.4
+mysql	CREATE INDEX	数据定义	在指定列或表达式上建立索引	8.4
+mysql	CREATE LOGFILE GROUP	数据定义	为 NDB 磁盘数据创建撤销日志文件组	8.4
+mysql	CREATE PROCEDURE	数据定义	定义线程可用的处理器与调度优先级	8.4
+mysql	CREATE RESOURCE GROUP	数据定义	定义可重复调用的存储过程	8.4
+mysql	CREATE ROLE	数据定义	创建可集中授予权限的角色	8.4
+mysql	CREATE SERVER	数据定义	为远程数据源创建命名连接定义	8.4
+mysql	CREATE SPATIAL REFERENCE SYSTEM	数据定义	定义空间坐标参考系统	8.4
+mysql	CREATE TABLE	数据定义	定义新表的字段、约束和索引	8.4
+mysql	CREATE TABLESPACE	数据定义	创建用于存放表数据的表空间	8.4
+mysql	CREATE TRIGGER	数据定义	定义行数据变更前后触发的操作	8.4
+mysql	CREATE USER	数据定义	创建用户账号并指定认证选项	8.4
+mysql	CREATE VIEW	数据定义	将查询结果定义为可复用的视图	8.4
+mysql	DEALLOCATE PREPARE	数据库管理	释放预处理语句及其占用的资源	8.4
+mysql	DECLARE	数据库管理	在存储程序中声明局部变量等对象	8.4
+mysql	DECLARE CONDITION	数据库管理	为特定错误或状态码命名	8.4
+mysql	DECLARE CURSOR	数据库管理	声明用于逐行读取查询结果的游标	8.4
+mysql	DECLARE HANDLER	数据库管理	定义存储程序遇到特定条件时的处理动作	8.4
+mysql	DELETE	查询与写入	删除匹配的行，省略条件将删除全部行	8.4
+mysql	DESCRIBE	数据库管理	查看表结构或语句的执行计划	8.4
+mysql	DO	数据库管理	计算表达式但不返回结果集	8.4
+mysql	DROP DATABASE	数据定义	删除整个数据库及其中的数据和对象	8.4
+mysql	DROP EVENT	数据定义	删除定时事件，停止后续调度	8.4
+mysql	DROP FUNCTION	数据定义	删除已注册的函数	8.4
+mysql	DROP INDEX	数据定义	移除表上的指定索引	8.4
+mysql	DROP LOGFILE GROUP	数据定义	删除不再使用的撤销日志文件组	8.4
+mysql	DROP PROCEDURE	数据定义	删除已定义的存储过程	8.4
+mysql	DROP RESOURCE GROUP	数据定义	删除指定的线程资源组	8.4
+mysql	DROP ROLE	数据定义	删除角色并撤销对该角色的授予	8.4
+mysql	DROP SERVER	数据定义	移除远程服务器的连接定义	8.4
+mysql	DROP SPATIAL REFERENCE SYSTEM	数据定义	移除指定的空间坐标参考系统	8.4
+mysql	DROP TABLE	数据定义	删除表定义及其全部数据	8.4
+mysql	DROP TABLESPACE	数据定义	删除指定的表空间	8.4
+mysql	DROP TRIGGER	数据定义	移除表上的指定触发器	8.4
+mysql	DROP USER	数据定义	删除用户账号及其权限	8.4
+mysql	DROP VIEW	数据定义	删除视图定义，保留底层表	8.4
+mysql	EXCEPT	查询与写入	返回第一个结果集独有的行	8.4
+mysql	EXECUTE	数据库管理	运行已准备好的预处理语句	8.4
+mysql	EXPLAIN	数据库管理	查看优化器生成的执行计划	8.4
+mysql	EXPLAIN ANALYZE	数据库管理	实际运行语句并显示各步骤耗时和行数	8.4
+mysql	FETCH	数据库管理	从游标读取下一行到变量	8.4
+mysql	FLUSH	数据库管理	刷新缓存、日志或指定的服务器状态	8.4
+mysql	GET DIAGNOSTICS	数据库管理	读取上一条语句的诊断信息	8.4
+mysql	GRANT	数据库管理	向用户或角色授予权限或角色	8.4
+mysql	HANDLER	数据库管理	通过存储引擎接口直接读取表记录	8.4
+mysql	HELP	数据库管理	查询服务器内置的帮助主题	8.4
+mysql	IF	数据库管理	在存储程序中按条件选择执行分支	8.4
+mysql	IMPORT TABLE	数据库管理	根据定义文件导入 MyISAM 表	8.4
+mysql	INSERT	查询与写入	向目标表插入一行或多行数据	8.4
+mysql	INSERT SELECT	查询与写入	将查询结果写入目标表	8.4
+mysql	INSTALL COMPONENT	数据库管理	注册并加载服务器组件	8.4
+mysql	INSTALL PLUGIN	数据库管理	安装并启用服务器插件	8.4
+mysql	INTERSECT	查询与写入	返回两个查询结果共有的行	8.4
+mysql	ITERATE	数据库管理	跳过当前循环剩余语句，进入下一轮	8.4
+mysql	KILL	数据库管理	终止指定连接或其正在运行的查询	8.4
+mysql	LEAVE	数据库管理	退出带标签的循环或语句块	8.4
+mysql	LOAD DATA	数据库管理	从文本文件批量导入表数据	8.4
+mysql	LOAD INDEX INTO CACHE	数据库管理	将 MyISAM 索引块预载入键缓存	8.4
+mysql	LOAD XML	数据库管理	从 XML 文件读取并导入表数据	8.4
+mysql	LOCK INSTANCE FOR BACKUP	数据库管理	获取实例备份锁，限制可能影响备份的操作	8.4
+mysql	LOCK TABLES	数据库管理	为当前连接显式锁定指定表	8.4
+mysql	LOOP	数据库管理	重复执行语句块，直到显式退出	8.4
+mysql	OPEN	数据库管理	打开已声明的游标以读取查询结果	8.4
+mysql	OPTIMIZE TABLE	数据库管理	整理表数据与索引存储空间，可能重建表	8.4
+mysql	PREPARE	数据库管理	创建可重复执行的预处理语句	8.4
+mysql	PURGE BINARY LOGS	数据库管理	删除指定位置或时间之前的二进制日志	8.4
+mysql	RELEASE SAVEPOINT	事务	移除事务中的指定保存点，不回滚数据	8.4
+mysql	RENAME TABLE	数据定义	重命名表或将表移动到其他数据库	8.4
+mysql	RENAME USER	数据定义	更改用户的账号名或来源主机	8.4
+mysql	REPAIR TABLE	数据库管理	尝试修复受支持存储引擎中的损坏表	8.4
+mysql	REPEAT	数据库管理	先执行循环体，再判断是否结束	8.4
+mysql	REPLACE	查询与写入	插入新行，唯一键冲突时替换旧行	8.4
+mysql	RESET	数据库管理	按指定选项重置服务器或复制状态	8.4
+mysql	RESET BINARY LOGS AND GTIDS	数据库管理	清除二进制日志并重置全局事务标识历史	8.4
+mysql	RESET PERSIST	数据库管理	移除持久化的系统变量设置	8.4
+mysql	RESET REPLICA	数据库管理	重置副本复制状态并清理中继日志	8.4
+mysql	RESIGNAL	数据库管理	在异常处理程序中重新抛出条件	8.4
+mysql	RESTART	数据库管理	请求重新启动服务器进程	8.4
+mysql	RETURN	数据库管理	结束存储函数并返回结果	8.4
+mysql	REVOKE	数据库管理	撤销已授予的权限或角色	8.4
+mysql	ROLLBACK	事务	撤销当前事务中尚未提交的更改	8.4
+mysql	ROLLBACK TO SAVEPOINT	事务	撤销指定保存点之后的事务更改	8.4
+mysql	SAVEPOINT	事务	在当前事务中设置可回滚的标记	8.4
+mysql	SELECT	查询与写入	查询表数据或计算表达式	8.4
+mysql	SET	数据库管理	为用户变量或系统变量赋值	8.4
+mysql	SET CHARACTER SET	数据库管理	设置客户端及结果字符集，连接使用数据库默认字符集	8.4
+mysql	SET DEFAULT ROLE	数据库管理	指定用户登录时默认启用的角色	8.4
+mysql	SET NAMES	数据库管理	统一设置客户端、连接和结果字符集	8.4
+mysql	SET PASSWORD	数据库管理	修改指定账号的密码	8.4
+mysql	SET RESOURCE GROUP	数据库管理	将线程分配到指定的资源组	8.4
+mysql	SET ROLE	数据库管理	设置当前会话生效的角色	8.4
+mysql	SET SQL_LOG_BIN	数据库管理	控制当前会话是否写入二进制日志	8.4
+mysql	SET TRANSACTION	数据库管理	设置事务隔离级别和读写模式	8.4
+mysql	SHOW	元数据	按指定主题查看服务器信息	8.4
+mysql	SHOW BINARY LOG STATUS	元数据	查看当前二进制日志文件及写入位置	8.4
+mysql	SHOW BINARY LOGS	元数据	列出服务器保存的二进制日志文件	8.4
+mysql	SHOW BINLOG EVENTS	元数据	查看指定二进制日志中的事件	8.4
+mysql	SHOW CHARACTER SET	元数据	列出支持的字符集及默认排序规则	8.4
+mysql	SHOW COLLATION	元数据	列出可用的字符排序规则	8.4
+mysql	SHOW COLUMNS	元数据	查看表的字段、类型与默认值	8.4
+mysql	SHOW CREATE DATABASE	元数据	查看重建数据库所需的定义语句	8.4
+mysql	SHOW CREATE EVENT	元数据	查看定时事件的创建语句	8.4
+mysql	SHOW CREATE FUNCTION	元数据	查看存储函数的定义语句	8.4
+mysql	SHOW CREATE PROCEDURE	元数据	查看存储过程的定义语句	8.4
+mysql	SHOW CREATE TABLE	元数据	查看表的完整建表语句	8.4
+mysql	SHOW CREATE TRIGGER	元数据	查看触发器的创建语句	8.4
+mysql	SHOW CREATE USER	元数据	查看账号创建语句，输出可能含认证信息	8.4
+mysql	SHOW CREATE VIEW	元数据	查看视图的创建语句	8.4
+mysql	SHOW DATABASES	元数据	列出当前账号可见的数据库	8.4
+mysql	SHOW ENGINE	元数据	查看指定存储引擎的诊断信息	8.4
+mysql	SHOW ENGINES	元数据	列出可用的存储引擎及其支持情况	8.4
+mysql	SHOW ERRORS	元数据	查看上一条语句产生的错误	8.4
+mysql	SHOW EVENTS	元数据	列出数据库中的定时事件	8.4
+mysql	SHOW FUNCTION CODE	元数据	在调试版本中查看存储函数内部指令	8.4
+mysql	SHOW FUNCTION STATUS	元数据	查看存储函数列表及属性	8.4
+mysql	SHOW GRANTS	元数据	列出授予用户或角色的权限	8.4
+mysql	SHOW INDEX	元数据	查看表的索引列和基数等信息	8.4
+mysql	SHOW OPEN TABLES	元数据	列出当前表缓存中打开的表	8.4
+mysql	SHOW PARSE TREE	元数据	查看服务器对指定语句生成的解析树	8.4
+mysql	SHOW PLUGINS	元数据	查看已注册插件及其状态	8.4
+mysql	SHOW PRIVILEGES	元数据	列出服务器支持的权限类型	8.4
+mysql	SHOW PROCEDURE CODE	元数据	在调试版本中查看存储过程内部指令	8.4
+mysql	SHOW PROCEDURE STATUS	元数据	查看存储过程列表及属性	8.4
+mysql	SHOW PROCESSLIST	元数据	查看客户端连接和当前执行的语句	8.4
+mysql	SHOW PROFILE	元数据	查看单条语句各执行阶段的资源开销	8.4
+mysql	SHOW PROFILES	元数据	列出当前会话已记录的语句耗时	8.4
+mysql	SHOW RELAYLOG EVENTS	元数据	查看中继日志中的复制事件	8.4
+mysql	SHOW REPLICA STATUS	元数据	查看副本的复制进度、线程状态与错误	8.4
+mysql	SHOW REPLICAS	元数据	列出在当前复制源注册的副本	8.4
+mysql	SHOW STATUS	元数据	查看服务器或会话状态计数器	8.4
+mysql	SHOW TABLE STATUS	元数据	查看表引擎、估算行数及存储大小	8.4
+mysql	SHOW TABLES	元数据	列出当前数据库的表和视图	8.4
+mysql	SHOW TRIGGERS	元数据	列出数据库中定义的触发器	8.4
+mysql	SHOW VARIABLES	元数据	查看系统变量及其当前值	8.4
+mysql	SHOW WARNINGS	元数据	查看上一条语句产生的警告和诊断信息	8.4
+mysql	SHUTDOWN	数据库管理	请求关闭数据库服务器	8.4
+mysql	SIGNAL	数据库管理	在存储程序中主动报告错误或警告	8.4
+mysql	START GROUP REPLICATION	事务	启动当前实例的组复制服务	8.4
+mysql	START REPLICA	事务	启动副本的复制线程	8.4
+mysql	START TRANSACTION	事务	显式开始一个新事务	8.4
+mysql	STOP GROUP REPLICATION	数据库管理	停止当前实例的组复制服务	8.4
+mysql	STOP REPLICA	数据库管理	停止副本的复制线程	8.4
+mysql	TABLE	数据库管理	直接返回指定表的所有列	8.4
+mysql	TRUNCATE TABLE	数据定义	清空整张表并保留表定义	8.4
+mysql	UNINSTALL COMPONENT	数据库管理	移除已安装的服务器组件	8.4
+mysql	UNINSTALL PLUGIN	数据库管理	卸载指定的服务器插件	8.4
+mysql	UNION	查询与写入	合并查询结果，默认去除重复行	8.4
+mysql	UNLOCK INSTANCE	数据库管理	释放当前连接持有的实例备份锁	8.4
+mysql	UNLOCK TABLES	数据库管理	释放当前连接显式获取的表锁	8.4
+mysql	UPDATE	查询与写入	修改匹配的记录，省略条件将更新全部行	8.4
+mysql	USE	数据库管理	切换当前连接的默认数据库	8.4
+mysql	VALUES	查询与写入	由给定的行值直接构造结果集	8.4
+mysql	WHILE	数据库管理	在每轮循环前检查是否满足执行条件	8.4
+mysql	WITH	查询与写入	定义当前语句可复用的公共表表达式	8.4
+mysql	XA COMMIT	事务	提交指定的分布式事务分支	8.4
+mysql	XA END	事务	结束分布式事务分支的活动阶段	8.4
+mysql	XA PREPARE	事务	将分布式事务分支置于等待提交的准备状态	8.4
+mysql	XA RECOVER	事务	列出已准备但尚未结束的分布式事务	8.4
+mysql	XA ROLLBACK	事务	回滚指定的分布式事务分支	8.4
+mysql	XA START	事务	启动分布式事务分支	8.4
+mysql	WHERE	常用子句与函数	按条件筛选参与查询或变更的行	8.4
+mysql	GROUP BY	常用子句与函数	按指定字段或表达式对行进行分组	8.4
+mysql	ORDER BY	常用子句与函数	按指定字段或表达式排列结果	8.4
+mysql	HAVING	常用子句与函数	按条件筛选分组或聚合后的结果	8.4
+mysql	LIMIT	常用子句与函数	限制返回的结果行数	8.4
+mysql	OFFSET	常用子句与函数	跳过指定行数后再返回结果	8.4
+mysql	JOIN	常用子句与函数	按关联条件组合多个表中的记录	8.4
+mysql	LEFT JOIN	常用子句与函数	保留左表所有行，右侧未匹配列填空值	8.4
+mysql	RIGHT JOIN	常用子句与函数	保留右表所有行，左侧未匹配列填空值	8.4
+mysql	INNER JOIN	常用子句与函数	仅保留两侧都满足关联条件的行	8.4
+mysql	CROSS JOIN	常用子句与函数	返回两个结果集的所有行组合	8.4
+mysql	ON	常用子句与函数	指定连接时两侧记录应满足的条件	8.4
+mysql	DISTINCT	常用子句与函数	去除结果中重复的行	8.4
+mysql	AS	常用子句与函数	为列、表达式或表指定别名	8.4
+mysql	UNION ALL	常用子句与函数	合并查询结果并保留重复行	8.4
+mysql	COUNT	常用子句与函数	统计行数或指定表达式非空的行数	8.4
+mysql	MAX	常用子句与函数	返回非空值中的最大值	8.4
+mysql	MIN	常用子句与函数	返回非空值中的最小值	8.4
+mysql	AVG	常用子句与函数	计算非空数值的平均值	8.4
+mysql	SUM	常用子句与函数	计算非空数值之和	8.4
+mysql	COALESCE	常用子句与函数	返回参数列表中的第一个非空值	8.4
+mysql	IS NULL	常用子句与函数	判断表达式是否为空值	8.4
+mysql	IS NOT NULL	常用子句与函数	判断表达式是否有非空值	8.4
+mysql	IN	常用子句与函数	检查某个值是否属于给定集合	8.4
+mysql	BETWEEN	常用子句与函数	判断值是否在包含两个端点的范围内	8.4
+mysql	LIKE	常用子句与函数	按通配符模式匹配字符串	8.4
+mysql	NOT EXISTS	常用子句与函数	判断子查询是否没有返回任何行	8.4
+mysql	PARTITION BY	常用子句与函数	为窗口计算划分独立的数据分区	8.4
+mysql	OVER	常用子句与函数	指定窗口函数的分区、排序和计算范围	8.4
+postgres	ABORT	事务	中止事务并撤销未提交的更改	18
+postgres	ALTER AGGREGATE	数据定义	更改聚合函数的名称、所有者或所属模式	18
+postgres	ALTER COLLATION	数据定义	更改排序规则的名称、归属或记录的排序库版本	18
+postgres	ALTER CONVERSION	数据定义	更改编码转换规则的名称、所有者或所属模式	18
+postgres	ALTER DATABASE	数据定义	修改数据库名称、所有者、连接限制或默认配置	18
+postgres	ALTER DEFAULT PRIVILEGES	数据定义	修改未来新建对象的默认权限	18
+postgres	ALTER DOMAIN	数据定义	调整自定义数据域的默认值和取值约束	18
+postgres	ALTER EVENT TRIGGER	数据定义	重命名、启用或停用数据库结构变更触发器	18
+postgres	ALTER EXTENSION	数据定义	升级数据库扩展或调整扩展包含的对象	18
+postgres	ALTER FOREIGN DATA WRAPPER	数据定义	调整外部数据包装器的处理函数和连接选项	18
+postgres	ALTER FOREIGN TABLE	数据定义	调整外部表的列定义和数据源选项	18
+postgres	ALTER FUNCTION	数据定义	更改函数的名称、执行权限上下文或优化器提示	18
+postgres	ALTER GROUP	数据定义	向用户组添加或移除成员，或重命名用户组	18
+postgres	ALTER INDEX	数据定义	重命名索引、移动表空间或调整存储参数	18
+postgres	ALTER LANGUAGE	数据定义	更改数据库过程语言的名称或所有者	18
+postgres	ALTER LARGE OBJECT	数据定义	将指定大对象的所有权转交其他角色	18
+postgres	ALTER MATERIALIZED VIEW	数据定义	调整物化视图的列名、存储参数或归属	18
+postgres	ALTER OPERATOR	数据定义	调整运算符的所有者、所属模式或选择率估算函数	18
+postgres	ALTER OPERATOR CLASS	数据定义	更改索引运算符类的名称、所有者或所属模式	18
+postgres	ALTER OPERATOR FAMILY	数据定义	向索引运算符族添加或移除运算符与支持函数	18
+postgres	ALTER POLICY	数据定义	调整行级安全策略适用的角色和行过滤条件	18
+postgres	ALTER PROCEDURE	数据定义	修改存储过程的名称、执行身份或运行参数	18
+postgres	ALTER PUBLICATION	数据定义	调整逻辑复制发布的表范围或变更类型	18
+postgres	ALTER ROLE	数据定义	调整角色的登录、权限或默认配置	18
+postgres	ALTER ROUTINE	数据定义	更改函数或存储过程的名称、归属或执行选项	18
+postgres	ALTER RULE	数据定义	为指定表或视图的查询重写规则改名	18
+postgres	ALTER SCHEMA	数据定义	更改数据库模式的名称或所有者	18
+postgres	ALTER SEQUENCE	数据定义	调整序列的步长、取值范围或重新起始值	18
+postgres	ALTER SERVER	数据定义	修改外部服务器的版本、所有者或连接选项	18
+postgres	ALTER STATISTICS	数据定义	调整扩展统计对象的采样目标、名称或归属	18
+postgres	ALTER SUBSCRIPTION	数据定义	暂停、恢复或调整逻辑复制订阅的数据来源	18
+postgres	ALTER SYSTEM	数据定义	持久修改整个数据库集群的配置参数	18
+postgres	ALTER TABLE	数据定义	调整表字段、约束、分区或其他表属性	18
+postgres	ALTER TABLESPACE	数据定义	调整表空间的名称、所有者或读写成本参数	18
+postgres	ALTER TEXT SEARCH CONFIGURATION	数据定义	调整全文检索中词元类型与词典之间的映射	18
+postgres	ALTER TEXT SEARCH DICTIONARY	数据定义	调整全文检索词典的处理选项、名称或归属	18
+postgres	ALTER TEXT SEARCH PARSER	数据定义	重命名全文检索分词器或将其移动到另一模式	18
+postgres	ALTER TEXT SEARCH TEMPLATE	数据定义	重命名全文检索词典模板或更改其所属模式	18
+postgres	ALTER TRIGGER	数据定义	重命名指定表的触发器或调整其扩展依赖	18
+postgres	ALTER TYPE	数据定义	调整自定义类型的属性或枚举值	18
+postgres	ALTER USER	数据定义	更改用户的认证、登录和权限属性	18
+postgres	ALTER USER MAPPING	数据定义	更改本地用户访问外部服务器时使用的账号选项	18
+postgres	ALTER VIEW	数据定义	调整视图列名、默认值或视图选项	18
+postgres	ANALYZE	数据库管理	收集表和列的统计信息，供查询优化器使用	18
+postgres	BEGIN	事务	显式开始一个新事务	18
+postgres	CALL	数据库管理	调用存储过程并传递参数	18
+postgres	CHECKPOINT	数据库管理	强制生成写入脏页的检查点	18
+postgres	CLOSE	数据库管理	关闭指定游标或全部游标	18
+postgres	CLUSTER	数据库管理	根据指定索引重新排列数据表的物理存储	18
+postgres	COMMENT	数据库管理	为数据库对象设置或移除注释	18
+postgres	COMMIT	事务	提交当前事务并保留更改	18
+postgres	COMMIT PREPARED	事务	提交已进入准备阶段的两阶段事务	18
+postgres	COPY	查询与写入	在表或查询结果与文件、客户端数据流之间传输数据	18
+postgres	CREATE ACCESS METHOD	数据定义	注册供表或索引使用的数据访问方法	18
+postgres	CREATE AGGREGATE	数据定义	定义如何将一组输入行汇总为单个结果	18
+postgres	CREATE CAST	数据定义	创建数据类型之间的转换规则	18
+postgres	CREATE COLLATION	数据定义	创建字符串排序规则	18
+postgres	CREATE CONVERSION	数据定义	创建字符编码转换规则	18
+postgres	CREATE DATABASE	数据定义	创建数据库并指定模板、编码或所有者	18
+postgres	CREATE DOMAIN	数据定义	创建带约束的自定义数据域	18
+postgres	CREATE EVENT TRIGGER	数据定义	创建监听结构变更的事件触发器	18
+postgres	CREATE EXTENSION	数据定义	将扩展提供的函数、类型等对象安装到当前数据库	18
+postgres	CREATE FOREIGN DATA WRAPPER	数据定义	注册用于访问外部数据源的适配器及其处理函数	18
+postgres	CREATE FOREIGN TABLE	数据定义	将外部数据源映射为可在本地查询的表	18
+postgres	CREATE FUNCTION	数据定义	定义带有参数和返回类型的数据库函数	18
+postgres	CREATE GROUP	数据定义	创建可向多个用户统一授予权限的组角色	18
+postgres	CREATE INDEX	数据定义	在列或表达式上建立索引以加快查询	18
+postgres	CREATE LANGUAGE	数据定义	创建数据库过程语言	18
+postgres	CREATE MATERIALIZED VIEW	数据定义	将查询定义和结果保存在可刷新的物化视图中	18
+postgres	CREATE OPERATOR	数据定义	创建自定义运算符	18
+postgres	CREATE OPERATOR CLASS	数据定义	创建索引访问方法的运算符类	18
+postgres	CREATE OPERATOR FAMILY	数据定义	创建索引运算符族	18
+postgres	CREATE POLICY	数据定义	为表定义哪些行可被指定角色访问或修改	18
+postgres	CREATE PROCEDURE	数据定义	创建可调用的存储过程	18
+postgres	CREATE PUBLICATION	数据定义	指定供逻辑复制订阅的表及变更类型	18
+postgres	CREATE ROLE	数据定义	创建角色，按需指定登录和管理权限	18
+postgres	CREATE RULE	数据定义	定义对指定表或视图的查询重写规则	18
+postgres	CREATE SCHEMA	数据定义	为表、函数等对象创建独立的命名空间	18
+postgres	CREATE SEQUENCE	数据定义	创建用于生成序号的序列	18
+postgres	CREATE SERVER	数据定义	为外部数据源登记远程服务器及连接选项	18
+postgres	CREATE STATISTICS	数据定义	创建多列或表达式的扩展统计对象	18
+postgres	CREATE SUBSCRIPTION	数据定义	建立逻辑复制订阅，从发布端接收数据变更	18
+postgres	CREATE TABLE	数据定义	定义新表的字段、约束和存储选项	18
+postgres	CREATE TABLE AS	数据定义	创建新表并用查询结果填充	18
+postgres	CREATE TABLESPACE	数据定义	创建数据库存储表空间	18
+postgres	CREATE TEXT SEARCH CONFIGURATION	数据定义	创建全文检索的分词与词典映射	18
+postgres	CREATE TEXT SEARCH DICTIONARY	数据定义	定义全文检索时识别和规范化词元的规则	18
+postgres	CREATE TEXT SEARCH PARSER	数据定义	定义将文档拆分为词元的解析器	18
+postgres	CREATE TEXT SEARCH TEMPLATE	数据定义	定义全文检索词典使用的初始化和词法处理函数	18
+postgres	CREATE TRANSFORM	数据定义	创建数据类型与过程语言间的转换机制	18
+postgres	CREATE TRIGGER	数据定义	定义表或视图发生指定事件时调用的函数	18
+postgres	CREATE TYPE	数据定义	定义枚举、复合或其他自定义数据类型	18
+postgres	CREATE USER	数据定义	创建默认允许登录的用户角色	18
+postgres	CREATE USER MAPPING	数据定义	创建本地用户与外部账号的映射	18
+postgres	CREATE VIEW	数据定义	将查询定义为可复用的虚拟表	18
+postgres	DEALLOCATE	数据库管理	释放当前会话的预处理语句	18
+postgres	DECLARE	数据库管理	为查询声明用于分批读取数据的游标	18
+postgres	DELETE	查询与写入	删除匹配的行，省略条件将删除全部行	18
+postgres	DISCARD	数据库管理	清理当前会话的临时资源或状态	18
+postgres	DO	数据库管理	执行一次匿名过程代码块	18
+postgres	DROP ACCESS METHOD	数据定义	删除存储访问方法	18
+postgres	DROP AGGREGATE	数据定义	删除聚合函数	18
+postgres	DROP CAST	数据定义	删除数据类型之间的转换规则	18
+postgres	DROP COLLATION	数据定义	删除字符串排序规则	18
+postgres	DROP CONVERSION	数据定义	删除字符编码转换规则	18
+postgres	DROP DATABASE	数据定义	删除数据库及其中的全部数据	18
+postgres	DROP DOMAIN	数据定义	删除带约束的自定义数据域	18
+postgres	DROP EVENT TRIGGER	数据定义	删除监听结构变更的事件触发器	18
+postgres	DROP EXTENSION	数据定义	移除扩展及其注册的数据库对象	18
+postgres	DROP FOREIGN DATA WRAPPER	数据定义	删除外部数据包装器	18
+postgres	DROP FOREIGN TABLE	数据定义	移除外部表的本地定义，保留外部数据	18
+postgres	DROP FUNCTION	数据定义	删除可调用的数据库函数	18
+postgres	DROP GROUP	数据定义	删除用户组角色，需先处理其持有的对象和权限	18
+postgres	DROP INDEX	数据定义	删除用于加速查询的索引	18
+postgres	DROP LANGUAGE	数据定义	删除数据库过程语言	18
+postgres	DROP MATERIALIZED VIEW	数据定义	删除物化视图及其保存的查询结果	18
+postgres	DROP OPERATOR	数据定义	删除自定义运算符	18
+postgres	DROP OPERATOR CLASS	数据定义	删除索引访问方法的运算符类	18
+postgres	DROP OPERATOR FAMILY	数据定义	删除索引运算符族	18
+postgres	DROP OWNED	数据定义	删除指定角色拥有的对象并撤销相关权限	18
+postgres	DROP POLICY	数据定义	删除表的行级安全策略	18
+postgres	DROP PROCEDURE	数据定义	删除可调用的存储过程	18
+postgres	DROP PUBLICATION	数据定义	删除逻辑复制的发布定义	18
+postgres	DROP ROLE	数据定义	删除数据库角色	18
+postgres	DROP ROUTINE	数据定义	删除函数或存储过程	18
+postgres	DROP RULE	数据定义	删除查询重写规则	18
+postgres	DROP SCHEMA	数据定义	删除指定模式，级联操作会同时删除其包含的对象	18
+postgres	DROP SEQUENCE	数据定义	删除用于生成序号的序列	18
+postgres	DROP SERVER	数据定义	删除外部服务器连接定义	18
+postgres	DROP STATISTICS	数据定义	删除多列或表达式的扩展统计对象	18
+postgres	DROP SUBSCRIPTION	数据定义	删除逻辑复制订阅	18
+postgres	DROP TABLE	数据定义	删除数据表及其中的全部记录	18
+postgres	DROP TABLESPACE	数据定义	删除数据库存储表空间	18
+postgres	DROP TEXT SEARCH CONFIGURATION	数据定义	删除全文检索的分词与词典映射	18
+postgres	DROP TEXT SEARCH DICTIONARY	数据定义	删除全文检索词典	18
+postgres	DROP TEXT SEARCH PARSER	数据定义	删除全文检索分词器	18
+postgres	DROP TEXT SEARCH TEMPLATE	数据定义	删除全文检索词典模板	18
+postgres	DROP TRANSFORM	数据定义	删除数据类型与过程语言间的转换机制	18
+postgres	DROP TRIGGER	数据定义	删除表或视图的触发器	18
+postgres	DROP TYPE	数据定义	删除自定义数据类型	18
+postgres	DROP USER	数据定义	删除可登录的用户角色	18
+postgres	DROP USER MAPPING	数据定义	取消本地用户与指定外部服务器之间的账号映射	18
+postgres	DROP VIEW	数据定义	删除基于查询定义的普通视图	18
+postgres	END	事务	提交当前事务并保留更改	18
+postgres	EXECUTE	数据库管理	运行已准备好的预处理语句	18
+postgres	EXPLAIN	数据库管理	查看优化器生成的执行计划	18
+postgres	FETCH	数据库管理	从游标指定位置获取一行或多行记录	18
+postgres	GRANT	数据库管理	向用户或角色授予权限或角色	18
+postgres	IMPORT FOREIGN SCHEMA	数据库管理	将外部服务器上的表结构导入为外部表	18
+postgres	INSERT	查询与写入	向指定表插入一行或多行数据	18
+postgres	LISTEN	数据库管理	监听指定通道的异步通知	18
+postgres	LOAD	数据库管理	将共享库载入当前数据库会话	18
+postgres	LOCK	数据库管理	以指定锁模式显式锁定表	18
+postgres	MERGE	查询与写入	按源表和目标表的匹配结果插入、更新或删除行	18
+postgres	MOVE	数据库管理	移动游标位置而不返回数据	18
+postgres	NOTIFY	数据库管理	向指定通道发送异步通知	18
+postgres	PREPARE	数据库管理	创建可重复执行的预处理语句	18
+postgres	PREPARE TRANSACTION	数据库管理	将当前事务转入两阶段提交的准备状态	18
+postgres	REASSIGN OWNED	数据库管理	把指定角色拥有的数据库对象转交给其他角色	18
+postgres	REFRESH MATERIALIZED VIEW	数据库管理	重新执行查询并更新物化视图的数据	18
+postgres	REINDEX	数据库管理	重建指定对象的索引	18
+postgres	RELEASE SAVEPOINT	事务	移除事务中的指定保存点，不回滚数据	18
+postgres	RESET	数据库管理	将会话配置参数恢复为默认值	18
+postgres	REVOKE	数据库管理	撤销已授予的权限或角色	18
+postgres	ROLLBACK	事务	撤销当前事务中尚未提交的更改	18
+postgres	ROLLBACK PREPARED	事务	撤销已进入准备阶段的两阶段事务	18
+postgres	ROLLBACK TO SAVEPOINT	事务	撤销指定保存点之后的事务更改	18
+postgres	SAVEPOINT	事务	在当前事务中设置可回滚的标记	18
+postgres	SECURITY LABEL	数据库管理	设置或删除数据库对象的安全标签	18
+postgres	SELECT	查询与写入	从表中查询记录或计算表达式	18
+postgres	SELECT INTO	查询与写入	将查询结果保存到新建的数据表中	18
+postgres	SET	数据库管理	修改当前会话或事务的运行参数	18
+postgres	SET CONSTRAINTS	数据库管理	指定可延迟约束的检查时机	18
+postgres	SET ROLE	数据库管理	设置当前会话生效的角色	18
+postgres	SET SESSION AUTHORIZATION	数据库管理	更改当前会话的用户身份	18
+postgres	SET TRANSACTION	数据库管理	设置事务隔离级别和读写模式	18
+postgres	SHOW	元数据	查看当前会话的运行参数值	18
+postgres	START TRANSACTION	事务	显式开始一个新事务	18
+postgres	TRUNCATE	数据定义	清空指定表中的全部记录，保留表定义	18
+postgres	UNLISTEN	数据库管理	停止监听指定或全部通知通道	18
+postgres	UPDATE	查询与写入	修改匹配的记录，省略条件将更新全部行	18
+postgres	VACUUM	数据库管理	回收失效行版本的存储空间以供复用	18
+postgres	VALUES	查询与写入	由给定的行值直接构造结果集	18
+postgres	WHERE	常用子句与函数	按条件筛选参与查询或变更的行	18
+postgres	GROUP BY	常用子句与函数	按指定字段或表达式对行进行分组	18
+postgres	ORDER BY	常用子句与函数	按指定字段或表达式排列结果	18
+postgres	HAVING	常用子句与函数	按条件筛选分组或聚合后的结果	18
+postgres	LIMIT	常用子句与函数	限制返回的结果行数	18
+postgres	OFFSET	常用子句与函数	跳过指定行数后再返回结果	18
+postgres	JOIN	常用子句与函数	按关联条件组合多个表中的记录	18
+postgres	LEFT JOIN	常用子句与函数	保留左表所有行，右侧未匹配列填空值	18
+postgres	RIGHT JOIN	常用子句与函数	保留右表所有行，左侧未匹配列填空值	18
+postgres	INNER JOIN	常用子句与函数	仅保留两侧都满足关联条件的行	18
+postgres	CROSS JOIN	常用子句与函数	返回两个结果集的所有行组合	18
+postgres	ON	常用子句与函数	指定连接时两侧记录应满足的条件	18
+postgres	DISTINCT	常用子句与函数	去除结果中重复的行	18
+postgres	AS	常用子句与函数	为列、表达式或表指定别名	18
+postgres	UNION ALL	常用子句与函数	合并查询结果并保留重复行	18
+postgres	COUNT	常用子句与函数	统计行数或指定表达式非空的行数	18
+postgres	MAX	常用子句与函数	返回非空值中的最大值	18
+postgres	MIN	常用子句与函数	返回非空值中的最小值	18
+postgres	AVG	常用子句与函数	计算非空数值的平均值	18
+postgres	SUM	常用子句与函数	计算非空数值之和	18
+postgres	COALESCE	常用子句与函数	返回参数列表中的第一个非空值	18
+postgres	IS NULL	常用子句与函数	判断表达式是否为空值	18
+postgres	IS NOT NULL	常用子句与函数	判断表达式是否有非空值	18
+postgres	IN	常用子句与函数	检查某个值是否属于给定集合	18
+postgres	BETWEEN	常用子句与函数	判断值是否在包含两个端点的范围内	18
+postgres	LIKE	常用子句与函数	按通配符模式匹配字符串	18
+postgres	NOT EXISTS	常用子句与函数	判断子查询是否没有返回任何行	18
+postgres	PARTITION BY	常用子句与函数	为窗口计算划分独立的数据分区	18
+postgres	OVER	常用子句与函数	指定窗口函数的分区、排序和计算范围	18
+ssh	7z	网络与传输	创建、解压或检查多种格式的压缩包	Linux
+ssh	[	基础工具	判断文件属性、字符串或数值条件，末尾需有 ]	GNU
+ssh	alias	Shell	定义或列出命令别名	Linux
+ssh	arch	基础工具	显示计算机的硬件架构名称	GNU
+ssh	awk	文本与日志	按记录和字段匹配、处理文本	Linux
+ssh	b2sum	基础工具	计算或校验文件的 BLAKE2 摘要	GNU
+ssh	base32	基础工具	将数据编码为 Base32 或解码还原	GNU
+ssh	base64	基础工具	将数据编码为 Base64 或解码还原	GNU
+ssh	basename	文件与目录	从路径中取出末尾的文件名，可去掉指定后缀	GNU
+ssh	basenc	基础工具	按选定的进制编码或解码数据	GNU
+ssh	bash	Shell	启动 Bash 交互环境或执行脚本	Linux
+ssh	bg	进程与系统	让暂停的作业在后台继续运行	Linux
+ssh	bzip2	网络与传输	用 bzip2 压缩或解压文件	Linux
+ssh	cat	文本与日志	依次输出文件内容，可连接多个文件	GNU
+ssh	cd	文件与目录	切换当前工作目录	Linux
+ssh	chcon	基础工具	更改文件的 SELinux 安全上下文	GNU
+ssh	chgrp	文件与目录	更改文件或目录的所属用户组	GNU
+ssh	chmod	文件与目录	更改文件或目录的读、写和执行权限	GNU
+ssh	chown	文件与目录	更改文件或目录的所有者和所属组	GNU
+ssh	chroot	基础工具	以指定目录作为新的根目录运行命令	GNU
+ssh	cksum	基础工具	计算或校验文件的校验和	GNU
+ssh	clear	Shell	清空当前终端显示	Linux
+ssh	comm	基础工具	比较两个已排序文件，区分共有行和独有行	GNU
+ssh	command	Shell	按命令名执行程序，跳过同名 Shell 函数	Linux
+ssh	coreutils	基础工具	通过统一入口调用 GNU 基础工具	GNU
+ssh	cp	文件与目录	复制文件或目录到指定位置	GNU
+ssh	crontab	进程与系统	查看或修改用户的定时任务表	Linux
+ssh	csplit	基础工具	按行号或文本模式把文件拆成多段	GNU
+ssh	curl	网络与传输	通过指定协议在本机与网址之间传输数据	Linux
+ssh	cut	文本与日志	按字节、字符或字段截取每行内容	GNU
+ssh	date	进程与系统	显示或设置系统日期和时间	GNU
+ssh	dd	文件与目录	按块复制或转换数据，写入会覆盖目标内容	GNU
+ssh	df	文件与目录	查看已挂载文件系统的容量与可用空间	GNU
+ssh	diff	文本与日志	逐行比较两个文件的差异	Linux
+ssh	dig	网络与传输	查询域名对应的 DNS 记录	Linux
+ssh	dir	基础工具	按列列出目录中的文件与子目录	GNU
+ssh	dircolors	基础工具	生成控制目录列表配色的环境变量设置	GNU
+ssh	dirname	文件与目录	取出路径中的上级目录部分	GNU
+ssh	dirs	Shell	列出当前 Shell 的目录栈	Linux
+ssh	dmesg	文本与日志	查看内核环形缓冲区中的消息	Linux
+ssh	du	文件与目录	统计文件或目录占用的磁盘空间	GNU
+ssh	echo	文本与日志	输出文本或变量展开后的内容	GNU
+ssh	env	Shell	查看环境变量或在指定环境中运行程序	GNU
+ssh	exec	Shell	用指定程序替换当前 Shell 进程	Linux
+ssh	exit	Shell	结束当前 Shell 并返回退出状态	Linux
+ssh	expand	基础工具	按制表位把制表符转换成空格	GNU
+ssh	export	Shell	让子进程继承指定的环境变量	Linux
+ssh	expr	基础工具	计算算术、比较或字符串表达式	GNU
+ssh	factor	基础工具	将整数分解为质因数	GNU
+ssh	false	基础工具	返回表示失败的非零退出状态	GNU
+ssh	fc	Shell	列出、编辑或重新执行历史命令	Linux
+ssh	fg	进程与系统	把后台或暂停的作业切回前台	Linux
+ssh	file	文件与目录	根据文件内容识别文件类型	Linux
+ssh	find	文件与目录	按名称、类型和时间等条件查找文件	Linux
+ssh	fmt	基础工具	调整段落换行和行宽	GNU
+ssh	fold	基础工具	把长行折成指定宽度的短行	GNU
+ssh	free	进程与系统	查看物理内存和交换空间的使用情况	Linux
+ssh	grep	文本与日志	筛选匹配指定模式的文本行	Linux
+ssh	groups	进程与系统	列出用户所属的用户组	GNU
+ssh	gunzip	网络与传输	解压 gzip 格式的文件	Linux
+ssh	gzip	网络与传输	压缩或解压 gzip 文件	Linux
+ssh	head	文本与日志	输出文件开头的若干行或字节	GNU
+ssh	help	Shell	查看 Shell 内建命令的用法	Linux
+ssh	history	Shell	列出或管理当前 Shell 的命令历史	Linux
+ssh	hostid	基础工具	以十六进制显示主机的数字标识	GNU
+ssh	hostname	进程与系统	显示或设置主机名	GNU
+ssh	hostnamectl	网络与传输	查看或设置系统的主机名信息	Linux
+ssh	htop	进程与系统	交互查看进程和系统资源占用	Linux
+ssh	id	进程与系统	显示用户标识、组标识和附加组	GNU
+ssh	install	文件与目录	复制文件并设置权限、所有者等属性	GNU
+ssh	iostat	进程与系统	查看处理器与设备的输入输出统计	Linux
+ssh	ip	网络与传输	查看或配置网络接口、地址和路由	Linux
+ssh	jobs	进程与系统	列出当前 Shell 的后台与暂停作业	Linux
+ssh	join	基础工具	按共有字段合并两个已排序的文本文件	GNU
+ssh	journalctl	文本与日志	按时间或服务查询系统日志	Linux
+ssh	jq	文本与日志	筛选、转换或格式化 JSON 数据	Linux
+ssh	kill	进程与系统	向进程发送信号，默认请求终止	GNU
+ssh	less	文本与日志	分页查看文本，支持搜索和前后翻页	Linux
+ssh	link	文件与目录	为已存在的文件创建一个硬链接	GNU
+ssh	ln	文件与目录	创建硬链接或符号链接	GNU
+ssh	locate	文件与目录	通过预建的文件名索引查找路径	Linux
+ssh	logname	基础工具	显示当前登录会话的用户名	GNU
+ssh	ls	文件与目录	列出目录内容和文件信息	GNU
+ssh	lsblk	文件与目录	按层级列出磁盘、分区等块设备	Linux
+ssh	lscpu	进程与系统	查看处理器架构、核心与缓存信息	Linux
+ssh	lsof	文件与目录	查看进程打开的文件和套接字	Linux
+ssh	man	Shell	查阅命令或系统接口的手册页	Linux
+ssh	md5sum	基础工具	计算或比对文件的 MD5 摘要	GNU
+ssh	mkdir	文件与目录	创建一个或多个目录	GNU
+ssh	mkfifo	文件与目录	创建进程间通信使用的命名管道	GNU
+ssh	mknod	文件与目录	创建设备节点或命名管道	GNU
+ssh	mktemp	文件与目录	以不重复的名称创建临时文件或目录	GNU
+ssh	more	文本与日志	逐屏查看文本文件	Linux
+ssh	mount	文件与目录	把文件系统挂载到指定目录，或查看挂载信息	Linux
+ssh	mv	文件与目录	移动文件或目录，也可用于重命名	GNU
+ssh	nano	文本与日志	用终端文本编辑器打开文件	Linux
+ssh	nice	进程与系统	以指定的调度优先级启动程序	GNU
+ssh	nl	文本与日志	为文本行添加行号	GNU
+ssh	nohup	进程与系统	让命令忽略终端挂断信号	GNU
+ssh	nproc	进程与系统	显示当前进程可用的处理器数量	GNU
+ssh	nslookup	网络与传输	查询域名或地址的 DNS 记录	Linux
+ssh	numfmt	基础工具	在数字与带单位的可读格式之间转换	GNU
+ssh	od	基础工具	按八进制、十六进制等格式查看文件字节	GNU
+ssh	passwd	进程与系统	修改用户登录密码	Linux
+ssh	paste	基础工具	将多个文件的对应行横向拼接	GNU
+ssh	pathchk	基础工具	检查路径名的有效性与可移植性	GNU
+ssh	pgrep	进程与系统	按进程名或其他条件查找进程编号	Linux
+ssh	ping	网络与传输	检查网络主机的响应和往返延迟	Linux
+ssh	pinky	基础工具	查看用户与登录会话的简要信息	GNU
+ssh	pkill	进程与系统	向名称等条件匹配的进程发送信号	Linux
+ssh	popd	Shell	从目录栈移除条目，默认切回上一目录	Linux
+ssh	pr	基础工具	将文本分栏、分页并添加打印页眉	GNU
+ssh	printenv	基础工具	输出指定或全部环境变量	GNU
+ssh	printf	Shell	按给定格式输出文本和数值	GNU
+ssh	ps	进程与系统	查看进程状态快照	Linux
+ssh	ptx	基础工具	为文本中的关键词生成带上下文的索引	GNU
+ssh	pushd	Shell	把目录放入目录栈并切换目录	Linux
+ssh	pwd	文件与目录	显示当前工作目录的完整路径	GNU
+ssh	read	Shell	从输入读取一行并赋给变量	Linux
+ssh	readlink	文件与目录	读取符号链接的目标路径	GNU
+ssh	realpath	文件与目录	解析相对路径与符号链接，输出规范路径	GNU
+ssh	rm	文件与目录	删除指定文件，递归删除会影响子目录	GNU
+ssh	rmdir	文件与目录	删除指定的空目录	GNU
+ssh	rsync	网络与传输	在本地或远程目录之间增量同步文件	Linux
+ssh	runcon	基础工具	在指定 SELinux 安全上下文中运行命令	GNU
+ssh	scp	网络与传输	通过 SSH 在主机间复制文件	Linux
+ssh	screen	Shell	创建可分离和恢复的终端会话	Linux
+ssh	sed	文本与日志	按规则逐行替换、筛选或变换文本	Linux
+ssh	seq	基础工具	生成指定范围和步长的数字序列	GNU
+ssh	service	进程与系统	通过系统服务脚本查看或更改服务状态	Linux
+ssh	set	Shell	查看或设置 Shell 选项和位置参数	Linux
+ssh	sftp	网络与传输	通过 SSH 交互传输和管理文件	Linux
+ssh	sh	Shell	启动系统 Shell 或执行命令脚本	Linux
+ssh	sha1sum	基础工具	计算或比对文件的 SHA-1 摘要	GNU
+ssh	sha224sum	基础工具	计算或比对文件的 SHA-224 摘要	GNU
+ssh	sha256sum	基础工具	计算或比对文件的 SHA-256 摘要	GNU
+ssh	sha384sum	基础工具	计算或比对文件的 SHA-384 摘要	GNU
+ssh	sha512sum	基础工具	计算或比对文件的 SHA-512 摘要	GNU
+ssh	shred	基础工具	反复覆写文件内容，部分存储介质仍可能保留副本	GNU
+ssh	shuf	基础工具	随机打乱输入行或从中抽样	GNU
+ssh	sleep	进程与系统	暂停指定时长后继续执行	GNU
+ssh	sort	文本与日志	按文本、数值或指定字段对输入行排序	GNU
+ssh	source	Shell	在当前 Shell 中读取并执行脚本	Linux
+ssh	split	文本与日志	按行数或字节数把文件拆成多个小文件	GNU
+ssh	ss	网络与传输	查看网络套接字和连接状态	Linux
+ssh	ssh	网络与传输	通过加密连接登录远程主机或执行命令	Linux
+ssh	stat	文件与目录	查看文件或文件系统的详细属性	GNU
+ssh	stdbuf	基础工具	调整命令标准输入输出流的缓冲方式	GNU
+ssh	stty	基础工具	查看或设置终端的输入输出行为	GNU
+ssh	su	进程与系统	以另一用户身份启动 Shell 或执行命令	Linux
+ssh	sudo	进程与系统	按授权策略以指定用户身份运行命令	Linux
+ssh	sum	基础工具	计算文件的传统校验和与块数	GNU
+ssh	sync	文件与目录	将缓存中的文件系统修改提交到存储设备	GNU
+ssh	systemctl	进程与系统	查看或管理系统服务及其他单元	Linux
+ssh	tac	文本与日志	按相反顺序逐行输出文件	GNU
+ssh	tail	文本与日志	查看文件末尾内容，可持续跟踪新增行	GNU
+ssh	tar	网络与传输	打包文件目录或从归档中提取内容	Linux
+ssh	tee	文本与日志	将输入同时写入标准输出和指定文件	GNU
+ssh	test	基础工具	判断文件属性、字符串或数值条件	GNU
+ssh	timeout	进程与系统	限制命令的运行时间，超时后发送信号	GNU
+ssh	tmux	Shell	管理可分屏、分离与重新连接的终端会话	Linux
+ssh	top	进程与系统	动态查看系统负载和进程资源用量	Linux
+ssh	touch	文件与目录	更新时间戳，默认在文件不存在时创建空文件	GNU
+ssh	tr	文本与日志	替换、删除或压缩重复字符	GNU
+ssh	trap	Shell	收到指定信号时执行预设的处理动作	Linux
+ssh	tree	文件与目录	以树状结构显示目录内容	Linux
+ssh	true	基础工具	返回表示成功的零退出状态	GNU
+ssh	truncate	文件与目录	调整文件长度，缩短时会丢失尾部数据	GNU
+ssh	tsort	基础工具	根据依赖关系对项目进行拓扑排序	GNU
+ssh	tty	基础工具	显示标准输入关联的终端设备名	GNU
+ssh	type	Shell	查看 Shell 将如何解析指定命令	Linux
+ssh	umask	文件与目录	设置新建文件或目录的权限掩码	Linux
+ssh	umount	文件与目录	卸载已挂载的文件系统	Linux
+ssh	unalias	Shell	移除指定的命令别名	Linux
+ssh	uname	进程与系统	显示内核名称、版本和硬件架构等信息	GNU
+ssh	unexpand	基础工具	将连续空格按制表位转换为制表符	GNU
+ssh	uniq	文本与日志	合并或统计相邻的重复行	GNU
+ssh	unlink	文件与目录	移除指定文件的一个目录项	GNU
+ssh	unset	Shell	移除 Shell 中定义的变量或函数	Linux
+ssh	unzip	网络与传输	提取或查看 ZIP 压缩包中的内容	Linux
+ssh	uptime	进程与系统	查看系统已运行时间和平均负载	GNU
+ssh	users	基础工具	列出当前已登录的用户名	GNU
+ssh	vdir	基础工具	以长格式列出文件、权限和时间等信息	GNU
+ssh	vi	文本与日志	用全屏文本编辑器打开文件	Linux
+ssh	vim	文本与日志	在终端中使用 Vim 编辑文本	Linux
+ssh	vmstat	进程与系统	查看虚拟内存、进程和输入输出统计	Linux
+ssh	wait	进程与系统	等待后台作业结束并获取退出状态	Linux
+ssh	wc	文本与日志	统计文本行数、词数和字节数	GNU
+ssh	wget	网络与传输	从指定网址下载文件	Linux
+ssh	which	Shell	在程序搜索路径中定位可执行文件	Linux
+ssh	who	进程与系统	列出已登录用户、终端及登录时间	GNU
+ssh	whoami	进程与系统	显示当前有效用户的用户名	GNU
+ssh	xargs	Shell	把输入项分批作为参数传给指定命令	Linux
+ssh	xz	网络与传输	压缩或解压 XZ 格式的文件	Linux
+ssh	yes	基础工具	反复输出指定文本，默认输出字母 y	GNU
+ssh	zip	网络与传输	创建或更新 ZIP 压缩包	Linux
+ssh	zstd	网络与传输	使用 Zstandard 压缩或解压数据	Linux
+docker	docker ps	容器	列出容器及其状态	Docker CLI
+docker	docker container ls	容器	列出容器和端口映射	Docker CLI
+docker	docker run	容器	从镜像创建并启动新容器	Docker CLI
+docker	docker create	容器	从镜像创建未启动的容器	Docker CLI
+docker	docker start	容器	启动已停止的容器	Docker CLI
+docker	docker stop	容器	请求容器停止运行	Docker CLI
+docker	docker restart	容器	停止并重新启动容器	Docker CLI
+docker	docker pause	容器	暂停容器中的进程	Docker CLI
+docker	docker unpause	容器	恢复已暂停的容器进程	Docker CLI
+docker	docker rm	容器	移除指定的容器	Docker CLI
+docker	docker exec	容器	在运行中的容器内执行命令	Docker CLI
+docker	docker logs	容器	读取容器标准输出和错误日志	Docker CLI
+docker	docker stats	容器	查看容器资源使用情况	Docker CLI
+docker	docker top	容器	显示容器内运行的进程	Docker CLI
+docker	docker inspect	诊断	查看对象的详细配置和状态	Docker CLI
+docker	docker port	容器	查看容器端口的宿主机映射	Docker CLI
+docker	docker cp	容器	在本机与容器间复制文件	Docker CLI
+docker	docker diff	容器	查看容器文件系统的改动	Docker CLI
+docker	docker wait	容器	等待容器停止并返回退出码	Docker CLI
+docker	docker images	镜像	列出本机镜像和标签	Docker CLI
+docker	docker image ls	镜像	查看本机镜像清单	Docker CLI
+docker	docker pull	镜像	从仓库拉取镜像	Docker CLI
+docker	docker push	镜像	向仓库发布镜像	Docker CLI
+docker	docker build	镜像	根据构建文件生成镜像	Docker CLI
+docker	docker tag	镜像	为已有镜像添加新标签	Docker CLI
+docker	docker history	镜像	查看镜像各层的构建历史	Docker CLI
+docker	docker save	镜像	将镜像及其层导出为归档	Docker CLI
+docker	docker load	镜像	从归档恢复镜像和标签	Docker CLI
+docker	docker rmi	镜像	移除本机镜像或标签	Docker CLI
+docker	docker volume ls	存储卷	列出存储卷及驱动	Docker CLI
+docker	docker volume inspect	存储卷	查看存储卷配置和挂载点	Docker CLI
+docker	docker volume create	存储卷	创建容器存储卷	Docker CLI
+docker	docker network ls	网络	列出容器网络及驱动	Docker CLI
+docker	docker network inspect	网络	查看网络和已连接的容器	Docker CLI
+docker	docker network create	网络	创建容器使用的网络	Docker CLI
+docker	docker system df	诊断	统计镜像和容器等对象的磁盘占用	Docker CLI
+docker	docker events	诊断	查看引擎事件流	Docker CLI
+docker	docker info	诊断	查看客户端和引擎运行信息	Docker CLI
+docker	docker version	诊断	查看客户端和服务端版本	Docker CLI
+docker	docker context ls	环境	列出可用的连接上下文	Docker CLI
+docker	docker context show	环境	显示当前连接上下文	Docker CLI
+docker	docker compose up	Compose	创建并启动编排服务	Compose v2
+docker	docker compose down	Compose	停止编排服务并移除容器和网络	Compose v2
+docker	docker compose ps	Compose	查看编排项目的容器状态	Compose v2
+docker	docker compose logs	Compose	查看编排服务的日志	Compose v2
+docker	docker compose config	Compose	解析并查看合并后的编排配置	Compose v2
+docker	docker compose build	Compose	构建或重新构建编排服务	Compose v2
+docker	docker compose restart	Compose	重启编排服务的现有容器	Compose v2
+docker	docker compose exec	Compose	在运行中的编排服务内执行命令	Compose v2
+docker	docker compose stop	Compose	停止编排服务并保留容器	Compose v2
+mqtt	SUBSCRIBE	订阅	使用主题过滤器订阅消息	3.1.1 / 5.0
+mqtt	PUBLISH	发布	向具体主题发布消息	3.1.1 / 5.0
+mqtt	+	订阅	使用单层通配符匹配一级主题	3.1.1 / 5.0
+mqtt	#	订阅	使用多层通配符匹配当前及下级主题	3.1.1 / 5.0
+mqtt	$share	订阅	在组内分担订阅消息	5.0
+mqtt	$SYS	订阅	订阅服务器公开的系统指标	Broker
+mqtt	UNSUBSCRIBE	订阅	取消已注册的订阅过滤器	3.1.1 / 5.0
+mqtt	QoS 0	交付	最多交付一次，适合高频遥测	3.1.1 / 5.0
+mqtt	QoS 1	交付	至少交付一次，接收方应处理重复	3.1.1 / 5.0
+mqtt	QoS 2	交付	在协议链路上恰好交付一次	3.1.1 / 5.0
+mqtt	RETAIN	交付	保存主题的最新保留消息	3.1.1 / 5.0
+mqtt	清除保留消息	交付	移除服务器存储的主题保留值	3.1.1 / 5.0
+mqtt	Will	会话	连接异常断开时由服务器发布遗嘱	3.1.1 / 5.0
+mqtt	Client ID	会话	标识客户端与关联的会话	3.1.1 / 5.0
+mqtt	Keep Alive	会话	设置心跳保活的时间间隔	3.1.1 / 5.0
+mqtt	Clean Session	会话	控制是否保留订阅和会话状态	3.1.1
+mqtt	Clean Start	会话	控制连接时是否清理已有会话	5.0
+mqtt	Session Expiry Interval	会话	设置断开后会话的保存秒数	5.0
+mqtt	Message Expiry Interval	发布	限制消息在服务器的有效期	5.0
+mqtt	Content Type	发布	说明正文的媒体类型	5.0
+mqtt	User Property	发布	随消息携带自定义键值属性	5.0
+mqtt	Response Topic	发布	告知接收方回复的目标主题	5.0
+mqtt	Correlation Data	发布	关联请求与回复的二进制标识	5.0
+mqtt	JSON	载荷	发布结构化消息正文	3.1.1 / 5.0
+mqtt	Hex	载荷	通过十六进制填写二进制内容	3.1.1 / 5.0
+mqtt	Base64	载荷	解码后发布原始字节	3.1.1 / 5.0
+mqtt	mosquitto_sub	命令行	使用外部客户端监听本机主题	CLI
+mqtt	mosquitto_pub	命令行	使用外部客户端发布测试消息	CLI
+kafka	kafka-topics.sh --list	消息队列	列出集群可见的主题	CLI
+kafka	kafka-topics.sh --describe	消息队列	查看分区副本和当前领导节点	CLI
+kafka	kafka-consumer-groups.sh --describe	消息队列	查询消费组进度与积压	CLI
+kafka	kafka-console-consumer.sh	消息队列	按分区和位点读取消息	CLI
+kafka	kafka-console-producer.sh	消息队列	从标准输入逐行发布消息	CLI
+rocketmq	mqadmin topicList	消息队列	列出名称服务记录的主题	CLI
+rocketmq	mqadmin topicRoute	消息队列	查看主题所在节点和队列	CLI
+rocketmq	mqadmin topicStatus	消息队列	按队列查看位点范围	CLI
+rocketmq	mqadmin consumerProgress	消息队列	查询消费组进度和积压	CLI
+rocketmq	mqadmin queryMsgByKey	消息队列	按业务键查找消息	CLI
+rabbitmq	rabbitmqctl list_queues	消息队列	查看队列积压和消费者数量	CLI
+rabbitmq	rabbitmqctl list_exchanges	消息队列	列出交换机名称与类型	CLI
+rabbitmq	rabbitmqctl list_bindings	消息队列	查看交换机到目标的绑定	CLI
+rabbitmq	rabbitmqctl list_consumers	消息队列	查看队列的消费者和确认方式	CLI
+rabbitmq	rabbitmqctl list_connections	消息队列	查看当前客户端连接和状态	CLI
+dm	SELECT	查询	读取指定列和记录	DM8
+dm	TOP	查询	按排序取前几行	DM8
+dm	ROWNUM	查询	限制返回的行数	DM8
+dm	WHERE	查询	筛选满足条件的记录	DM8
+dm	ORDER BY	查询	按列排序查询结果	DM8
+dm	GROUP BY	查询	按列分组汇总记录	DM8
+dm	HAVING	查询	对分组结果继续筛选	DM8
+dm	DISTINCT	查询	排除重复的结果行	DM8
+dm	JOIN	查询	按条件关联两张表	DM8
+dm	LEFT JOIN	查询	保留左表未匹配的行	DM8
+dm	UNION ALL	查询	合并结果并保留重复行	DM8
+dm	WITH	查询	定义可复用的查询结果	DM8
+dm	EXISTS	查询	判断子查询是否存在记录	DM8
+dm	CASE	查询	按条件返回不同值	DM8
+dm	COUNT	函数	统计行数或非空值数	DM8
+dm	SUM	函数	计算数值的合计	DM8
+dm	AVG	函数	计算数值的平均值	DM8
+dm	MAX	函数	返回列中的最大值	DM8
+dm	MIN	函数	返回列中的最小值	DM8
+dm	NVL	函数	为空值指定替代值	DM8
+dm	CAST	函数	显式转换数据类型	DM8
+dm	SYSDATE	函数	读取数据库服务器日期时间	DM8
+dm	TO_CHAR	函数	按指定格式生成字符串	DM8
+dm	TO_DATE	函数	按格式解析日期字符串	DM8
+dm	TO_TIMESTAMP	函数	解析包含小数秒的时间戳	DM8
+dm	ROW_NUMBER	函数	按窗口排序生成行号	DM8
+dm	INSERT	数据修改	按列插入一条记录	DM8
+dm	UPDATE	数据修改	按条件修改已有记录	DM8
+dm	DELETE	数据修改	按条件删除记录	DM8
+dm	MERGE	数据修改	按匹配条件合并数据	DM8
+dm	CREATE TABLE	数据定义	创建表并定义字段类型	DM8
+dm	IDENTITY	数据定义	定义自增标识列	DM8
+dm	ALTER TABLE	数据定义	修改表的字段和约束	DM8
+dm	COMMENT ON	数据定义	设置表或字段注释	DM8
+dm	CREATE INDEX	数据定义	建立查询索引	DM8
+dm	CREATE VIEW	数据定义	建立查询视图	DM8
+dm	CREATE SEQUENCE	数据定义	创建用于编号的序列	DM8
+dm	NEXTVAL	数据定义	获取序列的下一个值	DM8
+dm	USER_TABLES	系统视图	列出当前用户的表名	DM8
+dm	ALL_TABLES	系统视图	列出可访问的模式和表	DM8
+dm	USER_TAB_COLUMNS	系统视图	查询字段类型和顺序	DM8
+dm	USER_INDEXES	系统视图	检查表的索引信息	DM8
+dm	USER_VIEWS	系统视图	查询当前用户的视图名	DM8
+dm	USER_SEQUENCES	系统视图	查看序列的增量和缓存	DM8
+dm	V$VERSION	系统视图	查看数据库版本信息	DM8
+dm	EXPLAIN	系统视图	查看预计执行计划	DM8

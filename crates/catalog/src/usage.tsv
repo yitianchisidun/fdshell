@@ -1,0 +1,395 @@
+docker	docker ps	docker ps [OPTIONS]	-a 包含已停止的容器 · -q 只列 ID · --filter 条件筛选 · --format 自定义输出
+docker	docker container ls	docker container ls [OPTIONS]	-a 显示全部 · --size 显示可写层大小 · --no-trunc 不截断输出
+docker	docker run	docker run [OPTIONS] IMAGE [COMMAND] [ARG...]	--name 指定名称 · -d 后台运行 · -p 映射端口，注意监听地址 · --rm 退出后移除容器
+docker	docker create	docker create [OPTIONS] IMAGE [COMMAND] [ARG...]	--name 指定名称 · --network 选择网络 · --mount 配置挂载
+docker	docker start	docker start [OPTIONS] CONTAINER...	-a 连接输出流 · -i 连接标准输入 · CONTAINER 容器名或 ID
+docker	docker stop	docker stop [OPTIONS] CONTAINER...	-t 允许正常退出的秒数，超时后强制结束 · -s 指定停止信号
+docker	docker restart	docker restart [OPTIONS] CONTAINER...	-t 等待停止的秒数 · 重启将中断当前服务
+docker	docker pause	docker pause CONTAINER...	CONTAINER 容器名或 ID，可指定多个 · 暂停会影响服务响应
+docker	docker unpause	docker unpause CONTAINER...	CONTAINER 待恢复容器，可指定多个
+docker	docker rm	docker rm [OPTIONS] CONTAINER...	CONTAINER 容器名或 ID · -v 同时移除关联的匿名卷，操作前核对数据
+docker	docker exec	docker exec [OPTIONS] CONTAINER COMMAND [ARG...]	-i 保持标准输入 · -t 分配终端 · -w 指定工作目录 · COMMAND 要运行的程序
+docker	docker logs	docker logs [OPTIONS] CONTAINER	--tail N 末尾行数 · --since 10m 最近十分钟 · -f 跟随输出 · -t 显示时间戳
+docker	docker stats	docker stats [OPTIONS] [CONTAINER...]	--no-stream 只取一次 · -a 包含未运行的容器 · --format 自定义输出
+docker	docker top	docker top CONTAINER [ps OPTIONS]	CONTAINER 容器名或 ID · ps OPTIONS 由宿主机进程工具解释
+docker	docker inspect	docker inspect [OPTIONS] NAME_OR_ID...	--type 指定对象类型 · -f 指定输出模板 · 配置中可能含敏感信息
+docker	docker port	docker port CONTAINER [PRIVATE_PORT[/PROTO]]	PRIVATE_PORT 容器端口 · PROTO 传输协议，如 tcp 或 udp
+docker	docker cp	docker cp [OPTIONS] CONTAINER:SRC_PATH DEST_PATH	-a 保留属主信息 · -L 跟随源链接 · 反向复制时将容器路径放在末尾
+docker	docker diff	docker diff CONTAINER	CONTAINER 容器名或 ID · A 新增 · C 修改 · D 删除
+docker	docker wait	docker wait CONTAINER...	CONTAINER 容器名或 ID，可指定多个 · 命令会等待所有目标停止
+docker	docker images	docker images [OPTIONS] [REPOSITORY[:TAG]]	-a 包含中间镜像 · -q 仅显示 ID · --digests 显示摘要
+docker	docker image ls	docker image ls [OPTIONS] [REPOSITORY[:TAG]]	--filter 按条件筛选 · --format 自定义输出 · --no-trunc 不截断
+docker	docker pull	docker pull [OPTIONS] NAME[:TAG]	--platform 指定目标平台 · -q 精简输出 · 可用 NAME@DIGEST 固定版本
+docker	docker push	docker push [OPTIONS] NAME[:TAG]	NAME 核对目标仓库 · TAG 标签 · -q 精简输出，发布前确认权限和可见范围
+docker	docker build	docker build [OPTIONS] PATH	-f 指定 Dockerfile · -t 设置镜像标签 · --target 选择构建阶段 · PATH 构建上下文
+docker	docker tag	docker tag SOURCE_IMAGE[:TAG] TARGET_IMAGE[:TAG]	SOURCE_IMAGE 现有镜像 · TARGET_IMAGE 新名称，不会自动推送到仓库
+docker	docker history	docker history [OPTIONS] IMAGE	--no-trunc 显示完整信息 · -q 只列 ID · 注意构建命令可能含敏感文本
+docker	docker save	docker save [OPTIONS] IMAGE...	-o FILE 写入归档文件 · IMAGE 镜像名称及可选标签
+docker	docker load	docker load [OPTIONS]	-i FILE 指定输入文件 · -q 精简输出 · 仅加载可信来源的归档
+docker	docker rmi	docker rmi [OPTIONS] IMAGE...	IMAGE 镜像名或 ID · --no-prune 保留无标签的父镜像
+docker	docker volume ls	docker volume ls [OPTIONS]	-q 只列卷名 · --filter 按名称或标签筛选
+docker	docker volume inspect	docker volume inspect [OPTIONS] VOLUME...	-f 指定输出模板 · VOLUME 存储卷名称
+docker	docker volume create	docker volume create [OPTIONS] [VOLUME]	--driver 指定驱动 · --label 添加标签 · VOLUME 可选卷名
+docker	docker network ls	docker network ls [OPTIONS]	-q 只列 ID · --filter 筛选网络 · --no-trunc 不截断
+docker	docker network inspect	docker network inspect [OPTIONS] NETWORK...	-f 指定输出模板 · -v 输出更多诊断信息
+docker	docker network create	docker network create [OPTIONS] NETWORK	--driver 指定网络驱动 · --subnet 指定子网 · NETWORK 网络名称
+docker	docker system df	docker system df [OPTIONS]	-v 展开明细 · 默认显示对象数、占用与可回收空间
+docker	docker events	docker events [OPTIONS]	--since 指定起点 · --until 指定终点 · --filter 限定对象或事件类型
+docker	docker info	docker info [OPTIONS]	--format 指定输出格式 · 分享前检查主机标识和仓库信息
+docker	docker version	docker version [OPTIONS]	--format 指定输出格式 · 客户端与引擎版本可能不同
+docker	docker context ls	docker context ls [OPTIONS]	-q 只列名称 · --format 指定输出模板 · 星号标记当前上下文
+docker	docker context show	docker context show	无需参数 · 变更前核对目标环境
+docker	docker compose up	docker compose up [OPTIONS] [SERVICE...]	-d 后台启动 · --build 启动前构建 · --no-deps 不启动依赖服务
+docker	docker compose down	docker compose down [OPTIONS] [SERVICE...]	--timeout 设置停止等待秒数 · -v 也会删除相关非外部卷，先确认备份
+docker	docker compose ps	docker compose ps [OPTIONS] [SERVICE...]	-a 包含已停止的容器 · -q 只显示容器 ID · --format 指定格式
+docker	docker compose logs	docker compose logs [OPTIONS] [SERVICE...]	-f 跟随输出 · --tail N 每个容器的末尾行数 · -t 显示时间戳
+docker	docker compose config	docker compose config [OPTIONS]	--services 只列服务 · -q 只验证配置 · 输出可能包含变量值
+docker	docker compose build	docker compose build [OPTIONS] [SERVICE...]	--pull 尝试获取新版基础镜像 · --no-cache 不使用构建缓存
+docker	docker compose restart	docker compose restart [OPTIONS] [SERVICE...]	-t 停止等待秒数 · 配置变动需重新创建容器才能生效
+docker	docker compose exec	docker compose exec [OPTIONS] SERVICE COMMAND [ARGS...]	-T 禁用伪终端 · --index 选择副本编号 · -w 指定工作目录
+docker	docker compose stop	docker compose stop [OPTIONS] [SERVICE...]	-t 停止等待秒数 · SERVICE 指定服务，省略时影响整个项目
+ssh	sudo	sudo [OPTIONS] [COMMAND]	-i 启动目标用户的登录 Shell · -u USER 以指定用户运行 · -s 启动交互式 Shell · -l 列出允许的命令 · -v 更新身份验证缓存 · -k 使授权缓存失效
+ssh	su	su [OPTIONS] [USER]	-l 启动登录 Shell · -s SHELL 指定 Shell · -c COMMAND 执行一条命令 · -p 保留环境变量
+ssh	ls	ls [OPTIONS] [PATH...]	-l 显示权限、所有者、大小和修改时间 · -a 列出隐藏文件和目录 · -h 搭配 -l 以易读单位显示大小 · -t 按修改时间从新到旧排序
+ssh	cd	cd [DIR]	DIR 目标目录 · - 返回上一工作目录 · 省略时回主目录
+ssh	pwd	pwd [-L/-P]	-L 显示逻辑路径 · -P 展开符号链接
+ssh	clear	clear [-x]	-x 在支持的终端保留回滚缓冲区 · 不终止进程
+ssh	date	date [OPTIONS] [+FORMAT]	-u 使用 UTC · +%F 输出年月日 · +%T 输出时分秒
+ssh	whoami	whoami	无需参数 · 输出当前有效用户的名称
+ssh	who	who [OPTIONS]	-H 显示列标题 · -b 显示最近启动时间
+ssh	id	id [OPTIONS] [USER]	-u 用户 ID · -g 主组 ID · -G 所有组 · -n 与前三项搭配显示名称
+ssh	uptime	uptime [OPTIONS]	-p 易读运行时长 · -s 显示启动时间
+ssh	hostname	hostname [OPTIONS]	-f 完整域名 · -I 列出本机网络地址，具体支持取决于实现
+ssh	uname	uname [OPTIONS]	-a 全部信息 · -r 内核版本 · -m 硬件架构
+ssh	lsblk	lsblk [OPTIONS] [DEVICE...]	-f 文件系统信息 · -o 指定列 · -J 输出 JSON
+ssh	lscpu	lscpu [OPTIONS]	-e 按逻辑 CPU 列出详细信息 · -J 输出 JSON
+ssh	lsof	lsof [OPTIONS] [PATH...]	-p PID 限定进程 · -n 禁用主机名解析 · -P 显示端口号
+ssh	df	df [OPTIONS] [PATH...]	-h 易读容量 · -T 文件系统类型 · -i 查看 inode 用量
+ssh	du	du [OPTIONS] [PATH...]	-s 仅汇总 · -h 易读大小 · --max-depth=N 限制显示深度，仍可能遍历子目录
+ssh	free	free [OPTIONS]	-h 易读单位 · -m 以 MiB 显示 · -s N 每 N 秒刷新
+ssh	ps	ps [OPTIONS]	-e 所有进程 · -f 完整格式 · -p PID 指定进程 · -o 自选列
+ssh	top	top [OPTIONS]	-b 批处理模式 · -n N 刷新次数 · -d N 刷新间隔秒数
+ssh	pgrep	pgrep [OPTIONS] PATTERN	-x 精确匹配名称 · -l 同时显示名称 · -u USER 限定有效用户
+ssh	vmstat	vmstat [OPTIONS] [DELAY [COUNT]]	DELAY 采样秒数 · COUNT 输出次数 · -w 宽列
+ssh	iostat	iostat [OPTIONS] [INTERVAL [COUNT]]	-x 扩展统计 · -d 设备报告 · INTERVAL 采样间隔秒数
+ssh	systemctl	systemctl [OPTIONS] COMMAND [UNIT...]	status 查看状态 · is-active 检查运行状态 · --no-pager 不使用分页器
+ssh	journalctl	journalctl [OPTIONS]	-u UNIT 过滤服务 · -n N 最近 N 条 · -f 持续跟随 · --since 指定起始时间
+ssh	dmesg	dmesg [OPTIONS]	-T 显示易读时间 · -w 跟随内核消息 · 可能需要额外权限
+ssh	cat	cat [OPTIONS] [FILE...]	-n 显示行号 · -b 仅编号非空行 · 大文件优先使用 less
+ssh	head	head [OPTIONS] [FILE...]	-n N 取开头 N 行 · -c N 取开头 N 字节
+ssh	tail	tail [OPTIONS] [FILE...]	-n N 末尾行数 · -f 跟随追加 · -F 跟随文件名并重试，适合轮转日志
+ssh	less	less [OPTIONS] [FILE...]	-N 行号 · -S 不折行 · / 搜索 · q 退出
+ssh	grep	grep [OPTIONS] PATTERN [FILE...]	-i 忽略大小写 · -n 显示行号 · -F 字面匹配 · -C N 显示前后 N 行
+ssh	find	find [PATH...] [EXPRESSION]	-name 按名称模式匹配 · -type f 仅文件 · -maxdepth N 限制查找深度
+ssh	awk	awk [OPTIONS] PROGRAM [FILE...]	-F 指定字段分隔符 · -v NAME=VALUE 设置变量 · PROGRAM 处理规则
+ssh	sed	sed [OPTIONS] SCRIPT [FILE...]	-n 关闭自动输出 · -E 扩展正则 · -e 增加处理表达式
+ssh	sort	sort [OPTIONS] [FILE...]	-k 指定排序字段 · -n 数值排序 · -r 降序 · -u 去掉相等项
+ssh	uniq	uniq [OPTIONS] [INPUT [OUTPUT]]	-c 统计次数 · -d 仅显示重复行 · 仅比较相邻行
+ssh	wc	wc [OPTIONS] [FILE...]	-l 统计换行符 · -c 统计字节 · -m 统计字符
+ssh	cut	cut [OPTIONS] [FILE...]	-d 指定分隔符 · -f 选字段 · -c 选字符位置
+ssh	jq	jq [OPTIONS] FILTER [FILE...]	-r 字符串按原文输出 · -c 紧凑输出 · FILTER 筛选表达式
+ssh	file	file [OPTIONS] PATH...	-b 省略文件名 · -i 输出 MIME 信息
+ssh	stat	stat [OPTIONS] PATH...	-c 指定格式 · -L 跟随符号链接 · -f 查看文件系统信息
+ssh	tree	tree [OPTIONS] [DIR...]	-L N 最大层数 · -a 包含隐藏项 · -d 仅目录
+ssh	mkdir	mkdir [OPTIONS] DIR...	-p 同时创建缺少的上级目录 · -m MODE 指定权限
+ssh	touch	touch [OPTIONS] FILE...	-c 不创建缺少的文件 · -a 仅改访问时间 · -m 仅改修改时间
+ssh	cp	cp [OPTIONS] SOURCE... DEST	-i 覆盖前询问 · -R 递归复制 · -p 保留主要文件属性
+ssh	mv	mv [OPTIONS] SOURCE... DEST	-i 覆盖前询问 · -n 不覆盖同名目标 · DEST 目标路径
+ssh	rm	rm [OPTIONS] FILE...	-i 每项确认 · -r 递归删除目录，需先核对范围
+ssh	rmdir	rmdir [OPTIONS] DIR...	DIR 空目录 · -p 依次移除变为空目录的父级
+ssh	chmod	chmod [OPTIONS] MODE FILE...	MODE 权限表达式或八进制值 · -c 仅报告变更 · -R 递归修改，先核实范围
+ssh	chown	chown [OPTIONS] OWNER[:GROUP] FILE...	OWNER 所有者 · GROUP 所属组 · -h 修改链接本身
+ssh	ln	ln [OPTIONS] TARGET LINK_NAME	-s 创建符号链接 · -i 替换已存在目标前确认
+ssh	realpath	realpath [OPTIONS] PATH...	-e 路径必须存在 · -m 允许缺失组件
+ssh	tar	tar [OPTIONS] [FILE...]	-t 查看归档 · -c 打包 · -x 解包 · -f 指定归档 · -z 使用 gzip · -C 选择目录
+ssh	zip	zip [OPTIONS] ARCHIVE FILE...	-r 递归目录 · -u 更新较新的文件 · -x 排除匹配项
+ssh	unzip	unzip [OPTIONS] ARCHIVE [-d DIR]	-l 查看清单 · -t 测试完整性 · -n 不覆盖 · -d 目标目录
+ssh	gzip	gzip [OPTIONS] [FILE...]	-k 保留原文件 · -d 解压 · -c 输出到标准输出
+ssh	xz	xz [OPTIONS] [FILE...]	-k 保留原文件 · -d 解压 · -t 校验
+ssh	zstd	zstd [OPTIONS] [FILE...]	-d 解压缩 · -t 校验 · -o 指定输出文件
+ssh	7z	7z COMMAND ARCHIVE [FILE...]	l 查看清单 · t 测试归档 · a 添加条目 · x 按路径解压
+ssh	sha256sum	sha256sum [OPTIONS] [FILE...]	-c 校验摘要清单 · -b 按二进制模式读取
+ssh	ssh	ssh [OPTIONS] [USER@]HOST	-p PORT 远端端口 · -i FILE 身份文件 · -v 诊断连接，分享输出前脱敏
+ssh	sftp	sftp [OPTIONS] [USER@]HOST	-P PORT 远端端口 · -i FILE 身份文件 · -l 限速，单位 Kbit/s
+ssh	scp	scp [OPTIONS] SOURCE... DEST	-P PORT 远端端口 · -p 保留时间与权限 · -r 递归复制目录
+ssh	rsync	rsync [OPTIONS] SOURCE... DEST	-a 归档模式 · -n 预演 · -v 详细输出 · 源目录末尾斜杠表示同步其内容
+ssh	curl	curl [OPTIONS] URL	-I 仅请求响应头 · -L 跟随重定向 · --max-time N 总超时秒数 · -o 指定输出文件
+ssh	wget	wget [OPTIONS] URL...	-O FILE 保存到指定文件 · -T N 网络超时秒数 · -t N 尝试次数
+ssh	ip	ip [OPTIONS] OBJECT [COMMAND]	addr show 本机地址 · route show 路由表 · -br 简要输出
+ssh	ss	ss [OPTIONS]	-l 仅监听套接字 · -t TCP · -u UDP · -n 数字地址和端口
+ssh	ping	ping [OPTIONS] HOST	-c N 发送次数 · -W N 等待响应秒数，按 Linux 实现
+ssh	vim	vim [OPTIONS] [FILE...]	-R 以只读模式打开 · +N 定位第 N 行 · :q 退出
+ssh	man	man [SECTION] NAME	SECTION 手册章节 · NAME 命令或接口名
+ssh	echo	echo [OPTIONS] [TEXT...]	-n 不追加换行 · 转义行为因 Shell 而异
+ssh	printf	printf FORMAT [ARG...]	FORMAT 格式字符串 · %s 输出字符串 · ARG 待格式化的参数
+ssh	sleep	sleep NUMBER[SUFFIX]...	默认单位秒 · m 分钟 · h 小时 · d 天
+ssh	timeout	timeout [OPTIONS] DURATION COMMAND [ARG...]	DURATION 时间上限 · -k 额外宽限时间 · COMMAND 受限程序
+ssh	tmux	tmux [OPTIONS] [COMMAND]	ls 列会话 · new -s NAME 创建会话 · attach -t NAME 连接会话
+mysql	SHOW TABLES	SHOW [FULL] TABLES [FROM db] [LIKE pattern]	FULL 显示对象类型 · FROM 选择库 · LIKE 按名称匹配
+mysql	SHOW DATABASES	SHOW DATABASES [LIKE pattern]	pattern 过滤库名 · 可见范围受账户权限限制
+mysql	SHOW COLUMNS	SHOW [FULL] COLUMNS FROM table [FROM db] [LIKE pattern]	FULL 包含注释与排序规则 · LIKE 过滤字段名
+mysql	SHOW CREATE TABLE	SHOW CREATE TABLE table	table 表名，可带库名前缀 · 结果为服务端生成的建表定义
+mysql	SHOW INDEX	SHOW INDEX FROM table [FROM db]	table 表名 · db 库名 · 统计基数可能是估计值
+mysql	SHOW PROCESSLIST	SHOW [FULL] PROCESSLIST	FULL 显示完整语句 · 分享前检查是否有机密信息
+mysql	USE	USE db	db 选择当前会话的默认数据库
+mysql	EXPLAIN	EXPLAIN [FORMAT=JSON] statement	FORMAT 输出格式 · ANALYZE 会执行语句，需另行评估风险
+mysql	TRUNCATE TABLE	TRUNCATE TABLE table	table 目标表 · 清空所有行并隐式提交，执行前核对备份
+mysql	DESCRIBE	DESCRIBE table [column]	table 表名 · column 限定字段名或匹配模式
+mysql	SELECT	SELECT [DISTINCT] expr... FROM table [WHERE condition] [ORDER BY expr] [LIMIT n]	DISTINCT 去重 · FROM 数据来源 · WHERE 过滤条件 · LIMIT 返回上限
+mysql	WHERE	WHERE condition	condition 行条件 · AND 同时满足 · OR 任一满足 · 比较空值应使用 IS NULL
+mysql	GROUP BY	GROUP BY expr [, expr...]	expr 分组表达式 · 多字段按组合分组 · 聚合后用 HAVING 筛选
+mysql	ORDER BY	ORDER BY expr [ASC/DESC] [, expr...]	ASC 升序 · DESC 降序 · 分页时追加唯一列以固定顺序
+mysql	HAVING	HAVING condition	condition 聚合后筛选条件，例如 COUNT(*) > 1
+mysql	LIMIT	LIMIT n [OFFSET m]	n 最大行数 · m 跳过的行数 · 建议搭配稳定排序
+mysql	OFFSET	LIMIT n OFFSET m	m 从结果开头跳过的行数 · 大偏移量可能代价较高
+mysql	JOIN	JOIN table ON condition	table 关联表 · ON 连接条件 · 默认只保留匹配行
+mysql	LEFT JOIN	LEFT JOIN table ON condition	保留左表所有行 · 右表无匹配时相应列为 NULL
+mysql	RIGHT JOIN	RIGHT JOIN table ON condition	保留右表所有行 · 左表无匹配时相应列为 NULL
+mysql	INNER JOIN	INNER JOIN table ON condition	ON 定义匹配关系 · 任一侧无匹配时不返回该行
+mysql	CROSS JOIN	CROSS JOIN table	table 用于组合的另一张表 · 结果行数可能为两表行数之积
+mysql	ON	JOIN table ON condition	condition 定义连接匹配条件 · 外连接中与 WHERE 的保留范围不同
+mysql	DISTINCT	SELECT DISTINCT expr [, expr...]	按所选列组合去重 · 不保证返回顺序
+mysql	AS	expr AS alias	expr 表达式 · alias 输出列别名
+mysql	UNION	query UNION query	合并并去除重复行 · 两端列数相同且类型兼容
+mysql	UNION ALL	query UNION ALL query	合并并保留重复行 · 需要排序时在末尾指定 ORDER BY
+mysql	COUNT	COUNT(*) / COUNT([DISTINCT] expr)	* 统计全部行 · expr 忽略 NULL · DISTINCT 去重后计数
+mysql	AVG	AVG([DISTINCT] expr)	expr 数值表达式 · 忽略 NULL · DISTINCT 去重后求平均值
+mysql	SUM	SUM([DISTINCT] expr)	expr 数值表达式 · 忽略 NULL · DISTINCT 去重后求和
+mysql	MIN	MIN(expr)	expr 待比较的表达式 · 忽略 NULL
+mysql	MAX	MAX(expr)	expr 待比较的表达式 · 忽略 NULL
+mysql	COALESCE	COALESCE(expr1, expr2, ...)	从左至右返回第一个非 NULL 值 · 全为空时返回 NULL
+mysql	IS NULL	expr IS NULL	expr 待检查的表达式 · 空字符串与 NULL 含义不同
+mysql	IS NOT NULL	expr IS NOT NULL	匹配非 NULL 值 · 空串和数字零也可命中
+mysql	IN	expr IN (value1, value2, ...)	value 候选值 · 也可传入单列子查询 · 留意 NULL 参与比较
+mysql	BETWEEN	expr BETWEEN lower AND upper	lower 下界 · upper 上界 · 两端均包含
+mysql	LIKE	expr LIKE pattern	% 匹配任意长度文本 · _ 匹配单个字符 · 大小写行为依排序规则而定
+mysql	NOT EXISTS	NOT EXISTS (subquery)	subquery 子查询 · 无任何返回行时条件为真
+mysql	PARTITION BY	OVER (PARTITION BY expr [ORDER BY expr])	PARTITION BY 窗口分区键 · ORDER BY 分区内顺序
+mysql	OVER	func(...) OVER ([PARTITION BY expr] [ORDER BY expr])	func 窗口函数 · 可指定分区与分区内排序，仍保留明细行
+mysql	WITH	WITH name AS (query) SELECT ... FROM name	name 临时结果名称 · query 子查询 · 作用域仅当前语句
+mysql	INSERT	INSERT INTO table (column, ...) VALUES (value, ...)	列名与值按顺序对应 · 多组值以逗号分隔 · 会写入数据
+mysql	UPDATE	UPDATE table SET column = value [WHERE condition]	SET 指定新值 · 省略 WHERE 将更新全部行，先检查影响范围
+mysql	DELETE	DELETE FROM table [WHERE condition]	condition 目标行条件 · 省略 WHERE 将删除全部行，先检查影响范围
+mysql	CREATE TABLE	CREATE TABLE [IF NOT EXISTS] table (column type [constraint], ...)	type 字段类型 · constraint 字段约束 · 已存在时不会验证结构是否一致
+mysql	ALTER TABLE	ALTER TABLE table ADD COLUMN column type	table 目标表 · column 字段名 · type 数据类型 · 可能锁表
+mysql	DROP TABLE	DROP TABLE [IF EXISTS] table	IF EXISTS 忽略不存在的表 · 删除结构和数据，先核对目标与备份
+mysql	CREATE INDEX	CREATE [UNIQUE] INDEX name ON table (column, ...)	UNIQUE 限制重复键 · 复合索引注意列顺序 · 构建可能影响写入
+mysql	CREATE DATABASE	CREATE DATABASE name	name 新数据库名 · 需创建权限 · 默认编码和排序规则取决于服务端
+mysql	DROP DATABASE	DROP DATABASE [IF EXISTS] name	name 数据库名 · 删除库及其数据，操作前核对目标和备份
+mysql	CREATE VIEW	CREATE VIEW name AS query	name 视图名 · query 定义结果的查询
+mysql	START TRANSACTION	START TRANSACTION [READ ONLY]	READ ONLY 请求只读事务 · 结束时使用 COMMIT 或 ROLLBACK
+mysql	COMMIT	COMMIT	提交当前事务 · 回执不明时先核对结果，避免重复写入
+mysql	ROLLBACK	ROLLBACK	放弃当前未提交事务 · 不保证能撤销已隐式提交的变更
+mysql	SAVEPOINT	SAVEPOINT name	name 当前事务内的保存点名 · 便于之后局部回滚
+mysql	RELEASE SAVEPOINT	RELEASE SAVEPOINT name	name 已有保存点 · 释放保存点不会提交整个事务
+postgres	EXPLAIN	EXPLAIN [(FORMAT JSON)] statement	FORMAT 指定计划格式 · ANALYZE 会真实执行语句，写入也会生效
+postgres	BEGIN	BEGIN [READ ONLY]	READ ONLY 请求只读事务 · 以 COMMIT 或 ROLLBACK 结束
+postgres	SHOW	SHOW name	name 配置参数名 · ALL 显示可查看的参数
+postgres	ANALYZE	ANALYZE [VERBOSE] [table]	VERBOSE 详细输出 · 省略表名将扩大统计范围
+postgres	VACUUM	VACUUM [(ANALYZE)] [table]	ANALYZE 同时更新统计 · FULL 会重写表并获取强锁
+postgres	TRUNCATE	TRUNCATE [TABLE] table [RESTART IDENTITY]	RESTART IDENTITY 重置关联序列 · 会清空全部行并获取强锁
+postgres	COPY	COPY table [(column, ...)] TO STDOUT [WITH (FORMAT CSV, HEADER)]	TO STDOUT 返回客户端 · FORMAT 选择格式 · HEADER 包含列头，注意导出范围
+postgres	SELECT	SELECT [DISTINCT] expr... FROM table [WHERE condition] [ORDER BY expr] [LIMIT n]	DISTINCT 去重 · FROM 数据来源 · WHERE 过滤条件 · LIMIT 返回上限
+postgres	WHERE	WHERE condition	condition 行条件 · AND 同时满足 · OR 任一满足 · 比较空值应使用 IS NULL
+postgres	GROUP BY	GROUP BY expr [, expr...]	expr 分组表达式 · 多字段按组合分组 · 聚合后用 HAVING 筛选
+postgres	ORDER BY	ORDER BY expr [ASC/DESC] [, expr...]	ASC 升序 · DESC 降序 · 分页时追加唯一列以固定顺序
+postgres	HAVING	HAVING condition	condition 聚合后筛选条件，例如 COUNT(*) > 1
+postgres	LIMIT	LIMIT n [OFFSET m]	n 最大行数 · m 跳过的行数 · 建议搭配稳定排序
+postgres	OFFSET	LIMIT n OFFSET m	m 从结果开头跳过的行数 · 大偏移量可能代价较高
+postgres	JOIN	JOIN table ON condition	table 关联表 · ON 连接条件 · 默认只保留匹配行
+postgres	LEFT JOIN	LEFT JOIN table ON condition	保留左表所有行 · 右表无匹配时相应列为 NULL
+postgres	RIGHT JOIN	RIGHT JOIN table ON condition	保留右表所有行 · 左表无匹配时相应列为 NULL
+postgres	INNER JOIN	INNER JOIN table ON condition	ON 定义匹配关系 · 任一侧无匹配时不返回该行
+postgres	CROSS JOIN	CROSS JOIN table	table 用于组合的另一张表 · 结果行数可能为两表行数之积
+postgres	ON	JOIN table ON condition	condition 定义连接匹配条件 · 外连接中与 WHERE 的保留范围不同
+postgres	DISTINCT	SELECT DISTINCT expr [, expr...]	按所选列组合去重 · 不保证返回顺序
+postgres	AS	expr AS alias	expr 表达式 · alias 输出列别名
+postgres	UNION ALL	query UNION ALL query	合并并保留重复行 · 需要排序时在末尾指定 ORDER BY
+postgres	COUNT	COUNT(*) / COUNT([DISTINCT] expr)	* 统计全部行 · expr 忽略 NULL · DISTINCT 去重后计数
+postgres	AVG	AVG([DISTINCT] expr)	expr 数值表达式 · 忽略 NULL · DISTINCT 去重后求平均值
+postgres	SUM	SUM([DISTINCT] expr)	expr 数值表达式 · 忽略 NULL · DISTINCT 去重后求和
+postgres	MIN	MIN(expr)	expr 待比较的表达式 · 忽略 NULL
+postgres	MAX	MAX(expr)	expr 待比较的表达式 · 忽略 NULL
+postgres	COALESCE	COALESCE(expr1, expr2, ...)	从左至右返回第一个非 NULL 值 · 全为空时返回 NULL
+postgres	IS NULL	expr IS NULL	expr 待检查的表达式 · 空字符串与 NULL 含义不同
+postgres	IS NOT NULL	expr IS NOT NULL	匹配非 NULL 值 · 空串和数字零也可命中
+postgres	IN	expr IN (value1, value2, ...)	value 候选值 · 也可传入单列子查询 · 留意 NULL 参与比较
+postgres	BETWEEN	expr BETWEEN lower AND upper	lower 下界 · upper 上界 · 两端均包含
+postgres	LIKE	expr LIKE pattern	% 匹配任意长度文本 · _ 匹配单个字符 · 大小写行为依排序规则而定
+postgres	NOT EXISTS	NOT EXISTS (subquery)	subquery 子查询 · 无任何返回行时条件为真
+postgres	PARTITION BY	OVER (PARTITION BY expr [ORDER BY expr])	PARTITION BY 窗口分区键 · ORDER BY 分区内顺序
+postgres	OVER	func(...) OVER ([PARTITION BY expr] [ORDER BY expr])	func 窗口函数 · 可指定分区与分区内排序，仍保留明细行
+postgres	INSERT	INSERT INTO table (column, ...) VALUES (value, ...)	列名与值按顺序对应 · 多组值以逗号分隔 · 会写入数据
+postgres	UPDATE	UPDATE table SET column = value [WHERE condition]	SET 指定新值 · 省略 WHERE 将更新全部行，先检查影响范围
+postgres	DELETE	DELETE FROM table [WHERE condition]	condition 目标行条件 · 省略 WHERE 将删除全部行，先检查影响范围
+postgres	CREATE TABLE	CREATE TABLE [IF NOT EXISTS] table (column type [constraint], ...)	type 字段类型 · constraint 字段约束 · 已存在时不会验证结构是否一致
+postgres	ALTER TABLE	ALTER TABLE table ADD COLUMN column type	table 目标表 · column 字段名 · type 数据类型 · 可能锁表
+postgres	DROP TABLE	DROP TABLE [IF EXISTS] table	IF EXISTS 忽略不存在的表 · 删除结构和数据，先核对目标与备份
+postgres	CREATE INDEX	CREATE [UNIQUE] INDEX name ON table (column, ...)	UNIQUE 限制重复键 · 复合索引注意列顺序 · 构建可能影响写入
+postgres	CREATE DATABASE	CREATE DATABASE name	name 新数据库名 · 需创建权限 · 默认编码和排序规则取决于服务端
+postgres	DROP DATABASE	DROP DATABASE [IF EXISTS] name	name 数据库名 · 删除库及其数据，操作前核对目标和备份
+postgres	CREATE VIEW	CREATE VIEW name AS query	name 视图名 · query 定义结果的查询
+postgres	START TRANSACTION	START TRANSACTION [READ ONLY]	READ ONLY 请求只读事务 · 结束时使用 COMMIT 或 ROLLBACK
+postgres	COMMIT	COMMIT	提交当前事务 · 回执不明时先核对结果，避免重复写入
+postgres	ROLLBACK	ROLLBACK	放弃当前未提交事务 · 不保证能撤销已隐式提交的变更
+postgres	SAVEPOINT	SAVEPOINT name	name 当前事务内的保存点名 · 便于之后局部回滚
+postgres	RELEASE SAVEPOINT	RELEASE SAVEPOINT name	name 已有保存点 · 释放保存点不会提交整个事务
+redis	GET	GET key	key 字符串键名 · 整值返回，大值优先用 GETRANGE
+redis	SET	SET key value [NX/XX] [EX seconds/PX milliseconds/KEEPTTL]	NX 仅键不存在时写入 · XX 仅键存在时写入 · EX 秒 · PX 毫秒 · KEEPTTL 保留有效期，默认覆盖会清除旧有效期
+redis	GETRANGE	GETRANGE key start end	start 和 end 为字节偏移，两端包含 · -1 表示末尾
+redis	SETRANGE	SETRANGE key offset value	offset 从零开始的字节偏移 · value 覆盖内容 · 大偏移会扩展字符串
+redis	STRLEN	STRLEN key	key 字符串键名 · 返回字节数，键不存在时为零
+redis	MGET	MGET key [key...]	按输入顺序读取多键 · 注意数量、总字节及集群槽位限制
+redis	MSET	MSET key value [key value...]	每对键值为一次赋值 · 同名键会被覆盖，原有效期丢失
+redis	APPEND	APPEND key value	value 追加内容 · 键不存在时会新建字符串
+redis	INCR	INCR key	key 整数字符串键 · 不存在时从零开始加一
+redis	INCRBY	INCRBY key increment	increment 整数增量，可为负数 · 操作会写入键
+redis	DECR	DECR key	key 整数字符串键 · 不存在时从零开始减一
+redis	DEL	DEL key [key...]	删除指定键及全部内容 · 大对象同步释放可能阻塞服务
+redis	UNLINK	UNLINK key [key...]	立即移除键并按需异步释放内存 · 仍会删除数据
+redis	EXISTS	EXISTS key [key...]	返回存在的键数量 · 重复输入的键会重复计数
+redis	TYPE	TYPE key	key 完整键名 · 不存在时返回 none
+redis	TTL	TTL key	剩余时间以秒计 · -1 永久 · -2 键不存在
+redis	PTTL	PTTL key	剩余时间以毫秒计 · -1 永久 · -2 键不存在
+redis	EXPIRE	EXPIRE key seconds [NX/XX/GT/LT]	seconds 秒数，非正数会删除键 · NX 无有效期时设置 · XX 已有有效期时设置 · GT 延长 · LT 缩短，条件选项需 Redis 7+
+redis	PEXPIRE	PEXPIRE key milliseconds	milliseconds 毫秒数 · 非正数会立即删除整个键
+redis	EXPIREAT	EXPIREAT key unix-time-seconds	Unix 秒级时间戳 · 时间已过时会删除键
+redis	PERSIST	PERSIST key	移除整键过期时间 · 永久键或不存在的键返回零
+redis	RENAME	RENAME key newkey	key 旧名 · newkey 新名 · 将覆盖已存在的同名目标
+redis	RENAMENX	RENAMENX key newkey	仅在目标键不存在时改名 · 已存在时返回零
+redis	SCAN	SCAN cursor [MATCH pattern] [COUNT n] [TYPE type]	cursor 从 0 开始，返回 0 才结束 · MATCH 名称模式 · COUNT 工作量提示，非数量上限 · TYPE 类型筛选
+redis	KEYS	KEYS pattern	pattern 键名模式 · 可能阻塞整个实例，大库优先分批使用 SCAN
+redis	HGET	HGET key field	key 哈希键 · field 字段名 · 返回整个字段值，注意大字段
+redis	HSET	HSET key field value [field value...]	field 字段名 · value 新值 · 同名字段被覆盖，返回新增字段数
+redis	HGETALL	HGETALL key	返回全部字段与值 · 大哈希优先使用 HSCAN
+redis	HSCAN	HSCAN key cursor [MATCH pattern] [COUNT n]	cursor 从 0 开始并沿用返回值 · MATCH 按字段名过滤 · COUNT 为提示值
+redis	HLEN	HLEN key	返回哈希的字段数量 · 不会返回字段正文
+redis	HEXISTS	HEXISTS key field	field 待检查的字段 · 1 表示存在，0 表示不存在
+redis	HMGET	HMGET key field [field...]	按指定顺序读取多个字段 · 缺失位置返回空响应
+redis	HDEL	HDEL key field [field...]	删除指定字段 · 若删除最后一个字段，整个键也会被删除
+redis	HSTRLEN	HSTRLEN key field	field 指定字段 · 返回值的字节长度 · 不存在时返回零
+redis	HINCRBY	HINCRBY key field increment	field 整数字段 · increment 整数增量 · 缺失时从零开始
+redis	LRANGE	LRANGE key start stop	从零计数，含 stop 位置 · -1 表示最后一项 · 大列表限制区间
+redis	LLEN	LLEN key	返回列表长度 · 键不存在时为零
+redis	LPUSH	LPUSH key element [element...]	依次插入头部 · 最后传入的元素排在最前
+redis	RPUSH	RPUSH key element [element...]	按输入顺序追加到尾部 · 返回追加后长度
+redis	LPOP	LPOP key [count]	取出并删除列表头部元素 · count 限定数量，需 Redis 6.2+
+redis	RPOP	RPOP key [count]	取出并删除列表尾部元素 · count 限定数量，需 Redis 6.2+
+redis	LINDEX	LINDEX key index	index 从零计数 · 负数从末尾开始，-1 为最后一项
+redis	SADD	SADD key member [member...]	member 集合成员 · 忽略重复成员，返回新增数量
+redis	SREM	SREM key member [member...]	移除指定成员 · 删除最后一个成员也会删除整个键
+redis	SMEMBERS	SMEMBERS key	返回无序集合的所有成员 · 大集合优先使用 SSCAN
+redis	SCARD	SCARD key	返回集合成员总数 · 不读取成员正文
+redis	SISMEMBER	SISMEMBER key member	member 待检查的成员 · 1 表示属于集合
+redis	SSCAN	SSCAN key cursor [MATCH pattern] [COUNT n]	从游标 0 开始 · MATCH 过滤成员 · COUNT 为提示值 · 允许重复结果
+redis	ZADD	ZADD key [NX/XX] score member [score member...]	score 分值 · member 成员 · NX 只新增 · XX 只更新
+redis	ZRANGE	ZRANGE key start stop [REV] [WITHSCORES]	默认按排名升序，两端包含 · REV 反序，需 Redis 6.2+ · WITHSCORES 携带分值
+redis	ZSCORE	ZSCORE key member	member 指定成员 · 返回分值，缺失时为空响应
+redis	ZCARD	ZCARD key	返回有序集合的成员数量
+redis	ZREM	ZREM key member [member...]	删除指定成员 · 移除最后一个成员也会删除键
+redis	ZSCAN	ZSCAN key cursor [MATCH pattern] [COUNT n]	cursor 迭代游标 · MATCH 过滤成员名 · 分批返回成员和分值
+redis	XADD	XADD key [MAXLEN ~ n] * field value [field value...]	* 自动生成消息 ID · MAXLEN ~ n 近似裁剪旧记录，注意数据留存
+redis	XRANGE	XRANGE key start end [COUNT n]	start 和 end 为消息 ID · - 表示最早 · + 表示最晚 · COUNT 限制条数
+redis	XLEN	XLEN key	返回消息流当前条目数
+redis	XREAD	XREAD [COUNT n] [BLOCK ms] STREAMS key id	COUNT 最多条数 · BLOCK 等待毫秒，0 表示不限时 · id 从指定 ID 之后读取
+redis	PING	PING [message]	无参数时预期 PONG · message 自定义回显文本
+redis	INFO	INFO [section]	section 可选 server、memory、stats 等分区 · 分享前核对敏感信息
+redis	DBSIZE	DBSIZE	无需参数 · 返回当前逻辑库的键数
+redis	SELECT	SELECT index	index 从 0 开始的逻辑库编号 · 会改变当前连接上下文
+redis	MEMORY USAGE	MEMORY USAGE key [SAMPLES n]	SAMPLES 嵌套类型采样数量 · 0 遍历全部元素，大对象慎用
+redis	WATCH	WATCH key [key...]	登记事务观察键 · 提交前被修改时事务将中止
+redis	MULTI	MULTI	开启事务队列 · 后续命令排队直至 EXEC 或 DISCARD
+redis	EXEC	EXEC	提交当前事务队列 · 逐项检查结果，运行时错误不自动回滚
+redis	DISCARD	DISCARD	放弃当前事务队列并取消键监视
+redis	PUBLISH	PUBLISH channel message	channel 频道 · message 发送内容 · 发布前确认消息可见范围
+redis	SUBSCRIBE	SUBSCRIBE channel [channel...]	channel 订阅频道 · 建议单独使用连接接收持续消息
+ssh	chroot	chroot [OPTION] NEWROOT [COMMAND [ARG...]]	NEWROOT 指定新的根目录 · COMMAND 在新根目录下运行的命令 · ARG 传给命令的参数 · 需要相应权限，不能替代安全隔离
+mqtt	SUBSCRIBE	SUBSCRIBE · Topic Filter + Subscription Options	订阅栏填写过滤器，另选 QoS · + 匹配一层，# 匹配当前和所有下级 · 3.1.1 使用 Requested QoS	fdshell/demo/+/state	3.8
+mqtt	PUBLISH	PUBLISH · Topic Name + Payload	在发布栏填写主题 · 正文示例 {"message":"hello"} · 不允许通配符	fdshell/demo/command	3.3
+mqtt	+	<level>/+/<level>	必须独占一层 · 可匹配空层	fdshell/demo/+/state	4.7
+mqtt	#	<prefix>/#	必须位于末尾并独占一层 · 根通配符不匹配以 $ 开头的主题	fdshell/demo/#	4.7
+mqtt	$share	$share/<ShareName>/<Topic Filter>	共享组名不能含斜杠或通配符 · 需要服务器支持 · 只读连接禁用	$share/workers/fdshell/demo/#	4.8.2
+mqtt	$SYS	$SYS/<broker path>	服务器惯例，具体路径由实现决定 · 根通配符 # 不包含系统主题 · 需要相应读取权限	$SYS/#	4.7
+mqtt	UNSUBSCRIBE	UNSUBSCRIBE · Topic Filter	使用原始过滤器 · 在订阅列表中取消	fdshell/demo/+/state	3.10
+mqtt	QoS 0	PUBLISH · QoS = 0	无代理确认 · 允许丢失	0	4.3
+mqtt	QoS 1	PUBLISH → PUBACK	通过发布确认完成 · 业务操作应支持幂等	1	4.3
+mqtt	QoS 2	PUBLISH → PUBREC → PUBREL → PUBCOMP	多次握手 · 不保证业务处理只执行一次	2	4.3
+mqtt	RETAIN	PUBLISH · RETAIN = 1	例为设备状态主题，正文可填 online · 勾选后覆盖旧保留值，后续订阅可收到 · 不勾选不会清除已有保留值	fdshell/demo/device/state	3.3.1
+mqtt	清除保留消息	PUBLISH · RETAIN = 1 · Payload = 0 B	保留消息详情中确认清除 · 协议使用零字节保留发布	fdshell/demo/device/state	3.3.1
+mqtt	Will	CONNECT · Will Flag = 1 · Will Topic + Will Payload	连接前设置 · 正文示例 offline	fdshell/demo/device/status	3.1
+mqtt	Client ID	CONNECT · Client Identifier · UTF-8	同一时刻保持唯一 · 要恢复会话请使用固定标识	demo-client-01	3.1
+mqtt	Keep Alive	CONNECT · Keep Alive · UInt16	单位为秒 · 例为一分钟 · 本应用允许 5 到 65535 秒	60	3.1
+mqtt	Clean Session	CONNECT · Clean Session = 0 / 1	关闭清理时指定固定客户端标识	false	3.1
+mqtt	Clean Start	CONNECT · Clean Start = 0 / 1	恢复会话时选关闭 · 与会话过期配合使用	true	3.1
+mqtt	Session Expiry Interval	CONNECT · 0x11 · UInt32	零表示断开后不保留 · 恢复时使用相同客户端标识	3600	3.1
+mqtt	Message Expiry Interval	PUBLISH · 0x02 · UInt32	单位为秒 · 发布栏选不过期时省略此属性	300	3.3
+mqtt	Content Type	PUBLISH · 0x03 · UTF-8	纯文本可用 text/plain · 不改变正文编码	application/json	3.3
+mqtt	User Property	PUBLISH · 0x26 · UTF-8 String Pair	键和值分别填写 · 允许同名属性	source=desktop	3.3
+mqtt	Response Topic	PUBLISH · 0x08 · UTF-8	请求方先订阅回复主题 · 不能使用通配符	fdshell/demo/reply	3.3
+mqtt	Correlation Data	PUBLISH · 0x09 · Binary Data	输入 Base64 · 回复时原样带回	cmVxLTE=	3.3
+mqtt	JSON	application/json · UTF-8	仅校验语法 · 内容类型可另行指定	{"message":"hello"}	RFC 8259
+mqtt	Hex	Base16 · 00–FF	每两位一个字节 · 空格可省略	68 65 6c 6c 6f	RFC 4648
+mqtt	Base64	Base64 · A–Z a–z 0–9 + /	使用标准字母表 · 不发送编码后的文本	aGVsbG8=	RFC 4648
+mqtt	mosquitto_sub	mosquitto_sub -h <host> -p <port> -t <filter> [-q <qos>] [-v]	-v 显示主题 · -q 设置交付等级 · 示例为本机明文端口，按需配置证书和认证	mosquitto_sub -h localhost -p 1883 -t "fdshell/demo/#" -v	Mosquitto
+mqtt	mosquitto_pub	mosquitto_pub -h <host> -p <port> -t <topic> -m <message> [-q <qos>] [-r]	-t 指定具体主题 · -m 指定正文 · -q 选择交付级别 · -r 保留消息 · 示例使用明文端口	mosquitto_pub -h localhost -p 1883 -t fdshell/demo/command -m hello -q 1	Mosquitto
+kafka	kafka-topics.sh --list	kafka-topics.sh --bootstrap-server HOST:PORT --list	接入地址由主机与端口组成	kafka-topics.sh --bootstrap-server localhost:9092 --list	Apache Kafka CLI
+kafka	kafka-topics.sh --describe	kafka-topics.sh --bootstrap-server HOST:PORT --describe --topic TOPIC	--topic 指定主题	kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic orders	Apache Kafka CLI
+kafka	kafka-consumer-groups.sh --describe	kafka-consumer-groups.sh --bootstrap-server HOST:PORT --describe --group GROUP	--group 指定消费组 · LAG 表示位点差值	kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group billing	Apache Kafka CLI
+kafka	kafka-console-consumer.sh	kafka-console-consumer.sh --bootstrap-server HOST:PORT --topic TOPIC --partition 0 --offset 42 --max-messages 10	--offset 是起始位点 · --max-messages 控制读取条数	kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --partition 0 --offset 42 --max-messages 10	Apache Kafka CLI
+kafka	kafka-console-producer.sh	kafka-console-producer.sh --bootstrap-server HOST:PORT --topic TOPIC	每行发布一条消息 · 会写入目标主题	kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders	Apache Kafka CLI
+rocketmq	mqadmin topicList	mqadmin topicList -n HOST:PORT	-n 指定名称服务	mqadmin topicList -n localhost:9876	Apache RocketMQ mqadmin
+rocketmq	mqadmin topicRoute	mqadmin topicRoute -n HOST:PORT -t TOPIC	-t 指定主题	mqadmin topicRoute -n localhost:9876 -t orders	Apache RocketMQ mqadmin
+rocketmq	mqadmin topicStatus	mqadmin topicStatus -n HOST:PORT -t TOPIC	最大位点是下一条消息的位置	mqadmin topicStatus -n localhost:9876 -t orders	Apache RocketMQ mqadmin
+rocketmq	mqadmin consumerProgress	mqadmin consumerProgress -n HOST:PORT -g GROUP	-g 指定消费组	mqadmin consumerProgress -n localhost:9876 -g billing	Apache RocketMQ mqadmin
+rocketmq	mqadmin queryMsgByKey	mqadmin queryMsgByKey -n HOST:PORT -t TOPIC -k order-42	-k 指定业务键 · 需要服务端索引	mqadmin queryMsgByKey -n localhost:9876 -t orders -k order-42	Apache RocketMQ mqadmin
+rabbitmq	rabbitmqctl list_queues	rabbitmqctl list_queues -p VHOST name messages_ready messages_unacknowledged consumers	-p 指定虚拟主机 · 区分待投递和未确认消息	rabbitmqctl list_queues -p / name messages_ready messages_unacknowledged consumers	RabbitMQ rabbitmqctl
+rabbitmq	rabbitmqctl list_exchanges	rabbitmqctl list_exchanges -p VHOST name type	交换机依据类型和绑定规则路由消息	rabbitmqctl list_exchanges -p / name type	RabbitMQ rabbitmqctl
+rabbitmq	rabbitmqctl list_bindings	rabbitmqctl list_bindings -p VHOST source_name destination_name routing_key	routing_key 是绑定使用的路由键	rabbitmqctl list_bindings -p / source_name destination_name routing_key	RabbitMQ rabbitmqctl
+rabbitmq	rabbitmqctl list_consumers	rabbitmqctl list_consumers -p VHOST	需要本机节点管理权限	rabbitmqctl list_consumers -p /	RabbitMQ rabbitmqctl
+rabbitmq	rabbitmqctl list_connections	rabbitmqctl list_connections [connectioninfoitem ...]	channels 是连接上打开的信道数量	rabbitmqctl list_connections name user state channels	RabbitMQ rabbitmqctl
+dm	SELECT	SELECT 列名 FROM 表名	双引号限定对象名 · 单引号表示字符串	SELECT "ID", "AMOUNT" FROM "ORDERS";	DM8 SQL · 数据查询
+dm	TOP	SELECT TOP n 列名 FROM 表名 ORDER BY 列名	指定唯一排序键，避免结果顺序不稳定	SELECT TOP 20 "ID" FROM "ORDERS" ORDER BY "ID";	DM8 SQL · 数据查询
+dm	ROWNUM	WHERE ROWNUM <= n	按排序取前几行时先在子查询排序	SELECT * FROM (SELECT "ID" FROM "ORDERS" ORDER BY "ID") WHERE ROWNUM <= 10;	DM8 SQL · 数据查询
+dm	WHERE	WHERE 条件	空值用 IS NULL 判断	SELECT "ID" FROM "ORDERS" WHERE "AMOUNT" > 100;	DM8 SQL · 数据查询
+dm	ORDER BY	ORDER BY 列名 [ASC 或 DESC]	DESC 降序 · ASC 升序	SELECT "ID" FROM "ORDERS" ORDER BY "ID" DESC;	DM8 SQL · 数据查询
+dm	GROUP BY	GROUP BY 列名	分组列可与聚合函数同时使用	SELECT "REGION", COUNT(*) FROM "ORDERS" GROUP BY "REGION";	DM8 SQL · 数据查询
+dm	HAVING	HAVING 聚合条件	WHERE 先筛行 · HAVING 再筛分组	SELECT "REGION", COUNT(*) FROM "ORDERS" GROUP BY "REGION" HAVING COUNT(*) > 1;	DM8 SQL · 数据查询
+dm	DISTINCT	SELECT DISTINCT 列名 FROM 表名	多列一起去重	SELECT DISTINCT "REGION" FROM "ORDERS";	DM8 SQL · 数据查询
+dm	JOIN	JOIN 表名 ON 条件	只返回满足关联条件的行	SELECT A."ID", B."NAME" FROM "ORDERS" A JOIN "CUSTOMERS" B ON A."CUSTOMER_ID" = B."ID";	DM8 SQL · 数据查询
+dm	LEFT JOIN	LEFT JOIN 表名 ON 条件	右表无匹配时返回空值	SELECT A."ID", B."NAME" FROM "ORDERS" A LEFT JOIN "CUSTOMERS" B ON A."CUSTOMER_ID" = B."ID";	DM8 SQL · 数据查询
+dm	UNION ALL	查询 UNION ALL 查询	两侧列数应相同，类型应兼容	SELECT 1 FROM DUAL UNION ALL SELECT 2 FROM DUAL;	DM8 SQL · 数据查询
+dm	WITH	WITH 名称 AS (查询) SELECT ...	仅在当前语句中有效	WITH T AS (SELECT 1 AS N FROM DUAL) SELECT N FROM T;	DM8 SQL · 数据查询
+dm	EXISTS	WHERE EXISTS (子查询)	不依赖子查询返回的列值	SELECT 1 FROM DUAL WHERE EXISTS (SELECT 1 FROM "ORDERS");	DM8 SQL · 数据查询
+dm	CASE	CASE WHEN 条件 THEN 值 ELSE 值 END	按条件顺序判断	SELECT CASE WHEN "AMOUNT" > 0 THEN 1 ELSE 0 END FROM "ORDERS";	DM8 SQL · 数据查询
+dm	COUNT	COUNT(*) 或 COUNT(列名)	星号包含空值所在行	SELECT COUNT(*) FROM "ORDERS";	DM8 SQL · 函数
+dm	SUM	SUM(数值列)	忽略空值	SELECT SUM("AMOUNT") FROM "ORDERS";	DM8 SQL · 函数
+dm	AVG	AVG(数值列)	忽略空值	SELECT AVG("AMOUNT") FROM "ORDERS";	DM8 SQL · 函数
+dm	MAX	MAX(列名)	忽略空值	SELECT MAX("ID") FROM "ORDERS";	DM8 SQL · 函数
+dm	MIN	MIN(列名)	忽略空值	SELECT MIN("ID") FROM "ORDERS";	DM8 SQL · 函数
+dm	NVL	NVL(表达式, 替代值)	替代值与原值类型应兼容	SELECT NVL("AMOUNT", 0) FROM "ORDERS";	DM8 SQL · 函数
+dm	CAST	CAST(表达式 AS 类型)	精度和小数位数需足够	SELECT CAST('12.30' AS DECIMAL(10,2)) FROM DUAL;	DM8 SQL · 函数
+dm	SYSDATE	SELECT SYSDATE FROM DUAL	时间来源为数据库服务器	SELECT SYSDATE FROM DUAL;	DM8 SQL · 函数
+dm	TO_CHAR	TO_CHAR(日期, 格式)	HH24 表示二十四小时制	SELECT TO_CHAR(SYSDATE, 'YYYY-MM-DD HH24:MI:SS') FROM DUAL;	DM8 SQL · 函数
+dm	TO_DATE	TO_DATE(字符串, 格式)	显式指定格式以避免受会话设置影响	SELECT TO_DATE('2026-01-01', 'YYYY-MM-DD') FROM DUAL;	DM8 SQL · 函数
+dm	TO_TIMESTAMP	TO_TIMESTAMP(字符串, 格式)	FF3 表示三位小数秒	SELECT TO_TIMESTAMP('2026-01-01 09:30:00.125', 'YYYY-MM-DD HH24:MI:SS.FF3') FROM DUAL;	DM8 SQL · 函数
+dm	ROW_NUMBER	ROW_NUMBER() OVER (ORDER BY 列名)	加 PARTITION BY 可在各分区分别编号	SELECT "ID", ROW_NUMBER() OVER (ORDER BY "ID") AS RN FROM "ORDERS";	DM8 SQL · 函数
+dm	INSERT	INSERT INTO 表名 (列名) VALUES (值)	列和值按位置对应 · 自增列通常省略	INSERT INTO "ORDERS" ("ID", "AMOUNT") VALUES (1, 12.30);	DM8 SQL · 数据的插入、删除和修改
+dm	UPDATE	UPDATE 表名 SET 列名 = 值 WHERE 条件	先用相同条件核对影响范围	UPDATE "ORDERS" SET "AMOUNT" = 15.50 WHERE "ID" = 1;	DM8 SQL · 数据的插入、删除和修改
+dm	DELETE	DELETE FROM 表名 WHERE 条件	省略 WHERE 会删除全部记录	DELETE FROM "ORDERS" WHERE "ID" = 1;	DM8 SQL · 数据的插入、删除和修改
+dm	MERGE	MERGE INTO 目标表 USING 来源 ON (条件) WHEN MATCHED THEN UPDATE SET ...	先确认来源中的关联键唯一	MERGE INTO "ORDERS" A USING "STAGE" B ON (A."ID" = B."ID") WHEN MATCHED THEN UPDATE SET A."AMOUNT" = B."AMOUNT";	DM8 SQL · 数据的插入、删除和修改
+dm	CREATE TABLE	CREATE TABLE 表名 (列定义)	先确认当前模式与建表权限	CREATE TABLE "ORDERS" ("ID" BIGINT PRIMARY KEY, "AMOUNT" DECIMAL(18,2), "CUSTOMER_ID" INT);	DM8 SQL · 数据定义语句
+dm	IDENTITY	整数类型 IDENTITY(种子, 增量)	第一个参数是起始值 · 第二个参数是步长	CREATE TABLE "DEMO_ID" ("ID" INT IDENTITY(1,1) PRIMARY KEY);	DM8 SQL · 数据定义语句
+dm	ALTER TABLE	ALTER TABLE 表名 ADD 列名 类型	执行前检查现存数据与锁	ALTER TABLE "ORDERS" ADD "REGION" VARCHAR(64);	DM8 SQL · 数据定义语句
+dm	COMMENT ON	COMMENT ON COLUMN 表名.列名 IS 字符串	表注释使用 COMMENT ON TABLE	COMMENT ON COLUMN "ORDERS"."AMOUNT" IS '订单金额';	DM8 SQL · 数据定义语句
+dm	CREATE INDEX	CREATE INDEX 索引名 ON 表名 (列名)	先核对已有索引和查询计划	CREATE INDEX "IDX_AMOUNT" ON "ORDERS" ("AMOUNT");	DM8 SQL · 数据定义语句
+dm	CREATE VIEW	CREATE VIEW 视图名 AS 查询	当前用户需有相应对象权限	CREATE VIEW "ORDER_IDS" AS SELECT "ID" FROM "ORDERS";	DM8 SQL · 数据定义语句
+dm	CREATE SEQUENCE	CREATE SEQUENCE 序列名 START WITH 起始值 INCREMENT BY 步长	序列与表的自增列相互独立	CREATE SEQUENCE "ORDER_SEQ" START WITH 1 INCREMENT BY 1;	DM8 SQL · 数据定义语句
+dm	NEXTVAL	序列名.NEXTVAL	调用会推进序列	SELECT "ORDER_SEQ".NEXTVAL FROM DUAL;	DM8 SQL · 数据定义语句
+dm	USER_TABLES	SELECT TABLE_NAME FROM USER_TABLES	查询可访问的其他模式可用 ALL_TABLES	SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME;	DM8 管理员手册 · 数据字典
+dm	ALL_TABLES	SELECT OWNER, TABLE_NAME FROM ALL_TABLES	按实际模式名匹配大小写	SELECT OWNER, TABLE_NAME FROM ALL_TABLES WHERE OWNER = 'DEMO';	DM8 管理员手册 · 数据字典
+dm	USER_TAB_COLUMNS	SELECT 列名 FROM USER_TAB_COLUMNS	使用实际表名，注意大小写	SELECT COLUMN_NAME, DATA_TYPE, NULLABLE FROM USER_TAB_COLUMNS WHERE TABLE_NAME = 'ORDERS' ORDER BY COLUMN_ID;	DM8 管理员手册 · 数据字典
+dm	USER_INDEXES	SELECT 列名 FROM USER_INDEXES	索引列明细见 USER_IND_COLUMNS	SELECT INDEX_NAME, UNIQUENESS FROM USER_INDEXES WHERE TABLE_NAME = 'ORDERS';	DM8 管理员手册 · 数据字典
+dm	USER_VIEWS	SELECT VIEW_NAME FROM USER_VIEWS	只列当前用户拥有的视图	SELECT VIEW_NAME FROM USER_VIEWS ORDER BY VIEW_NAME;	DM8 管理员手册 · 数据字典
+dm	USER_SEQUENCES	SELECT 列名 FROM USER_SEQUENCES	查询字典不会推进序列	SELECT SEQUENCE_NAME, INCREMENT_BY, CACHE_SIZE FROM USER_SEQUENCES;	DM8 管理员手册 · 数据字典
+dm	V$VERSION	SELECT 列名 FROM V$VERSION	动态性能视图可能需要额外权限	SELECT * FROM V$VERSION;	DM8 管理员手册 · 数据字典
+dm	EXPLAIN	EXPLAIN 查询	估算结果受统计信息影响	EXPLAIN SELECT "ID" FROM "ORDERS" WHERE "ID" = 1;	DM8 · 性能优化

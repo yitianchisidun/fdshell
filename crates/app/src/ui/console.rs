@@ -1,0 +1,577 @@
+//! Terminal-only pointer selection, copy and search. Clipboard reads require a local paste gesture.
+use super::{localize as l, styled_row};
+use crate::terminal::view::{self, View};
+
+use eframe::egui::{self, Color32, Event, Key, Modifiers, Ui, vec2};
+
+/// Returns true when closing the bar should return focus to the terminal.
+pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool {
+    if enabled
+        && (v.focused || v.find.is_some())
+        && crate::ui::shortcuts::Action::Find.take(ui.ctx())
+    {
+        v.start_find();
+    }
+    let Some(f) = v.find.as_mut() else {
+        return false;
+    };
+    let mut close = enabled && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let mut step = None;
+    let bounds = ui.available_rect_before_wrap().shrink(8.);
+    let width = (bounds.width() - 14.).clamp(230., 360.);
+    // The counter and navigation buttons change as we type. Their layout
+    // must not determine the text editor's identity or keyboard focus.
+    let id = egui::Id::new(("terminal_search", owner));
+    // Never steal F3 from a running terminal application or another pane.
+    if enabled && !f.suspended && ui.memory(|m| m.has_focus(id.with("query"))) {
+        if crate::ui::shortcuts::Action::Previous.take(ui.ctx()) {
+            step = Some(true);
+        } else if crate::ui::shortcuts::Action::Next.take(ui.ctx()) {
+            step = Some(false);
+        }
+    }
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(bounds.right_top())
+        .movable(false)
+        .fade_in(false)
+        .show(ui.ctx(), |ui| {
+            super::theme::popup(ui).show(ui, |ui| {
+                ui.set_width(width);
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 28.),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 3.;
+                            let count = if f.query.is_empty() || f.suspended {
+                                String::new()
+                            } else if f.hits.is_empty() {
+                                "0".into()
+                            } else {
+                                format!("{}/{}", f.current + 1, f.hits.len())
+                            };
+                            ui.allocate_ui_with_layout(
+                                vec2(width - 93., 28.),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let mut field = super::search_field(
+                                        ui,
+                                        id.with("query"),
+                                        &mut f.query,
+                                        l("查找当前窗口"),
+                                        &count,
+                                        28.,
+                                        256,
+                                    );
+                                    // Egui retains undo stacks by widget ID. A later session must never
+                                    // recover a previous terminal's selection through Ctrl+Z.
+                                    field.state.clear_undoer();
+                                    f.dirty |= field.response.changed();
+                                    if field.response.lost_focus()
+                                        && ui.input(|i| i.key_pressed(Key::Enter))
+                                    {
+                                        step = Some(ui.input(|i| i.modifiers.shift));
+                                    }
+                                    if enabled && (std::mem::take(&mut f.focus) || step.is_some()) {
+                                        field.response.request_focus();
+                                        if step.is_none() {
+                                            let range = egui::text::CCursorRange::two(
+                                                egui::text::CCursor::new(0),
+                                                egui::text::CCursor::new(f.query.chars().count()),
+                                            );
+                                            field.state.cursor.set_char_range(Some(range));
+                                        }
+                                    }
+                                    if field.response.has_focus() && f.suspended {
+                                        f.suspended = false;
+                                        f.dirty = true;
+                                    }
+                                    field.state.store(ui.ctx(), field.response.id);
+                                },
+                            );
+                            if let Some(back) = super::search_step(ui, !f.hits.is_empty()) {
+                                step = Some(back);
+                                ui.memory_mut(|m| m.request_focus(id.with("query")));
+                            }
+                            close |=
+                                super::icon_button(ui, "dismiss", l("关闭"), super::TOOL_BUTTON)
+                                    .clicked();
+                        },
+                    );
+                });
+            });
+        });
+    if f.dirty || step.is_some() {
+        ui.ctx().request_repaint();
+    }
+    if let Some(back) = step {
+        f.step(back);
+    }
+    if close {
+        *v = View::default();
+    }
+    close
+}
+
+pub(super) fn copy(v: &View, ctx: &egui::Context) {
+    if let Some(text) = v.text() {
+        ctx.copy_text(text);
+    }
+}
+
+pub(super) fn menu(hit: &egui::Response, v: &mut View, can_clear: bool, active: bool) {
+    hit.context_menu(|ui| {
+        ui.set_width(226.);
+        let item = |ui: &mut Ui, icon: &str, name: &str, key: &str| {
+            styled_row(
+                ui,
+                icon,
+                l(name),
+                false,
+                super::MENU_HEIGHT,
+                super::RowStyle::Shortcut,
+                key,
+            )
+            .clicked()
+        };
+        v.tools = false;
+        if ui
+            .add_enabled_ui(active, |ui| item(ui, "paste", "粘贴", "Ctrl+V"))
+            .inner
+        {
+            v.resume();
+            ui.close();
+            hit.request_focus();
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+        ui.separator();
+        if item(
+            ui,
+            "search",
+            "查找",
+            &crate::ui::shortcuts::Action::Find.label(ui.ctx()),
+        ) {
+            v.start_find();
+            ui.close();
+        }
+        if ui
+            .add_enabled_ui(can_clear && v.find.is_none(), |ui| {
+                item(ui, "clear", "清空屏幕", "Ctrl+L")
+            })
+            .inner
+        {
+            v.clear = true;
+            ui.close();
+            hit.request_focus();
+        }
+        if ui
+            .add_enabled_ui(v.selection.is_some(), |ui| {
+                item(ui, "copy-path", "复制", "Ctrl+Shift+C")
+            })
+            .inner
+        {
+            copy(v, ui.ctx());
+            ui.close();
+            hit.request_focus();
+        }
+    });
+}
+
+pub(super) fn local_key(
+    v: &mut View,
+    event: &Event,
+    modifiers: Modifiers,
+    copy_now: &mut bool,
+) -> bool {
+    match event {
+        Event::Key {
+            key: Key::Enter,
+            pressed: true,
+            modifiers: m,
+            ..
+        } if m.is_none() && v.find.is_none() && v.reading => {
+            v.resume();
+            v.return_live = true;
+            true
+        }
+        Event::Copy if modifiers.shift || !modifiers.ctrl => {
+            *copy_now = true;
+            true
+        }
+        Event::Key {
+            key: Key::C,
+            modifiers: m,
+            pressed: true,
+            ..
+        } if m.ctrl && m.shift => {
+            *copy_now = true;
+            true
+        }
+        Event::Key {
+            key: Key::L,
+            modifiers: m,
+            pressed: true,
+            ..
+        } if m.ctrl && !m.shift && !m.alt => {
+            v.clear = true;
+            true
+        }
+        Event::Key {
+            key: Key::Escape,
+            pressed: true,
+            ..
+        } if v.selection.is_some() => {
+            v.release();
+            true
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn pointer(
+    ui: &Ui,
+    hit: &egui::Response,
+    v: &mut View,
+    origin: egui::Pos2,
+    cell: egui::Vec2,
+    screen: &vt100::Screen,
+) {
+    if hit.clicked() {
+        v.release();
+    }
+    let button = egui::PointerButton::Primary;
+    if !hit.dragged_by(button) && !hit.drag_stopped_by(button) {
+        return;
+    }
+    let Some(end) = hit
+        .interact_pointer_pos()
+        .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+    else {
+        return;
+    };
+    let s = v.frozen.get_or_insert_with(|| Box::new(screen.clone()));
+    let (rows, cols) = view::dimensions(s);
+    let index = |pos: egui::Pos2| {
+        let offset = pos - origin;
+        let row = ((offset.y / cell.y).floor() as usize).min(rows - 1);
+        let col = ((offset.x / cell.x).floor() as usize).min(cols - 1);
+        row * cols + col
+    };
+    let start = v
+        .selection
+        .filter(|_| !hit.drag_started())
+        .map(|a| a.0)
+        .or_else(|| {
+            ui.input(|i| {
+                i.pointer
+                    .press_origin()
+                    .map(|p| view::first_cell(s) + index(p))
+            })
+        });
+    let Some(start) = start else { return };
+    let box_rect = hit.rect.intersect(ui.clip_rect());
+    if hit.dragged_by(button) && !s.alternate_screen() {
+        let amount = drag_speed(box_rect, end.y, cell.y);
+        if amount != 0 {
+            let now = ui.input(|i| i.time);
+            if now >= v.next_drag {
+                let next = s
+                    .scrollback()
+                    .saturating_add_signed(amount)
+                    .min(s.scrollback_len());
+                s.set_scrollback(next);
+                v.next_drag = now + 0.045;
+            }
+            if (amount > 0 && s.scrollback() < s.scrollback_len())
+                || (amount < 0 && s.scrollback() > 0)
+            {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(26));
+            }
+        } else {
+            v.next_drag = 0.;
+        }
+    }
+    v.selection = Some((start, view::first_cell(s) + index(end)));
+    v.tools = hit.drag_stopped_by(button);
+}
+fn drag_speed(rect: egui::Rect, y: f32, height: f32) -> isize {
+    let edge = (height * 0.85).min(rect.height() * 0.25);
+    let d = (rect.top() + edge - y).max(0.) - (y + edge - rect.bottom()).max(0.);
+    (d / height).abs().ceil().min(6.) as isize * d.signum() as isize
+}
+pub(super) fn tools(
+    ui: &Ui,
+    hit: &egui::Response,
+    v: &mut View,
+    origin: egui::Pos2,
+    cell: egui::Vec2,
+) {
+    if !v.tools || hit.context_menu_opened() || hit.dragged() {
+        return;
+    }
+    let (Some((_, end)), Some(screen)) = (v.selection, v.frozen.as_ref()) else {
+        return;
+    };
+    let (_, cols) = view::dimensions(screen);
+    let pos = end.saturating_sub(view::first_cell(screen));
+    let p = origin + vec2((pos % cols) as f32 * cell.x, (pos / cols) as f32 * cell.y);
+    let bounds = hit.rect.intersect(ui.clip_rect());
+    let y = if p.y - bounds.top() > 44. {
+        p.y - 41.
+    } else {
+        p.y + cell.y + 4.
+    };
+    let xy = egui::pos2(
+        (p.x - 34.).clamp(bounds.left(), (bounds.right() - 72.).max(bounds.left())),
+        y,
+    );
+    egui::Area::new(hit.id.with("text_tools"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(xy)
+        .movable(false)
+        .constrain_to(bounds)
+        .default_size(vec2(70., 36.))
+        .show(ui.ctx(), |ui| {
+            super::theme::popup(ui).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.;
+                    if super::icon_button(ui, "copy-path", l("复制"), crate::ui::TOOL_BUTTON)
+                        .clicked()
+                    {
+                        copy(v, ui.ctx());
+                        v.tools = false;
+                        hit.request_focus();
+                    }
+                    if super::icon_button(ui, "search", l("查找"), crate::ui::TOOL_BUTTON).clicked()
+                    {
+                        v.tools = false;
+                        v.start_find();
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
+        });
+}
+// Only visible web addresses. Never follow a hidden OSC target or a system URI.
+pub(super) fn links(
+    bytes: &[u8],
+    cols: usize,
+    wrapped: &[bool],
+) -> Vec<(std::ops::Range<usize>, url::Url)> {
+    let mut found = Vec::new();
+    if cols == 0 || !bytes.contains(&b':') {
+        return found;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].eq_ignore_ascii_case(&b'h')
+            || !(i == 0
+                || (i.is_multiple_of(cols) && !wrapped[i / cols - 1])
+                || b" \t([<\"'=,;:".contains(&bytes[i - 1]))
+            || !(bytes[i..]
+                .get(..8)
+                .is_some_and(|x| x.eq_ignore_ascii_case(b"https://"))
+                || bytes[i..]
+                    .get(..7)
+                    .is_some_and(|x| x.eq_ignore_ascii_case(b"http://")))
+        {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len()
+            && (i == start || !i.is_multiple_of(cols) || wrapped[i / cols - 1])
+            && bytes[i].is_ascii_graphic()
+            && !b"<>\"'\x60".contains(&bytes[i])
+        {
+            i += 1
+        }
+        if i - start > 4096
+            || bytes.get(i) == Some(&0xff)
+            || (i == bytes.len() && wrapped.last() == Some(&true))
+        {
+            continue;
+        }
+        let Ok(raw) = std::str::from_utf8(&bytes[start..i]) else {
+            continue;
+        };
+        let mut target = raw.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        for (left, right) in [('(', ')'), ('[', ']')] {
+            if target.ends_with(right)
+                && target.matches(right).count() > target.matches(left).count()
+            {
+                target = &target[..target.len() - 1];
+            }
+        }
+        let Some((_, rest)) = target.split_once("://") else {
+            continue;
+        };
+        if rest.starts_with('/')
+            || target.contains('\\')
+            || rest
+                .split(['/', '?', '#'])
+                .next()
+                .is_some_and(|a| a.contains('@'))
+        {
+            continue;
+        }
+        if let Ok(parsed) = url::Url::parse(target)
+            && matches!(parsed.scheme(), "http" | "https")
+            && parsed.has_host()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+        {
+            found.push((start..start + target.len(), parsed));
+        }
+    }
+    found
+}
+
+pub(super) fn mark_colors(mark: u8, dark: bool) -> (Color32, Color32) {
+    let p = super::theme::palette(dark);
+    match mark {
+        3 => (p.selection, p.selection_ink),
+        2 => (p.current, p.current_ink),
+        _ => (p.match_fill, p.match_ink),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn f3_stays_local_to_a_focused_search() -> Result<(), &'static str> {
+        let ctx = egui::Context::default();
+        let mut parser = vt100::Parser::default();
+        parser.process(b"ab ab ab");
+        let mut view = View {
+            frozen: Some(Box::new(parser.screen().clone())),
+            ..Default::default()
+        };
+        view.start_find();
+        view.find.as_mut().ok_or("search")?.query.push_str("ab");
+        for (modifiers, expected) in [
+            (None, 0),
+            (Some(Modifiers::SHIFT), 2),
+            (Some(Modifiers::NONE), 0),
+        ] {
+            let mut input = egui::RawInput::default();
+            if let Some(modifiers) = modifiers {
+                input.events.push(Event::Key {
+                    key: Key::F3,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!bar(ui, 9, &mut view, true));
+                    view.update(0);
+                });
+            });
+            assert_eq!(view.find.as_ref().ok_or("search")?.current, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn typing_keeps_focus_when_the_match_counter_appears() -> Result<(), &'static str> {
+        let ctx = egui::Context::default();
+        let mut parser = vt100::Parser::default();
+        parser.process("a中 ab".as_bytes());
+        let mut view = View {
+            frozen: Some(Box::new(parser.screen().clone())),
+            ..Default::default()
+        };
+        view.start_find();
+        for (text, expected, hits) in [
+            ("", "", 0),
+            ("a", "a", 2),
+            ("中", "a中", 1),
+            ("z", "a中z", 0),
+        ] {
+            let mut input = egui::RawInput::default();
+            if !text.is_empty() {
+                input.events.push(Event::Text(text.into()));
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!bar(ui, 7, &mut view, true));
+                    view.update(0);
+                });
+            });
+            let find = view.find.as_ref().ok_or("missing search")?;
+            assert_eq!(find.query.as_str(), expected);
+            assert_eq!(find.hits.len(), hits);
+            assert!(ctx.wants_keyboard_input());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn enter_in_history_is_local_and_edge_drag_changes_direction() {
+        let r = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(240., 200.));
+        assert_eq!(drag_speed(r, 100., 20.), 0);
+        assert_eq!(drag_speed(r, 2., 20.), 1);
+        assert_eq!(drag_speed(r, 400., 20.), -6);
+        let mut v = View {
+            reading: true,
+            ..Default::default()
+        };
+        let event = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut copy = false;
+        assert!(local_key(&mut v, &event, Modifiers::NONE, &mut copy) && v.return_live);
+        v.start_find();
+        assert!(!local_key(&mut v, &event, Modifiers::NONE, &mut copy));
+    }
+    #[test]
+    fn only_visible_web_targets_are_interactive() {
+        let raw = b"See (https://ubuntu.com/esm). http://localhost:8080/foo?x=1&b=2";
+        let targets = links(raw, raw.len(), &[false]);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(&raw[targets[0].0.clone()], b"https://ubuntu.com/esm");
+        for data in [
+            "file:///tmp/a",
+            "javascript:alert(1)",
+            "https://user@example.org",
+            "https://good.test\\@x",
+            "xhttp://test",
+            "http:///test",
+            "https://host:99999",
+        ] {
+            assert!(links(data.as_bytes(), data.len(), &[false]).is_empty());
+        }
+        let text = b"https://host/a  ";
+        assert_eq!(
+            links(text, 8, &[true, false])[0].1.as_str(),
+            "https://host/a"
+        );
+        assert!(links(text, 8, &[false, false]).is_empty());
+    }
+    #[test]
+    fn ctrl_c_is_interrupt_and_shift_copy_is_local() {
+        let mut v = View::default();
+        let mut copy = false;
+        assert!(!local_key(&mut v, &Event::Copy, Modifiers::CTRL, &mut copy));
+        assert!(!copy);
+        assert!(local_key(
+            &mut v,
+            &Event::Copy,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            &mut copy
+        ));
+        assert!(copy);
+    }
+}

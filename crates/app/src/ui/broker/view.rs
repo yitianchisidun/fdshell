@@ -1,0 +1,858 @@
+//! Compact console with independent scroll regions and progressive disclosure.
+use super::details::DetailAction;
+use super::*;
+use egui::{Align, Layout, ScrollArea};
+fn icon(ui: &mut Ui, id: &str, label: &str) -> bool {
+    icon_button(ui, id, l(label), vec2(28., 28.)).clicked()
+}
+fn retain(ui: &mut Ui, checked: &mut bool) {
+    theme::checkbox(ui, checked, l("保留消息")).on_hover_text(l(
+        "新订阅者会立即收到此主题最后一次勾选发送的内容。适合设备状态，不建议用于指令。取消勾选不会清除旧值。",
+    ));
+}
+fn qos(ui: &mut Ui, id: &str, q: &mut u8) {
+    theme::combo(id)
+        .width(78.)
+        .selected_text(format!("QoS {q}"))
+        .show_ui(ui, |ui| {
+            for n in 0u8..=2 {
+                let hint = l(["最多一次", "至少一次", "恰好一次"][n as usize]);
+                crate::ui::theme::choice(ui, q, n, format!("QoS {n}    {hint}"));
+            }
+        });
+}
+fn copy(ui: &mut Ui, s: &str) {
+    if icon(ui, "copy", "复制") {
+        ui.ctx().copy_text(s.into());
+    }
+}
+impl Workspace {
+    pub(crate) fn show(&mut self, ui: &mut Ui, p: &Profile, rt: &Runtime) {
+        let Some(s) = p.mqtt.as_ref() else { return };
+        let narrow = ui.available_width() < 790.;
+        ui.spacing_mut().item_spacing = vec2(6., 5.);
+        let rect = ui.available_rect_before_wrap();
+        egui::Frame::new()
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if narrow && icon(ui, "workspace", "订阅") {
+                        self.sidebar = !self.sidebar;
+                    }
+                    if self.ready || self.session.is_some() || self.retry.is_some() {
+                        let stop = if self.ready {
+                            danger(ui, l("断开"))
+                        } else {
+                            secondary(ui, l("取消"))
+                        };
+                        if stop {
+                            self.stop();
+                        }
+                    } else {
+                        if !p.has_password() && !p.user.is_empty() {
+                            ui.add(crate::ui::theme::entry(
+                                TextEdit::singleline(&mut *self.password)
+                                    .password(true)
+                                    .hint_text(l("密码"))
+                                    .desired_width(118.),
+                            ));
+                        }
+                        if primary(ui, l("连接")) {
+                            self.retries = 0;
+                            self.connect(ui.ctx(), p, rt);
+                        }
+                        if !p.protect {
+                            let anchor = action(ui, l("遗嘱"), Role::SubtleIcon("mqtt-options"));
+                            egui::Popup::menu(&anchor)
+                                .width(326.)
+                                .frame(theme::popup(ui).inner_margin(14))
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    ui.set_width(298.);
+                                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                                    option(ui, l("启用遗嘱"), &mut self.use_will);
+                                    ui.caption(l("异常断开时由服务器发布"));
+                                    if self.use_will {
+                                        ui.separator();
+                                        field(
+                                            ui,
+                                            l("主题"),
+                                            &mut self.will.topic,
+                                            "lab/device/status",
+                                        );
+                                        ui.horizontal(|ui| {
+                                            qos(ui, "will", &mut self.will.qos);
+                                            retain(ui, &mut self.will.retain);
+                                        });
+                                        ui.label(l("消息内容"));
+                                        crate::ui::form_lines(
+                                            ui,
+                                            TextEdit::multiline(&mut self.will.body)
+                                                .hint_text("offline"),
+                                            3,
+                                        );
+                                    }
+                                });
+                        }
+                    }
+                    let color = if self.ready {
+                        success(ui)
+                    } else {
+                        theme::colors(ui).muted
+                    };
+                    ui.colored_label(
+                        color,
+                        format!("●  MQTT {}", if s.v5 { "5.0" } else { "3.1.1" }),
+                    )
+                    .on_hover_text(p.target());
+                    if p.tls {
+                        glyph(ui, "permissions", 15.);
+                    }
+                    if p.protect {
+                        readonly_mark(ui);
+                    }
+                    if self.retry.is_some() {
+                        ui.caption(l("自动重连"));
+                    }
+                    if !narrow || ui.available_width() > 206. || self.history.direction.is_some() {
+                        ui.separator();
+                        let [received, sent] = self.history.counts();
+                        for (out, count, label) in [(false, received, "接收"), (true, sent, "发送")]
+                        {
+                            let active = self.history.direction == Some(out);
+                            let tint = if out {
+                                theme::colors(ui).blue
+                            } else {
+                                success(ui)
+                            };
+                            let text =
+                                egui::RichText::new(format!("{}  {count}", l(label))).color(tint);
+                            if crate::ui::theme::option(ui, active, text).clicked() {
+                                self.history.direction = (!active).then_some(out);
+                                self.history.reconcile();
+                            }
+                        }
+                    }
+                    if !self.error.is_empty() {
+                        ui.colored_label(theme::colors(ui).danger, l(self.error));
+                    }
+                });
+            });
+        ui.separator();
+        if self.file.is_some() || self.pending.is_some() || (!self.ready && self.session.is_some())
+        {
+            progress_line(ui, rect);
+        }
+        let sidebar = !narrow || self.sidebar;
+        if sidebar {
+            let w = if narrow {
+                ui.available_width()
+            } else {
+                panes::extent(
+                    self.panes.sidebar,
+                    rect.width(),
+                    (rect.width() * 0.25).clamp(238., 330.),
+                    220.,
+                    458.,
+                )
+            };
+            let box_rect =
+                egui::Rect::from_min_size(ui.cursor().min, vec2(w, ui.available_height()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(box_rect), |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(8, 0))
+                    .show(ui, |ui| self.subscriptions(ui, p, narrow));
+            });
+            if narrow {
+                return;
+            }
+            let mut grip = box_rect;
+            grip.min.x = grip.right() - 4.;
+            grip.max.x += 4.;
+            panes::divider(
+                ui,
+                "mqtt-side",
+                grip,
+                false,
+                &mut self.panes.sidebar,
+                rect.width(),
+            );
+            let mut area = box_rect;
+            area.min.x = box_rect.right() + 10.;
+            area.max.x = rect.right() - 10.;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                self.console(ui, p, s.v5, rt)
+            });
+        } else {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(8, 0))
+                .show(ui, |ui| self.console(ui, p, s.v5, rt));
+        }
+    }
+    fn subscriptions(&mut self, ui: &mut Ui, p: &Profile, narrow: bool) {
+        control_row(ui, |ui| {
+            ui.label(bold(l("订阅"), theme::BODY));
+            let count = self.subs.len();
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(if count > 99 { 34. } else { 26. }, 20.),
+                egui::Sense::hover(),
+            );
+            let palette = theme::colors(ui);
+            ui.painter().rect_filled(rect, 10., palette.side);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                count.to_string(),
+                egui::FontId::proportional(theme::CAPTION),
+                palette.muted,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if narrow && icon(ui, "dismiss", "关闭") {
+                    self.sidebar = false;
+                }
+                if let Some(s) = &p.mqtt
+                    && !s.presets.trim().is_empty()
+                {
+                    ui.spacing_mut().interact_size.y = theme::CONTROL;
+                    theme::combo("subscription-presets")
+                        .width(92.)
+                        .selected_text(l("订阅预设"))
+                        .show_ui(ui, |ui| {
+                            ui.set_width(268.);
+                            for f in s.presets.lines().filter(|f| !f.is_empty()) {
+                                if theme::compact_option(ui, self.filter == f, f, None, true)
+                                    .on_hover_text(f)
+                                    .clicked()
+                                {
+                                    self.filter = f.into();
+                                    ui.close();
+                                }
+                            }
+                        });
+                }
+            });
+        });
+        ui.separator();
+        let edit = ui.add(crate::ui::theme::entry(
+            TextEdit::singleline(&mut self.filter)
+                .min_size(vec2(0., 28.))
+                .vertical_align(Align::Center)
+                .desired_width(f32::INFINITY)
+                .hint_text("lab/+/state")
+                .char_limit(65535),
+        ));
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), theme::CONTROL),
+            Layout::left_to_right(Align::Center).with_main_wrap(true),
+            |ui| {
+                qos(ui, "sub", &mut self.sub_q);
+                let subscribe = Action::Subscribe(self.filter.clone(), self.sub_q);
+                let valid = subscribe.valid(p.protect);
+                let enabled = valid
+                    && self.ready
+                    && self.pending.is_none()
+                    && (self.subs.len() < 256 || self.subs.contains_key(&self.filter));
+                if ui
+                    .add_enabled_ui(enabled, |ui| {
+                        action(ui, l("订阅"), Role::SubtleIcon("add")).clicked()
+                    })
+                    .inner
+                    || (enabled
+                        && edit.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    self.send(subscribe, p);
+                }
+                if !self.filter.is_empty() && !valid {
+                    ui.colored_label(theme::colors(ui).danger, l("过滤器无效"));
+                }
+            },
+        );
+        let mut remove = None;
+        let mut choice = None;
+        ScrollArea::vertical()
+            .id_salt("subs")
+            .max_height(ui.available_height() * 0.42)
+            .show(ui, |ui| {
+                for (f, q) in &self.subs {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2((ui.available_width() - 36.).max(80.), 30.),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                if styled_row(
+                                    ui,
+                                    "mqtt-sub",
+                                    f,
+                                    self.history.scope.label() == f,
+                                    30.,
+                                    RowStyle::Label,
+                                    &format!("Q{q}"),
+                                )
+                                .on_hover_text(f)
+                                .clicked()
+                                {
+                                    choice = Some(Topic::subscription(f));
+                                    self.filter = f.clone();
+                                    self.sub_q = *q;
+                                }
+                            },
+                        );
+                        if ui
+                            .add_enabled_ui(self.ready && self.pending.is_none(), |ui| {
+                                icon(ui, "dismiss", "取消订阅")
+                            })
+                            .inner
+                        {
+                            remove = Some(f.clone())
+                        }
+                    });
+                }
+            });
+        if let Some(f) = remove {
+            self.send(Action::Unsubscribe(f), p);
+        }
+        ui.separator();
+        let h = &mut self.history;
+        if row(ui, "folder", l("全部主题"), h.scope == Topic::All, 30.).clicked() {
+            choice = Some(Topic::All);
+        }
+        if let Some(next) = h.topic_tree(ui).or(choice) {
+            self.focus_topic(next);
+            self.sidebar = false;
+        }
+    }
+    fn console(&mut self, ui: &mut Ui, p: &Profile, v5: bool, rt: &Runtime) {
+        let mut file = None;
+        let mut reset = false;
+        let h = &mut self.history;
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), theme::CONTROL),
+            Layout::left_to_right(Align::Center).with_main_wrap(true),
+            |ui| {
+                let w = (ui.available_width() - 140.).clamp(96., 340.);
+                ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
+                    if search_box(ui, &mut h.search, l("搜索消息"), "", theme::CONTROL).changed()
+                        && h.mode == 4
+                        && let Some(r) = h.current()
+                        && h.visible(r)
+                    {
+                        h.rendered = h.compare(r);
+                    }
+                });
+                if icon(
+                    ui,
+                    if h.paused.is_some() {
+                        "mqtt-play"
+                    } else {
+                        "mqtt-pause"
+                    },
+                    if h.paused.is_some() {
+                        "继续"
+                    } else {
+                        "暂停"
+                    },
+                ) {
+                    h.paused = if h.paused.is_some() {
+                        None
+                    } else {
+                        Some(h.seq)
+                    };
+                }
+                if icon(ui, "clear", "清空当前列表") {
+                    h.clear_visible();
+                }
+                ui.add_enabled_ui(self.file.is_none(), |ui| {
+                    if icon(ui, "upload", "导入消息") {
+                        file = Some(false);
+                    }
+                    if ui
+                        .add_enabled_ui(h.rows.iter().any(|r| h.visible(r)), |ui| {
+                            icon(ui, "download", "导出消息")
+                        })
+                        .inner
+                    {
+                        file = Some(true);
+                    }
+                });
+                if h.scope != Topic::All
+                    && theme::compact_option(
+                        ui,
+                        true,
+                        format!("{}  ×", h.scope.label()),
+                        None,
+                        true,
+                    )
+                    .clicked()
+                {
+                    reset = true;
+                }
+            },
+        );
+        ui.separator();
+        if reset {
+            self.focus_topic(Topic::All);
+        }
+        let h = &mut self.history;
+        h.reconcile();
+        let mut area = ui.available_rect_before_wrap();
+        let total = area.height();
+        let stacked = area.width() < 660.;
+        let min_edit = if stacked { 148. } else { 108. };
+        let show_detail = h.selected.is_some();
+        let mut composer = None;
+        if !p.protect {
+            let size = panes::extent(
+                self.panes.compose,
+                total,
+                if stacked { 182. } else { 146. },
+                min_edit,
+                if show_detail { 164. } else { 78. },
+            );
+            let mut edit = area;
+            edit.min.y = (area.bottom() - size).max(area.top() + 46.);
+            area.max.y = edit.top() - 10.;
+            let mut grip = area;
+            grip.min.y = area.bottom();
+            grip.max.y = edit.top();
+            panes::divider(
+                ui,
+                "mqtt-compose",
+                grip,
+                true,
+                &mut self.panes.compose,
+                total,
+            );
+            composer = Some(edit);
+        }
+        let mut detail = None;
+        if show_detail {
+            let height = area.height();
+            let size = panes::extent(self.panes.detail, height, height * 0.45, 72., 72.);
+            let mut sub = area;
+            sub.min.y = (area.bottom() - size).max(area.top() + 38.);
+            area.max.y = sub.top() - 10.;
+            let mut grip = area;
+            grip.min.y = area.bottom();
+            grip.max.y = sub.top();
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(area.min, sub.max)),
+                |ui| {
+                    panes::divider(
+                        ui,
+                        "mqtt-detail",
+                        grip,
+                        true,
+                        &mut self.panes.detail,
+                        height,
+                    );
+                },
+            );
+            detail = Some(sub);
+        }
+        let picked = ui
+            .scope_builder(
+                egui::UiBuilder::new().id_salt("mqtt-list").max_rect(area),
+                |ui| {
+                    ui.shrink_clip_rect(area);
+                    h.list(ui, area.height().max(1.))
+                },
+            )
+            .inner;
+        if let Some(sub) = detail {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("mqtt-inspector")
+                    .max_rect(sub),
+                |ui| {
+                    ui.shrink_clip_rect(sub);
+                    h.detail(
+                        ui,
+                        sub.height(),
+                        &mut self.draft,
+                        p.protect || self.timer.is_some() || self.confirm.is_some(),
+                        (v5, &mut self.interval, &mut self.confirm),
+                    );
+                },
+            );
+        }
+        if picked && !p.protect {
+            self.follow_record();
+        }
+        if let Some(export) = file {
+            self.pick(ui.ctx(), rt, export);
+        }
+        if let Some(edit) = composer {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt(("mqtt-composer", &self.draft_scope))
+                    .max_rect(edit),
+                |ui| {
+                    ui.shrink_clip_rect(edit);
+                    self.compose(ui, p, v5);
+                },
+            );
+        }
+    }
+    fn compose(&mut self, ui: &mut Ui, p: &Profile, v5: bool) {
+        let d = &mut self.draft;
+        let mut publish = false;
+        let stacked = ui.available_width() < 660.;
+        let compact = ui.available_width() < 422.;
+        let prompt = if self.history.scope != Topic::All && self.history.scope.target().is_empty() {
+            l("请填写具体主题，不能发布到通配符")
+        } else {
+            l("请填写发布主题")
+        };
+        let topic = |ui: &mut Ui, name: &mut String, width: f32| {
+            ui.add(crate::ui::theme::entry(
+                TextEdit::singleline(name)
+                    .hint_text(prompt)
+                    .vertical_align(Align::Center)
+                    .min_size(vec2(64., 30.))
+                    .desired_width(width)
+                    .char_limit(65535),
+            ));
+        };
+        if stacked {
+            topic(ui, &mut d.topic, f32::INFINITY);
+        }
+        control_row(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 30.;
+            if !stacked {
+                topic(
+                    ui,
+                    &mut d.topic,
+                    ui.available_width() - if self.interval > 0 { 508. } else { 444. },
+                );
+            }
+            qos(ui, "send", &mut d.qos);
+            retain(ui, &mut d.retain);
+            let formats = [l("文本"), "JSON", "Base64", "Hex"];
+            theme::combo("format")
+                .width(84.)
+                .selected_text(formats[d.format])
+                .show_ui(ui, |ui| {
+                    for (i, name) in formats.iter().enumerate() {
+                        let hint = l(["原样发送", "校验语法", "解码为字节", "解码为字节"][i]);
+                        crate::ui::theme::choice(ui, &mut d.format, i, format!("{name}    {hint}"));
+                    }
+                });
+            if !compact && icon(ui, "format", "格式化") {
+                if let Some(s) =
+                    value_format::json(&d.body, false).or_else(|| value_format::xml(&d.body, false))
+                {
+                    d.body = s;
+                } else {
+                    self.error = "格式无效";
+                }
+            }
+            ui.add_enabled_ui(self.timer.is_none(), |ui| {
+                d.options(
+                    ui,
+                    v5,
+                    &mut self.options_open,
+                    &mut self.options_tab,
+                    &mut self.interval,
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.timer.is_some() {
+                    if danger(ui, l("停止")) {
+                        self.timer = None;
+                    }
+                } else {
+                    let reason = d.blocked(self.ready, self.pending.is_some(), self.options_open);
+                    let enabled = reason.is_none() && self.confirm.is_none();
+                    let send = ui.add_enabled_ui(enabled, |ui| {
+                        if compact {
+                            icon(ui, "publish", "发布")
+                        } else {
+                            let label = if self.interval > 0 {
+                                format!("{} · {}s", l("发布"), self.interval)
+                            } else {
+                                l("发布").into()
+                            };
+                            primary(ui, &label)
+                        }
+                    });
+                    send.response
+                        .on_disabled_hover_text(l(reason.unwrap_or("发布")));
+                    publish = send.inner;
+                }
+            });
+        });
+        if let Some((_, m, period)) = &self.timer {
+            ui.add(
+                egui::Label::new(format!(
+                    "{} · {} s · {}",
+                    l("定时发布"),
+                    period.as_secs(),
+                    m.topic
+                ))
+                .truncate(),
+            );
+        } else if !d.topic.is_empty() && !mqtt::topic(&d.topic, false) {
+            ui.colored_label(theme::colors(ui).danger, l("发布主题不能含通配符"));
+        }
+        ScrollArea::vertical()
+            .id_salt("compose")
+            .max_height((ui.available_height() - 10.).max(50.))
+            .show(ui, |ui| {
+                let editor = ui.make_persistent_id("publish-body");
+                if ui.memory(|m| m.has_focus(editor)) {
+                    let shortcut = ui.input_mut(|i| {
+                        let mut send = false;
+                        i.events.retain(|e| {
+                            if let egui::Event::Key {
+                                key: egui::Key::Enter,
+                                pressed: true,
+                                repeat,
+                                modifiers,
+                                ..
+                            } = e
+                                && modifiers.command
+                            {
+                                send |= !*repeat;
+                                return false;
+                            }
+                            true
+                        });
+                        send
+                    });
+                    if shortcut && self.timer.is_none() && self.confirm.is_none() {
+                        if let Some(reason) =
+                            d.blocked(self.ready, self.pending.is_some(), self.options_open)
+                        {
+                            feedback::post(ui.ctx(), feedback::Tone::Warning, reason);
+                        } else {
+                            publish = true;
+                        }
+                    }
+                }
+                ui.add(crate::ui::theme::entry(
+                    TextEdit::multiline(&mut d.body)
+                        .id(editor)
+                        .hint_text(l("消息内容"))
+                        .code_editor()
+                        .desired_rows(4)
+                        .min_size(vec2(0., (ui.available_height() - 12.).max(44.)))
+                        .desired_width(f32::INFINITY)
+                        // Never turn an oversized hex paste into a valid prefix.
+                        .char_limit(EDITOR_LIMIT + 1)
+                        .layouter(&mut value_format::layout),
+                ));
+            });
+        if publish {
+            if let Some(m) = d.message() {
+                if m.retain || self.interval > 0 {
+                    self.confirm = Some(m)
+                } else {
+                    self.send(Action::Publish(m), p)
+                }
+            } else {
+                self.error = "格式无效";
+            }
+        }
+        if let Some(m) = &self.confirm {
+            let clear = m.retain && m.body.is_empty();
+            let schedule = self.interval > 0 && !clear;
+            let decision = details::Confirmation {
+                title: l(if clear {
+                    "清除保留消息？"
+                } else if m.retain {
+                    "覆盖保留消息？"
+                } else {
+                    "定时发布"
+                }),
+                action: l(if clear {
+                    "清除保留消息"
+                } else {
+                    "发布"
+                }),
+                destructive: clear,
+                enabled: self.ready && self.pending.is_none(),
+            }
+            .show(ui.ctx(), "mqtt-confirm", p, |ui| {
+                details::target(ui, l("主题"), &m.topic);
+                details::target(ui, l("服务质量"), &format!("QoS {}", m.qos));
+                if !clear {
+                    details::target(ui, l("大小"), &format!("{} B", m.body.len()));
+                }
+                if schedule {
+                    details::target(ui, l("定时发布"), &format!("{} s", self.interval));
+                }
+                if m.retain && !clear {
+                    ui.label(l("服务器会保存这条消息。以后订阅此主题的人也能收到。"));
+                }
+            });
+            if decision == Some(true)
+                && let Some(m) = self.confirm.take()
+            {
+                if schedule {
+                    self.timer = Some((
+                        Instant::now() + Duration::from_secs(self.interval.into()),
+                        m.clone(),
+                        Duration::from_secs(self.interval.into()),
+                    ));
+                }
+                self.send(Action::Publish(m), p)
+            } else if decision == Some(false) {
+                self.confirm = None;
+            }
+        }
+    }
+}
+
+impl History {
+    pub(super) fn list(&mut self, ui: &mut Ui, height: f32) -> bool {
+        let rows = self
+            .rows
+            .iter()
+            .filter(|r| self.visible(r))
+            .collect::<Vec<_>>();
+        let mut select = None;
+        let metrics = feed::Metrics::new(ui);
+        let gap = ui.spacing().item_spacing.y;
+        let mut offsets = Vec::with_capacity(rows.len() + 1);
+        let mut total = 0.;
+        offsets.push(total);
+        for row in &rows {
+            total += row.preview.height(&metrics) + gap;
+            offsets.push(total);
+        }
+        let content = (total - gap).max(0.);
+        let bottom = (content - height).max(0.);
+        let target = self.position.target(
+            ui,
+            &rows,
+            &offsets,
+            bottom,
+            std::mem::take(&mut self.reveal_latest),
+            self.paused.is_none() && self.selected.is_none(),
+        );
+        let output = ScrollArea::vertical()
+            .id_salt("log")
+            .vertical_scroll_offset(target)
+            .max_height(height)
+            .auto_shrink([false, false])
+            .show_viewport(ui, |ui, viewport| {
+                ui.set_min_height(content);
+                let start = offsets
+                    .partition_point(|y| *y <= viewport.top())
+                    .saturating_sub(1)
+                    .min(rows.len());
+                let end = offsets
+                    .partition_point(|y| *y < viewport.bottom())
+                    .min(rows.len());
+                ui.add_space(offsets[start]);
+                ui.skip_ahead_auto_ids(start);
+                for &r in &rows[start..end] {
+                    let m = &r.msg;
+                    let hit = r.row(ui, self.selected == Some(r.seq), &metrics);
+                    if hit.clicked() {
+                        select = Some((
+                            r.seq,
+                            if !r.preview.binary && std::str::from_utf8(&m.body).is_ok() {
+                                1
+                            } else {
+                                3
+                            },
+                        ));
+                    }
+                }
+                if rows.is_empty() {
+                    ui.centered_and_justified(|ui| ui.weak(l("暂无消息")));
+                }
+            });
+        self.position
+            .track(&rows, &offsets, output.state.offset.y, target, bottom);
+        if let Some((seq, mode)) = select {
+            self.select(seq, mode);
+        }
+        select.is_some()
+    }
+    fn detail(
+        &mut self,
+        ui: &mut Ui,
+        height: f32,
+        draft: &mut Composer,
+        protected: bool,
+        (v5, interval, confirm): (bool, &mut u32, &mut Option<Message>),
+    ) {
+        let Some(r) = self.current() else { return };
+        let m = &r.msg;
+        let seq = r.seq;
+        let mut mode = self.mode;
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            r.direction(ui);
+            theme::combo("display")
+                .width(98.)
+                .show_index(ui, &mut mode, 6, |i| {
+                    [
+                        l("原始值"),
+                        l("格式化"),
+                        "Base64",
+                        "Hex",
+                        l("对比上一条"),
+                        l("趋势"),
+                    ][i]
+                });
+            if self.mode != 5 {
+                copy(ui, &self.rendered);
+            }
+            if !protected && icon(ui, "paste", "复用消息") {
+                *interval = 0;
+                draft.reuse(m);
+            }
+            ui.separator();
+            let anchor = action(ui, l("消息详情"), Role::SubtleIcon("mqtt-details"));
+            match r.details(ui, &anchor, v5, !protected) {
+                Some(DetailAction::Reply) => {
+                    *interval = 0;
+                    *draft = Composer {
+                        topic: m.response.clone(),
+                        correlation: STANDARD.encode(&m.correlation),
+                        ..Default::default()
+                    };
+                }
+                Some(DetailAction::Clear) => {
+                    *confirm = Some(Message {
+                        topic: m.topic.clone(),
+                        qos: 1,
+                        retain: true,
+                        ..Default::default()
+                    });
+                }
+                None => {}
+            }
+            close = icon(ui, "dismiss", "关闭");
+        });
+        if mode != self.mode {
+            self.select(seq, mode)
+        }
+        ScrollArea::vertical()
+            .id_salt(("message", seq))
+            .max_height((height - 38.).max(36.))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if mode == 5 {
+                    self.chart(ui, (height - 46.).max(40.));
+                    return;
+                }
+                let mut text = self.rendered.as_str();
+                ui.add(
+                    TextEdit::multiline(&mut text)
+                        .code_editor()
+                        .frame(false)
+                        .desired_width(f32::INFINITY)
+                        .layouter(&mut value_format::layout),
+                );
+            });
+        if close {
+            self.selected = None;
+            self.rendered.clear();
+        }
+    }
+}

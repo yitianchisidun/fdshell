@@ -1,0 +1,136 @@
+//! Keep a same-directory rollback copy before MSI replaces a per-user executable.
+//! Never follow a file junction, overwrite a backup or remove a directory tree.
+#![forbid(unsafe_code)]
+#![windows_subsystem = "windows"]
+
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::{env, fs, io, path::Path, process::ExitCode};
+
+fn run() -> io::Result<()> {
+    let args: Vec<_> = env::args_os().collect();
+    let (op, mode, file, code, menu, desktop, enabled) = match args.as_slice() {
+        [_, op, file, code, menu, desktop, enabled] => {
+            (op, None, file, code, menu, desktop, enabled)
+        }
+        [_, op, mode, file, code, menu, desktop, enabled] => (
+            op,
+            Some(mode.to_string_lossy().to_ascii_lowercase()),
+            file,
+            code,
+            menu,
+            desktop,
+            enabled,
+        ),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
+    let file = Path::new(file);
+    let id = code.to_string_lossy();
+    if !file.is_absolute()
+        || file.file_name().is_none_or(|f| f != "fdshell.exe")
+        || id.len() != 38
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || "{}-".contains(c))
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let action = op.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    let uninstall = action.starts_with("uninstall-");
+    let repair = action.starts_with("repair-");
+    if repair != mode.is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let action = action
+        .strip_prefix("uninstall-")
+        .or_else(|| action.strip_prefix("repair-"))
+        .unwrap_or(action);
+    let directory = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let names = &[
+        "fdshell.exe",
+        "image-LICENSE.txt",
+        "devicon-LICENSE.txt",
+        "rfd-LICENSE.txt",
+        "quick-xml-LICENSE.txt",
+        "futures-util-LICENSE.txt",
+        "winsafe-LICENSE.txt",
+    ];
+    // Only stage files the engine will actually recreate. /fs touches links alone.
+    let files = if mode.as_ref().is_some_and(|m| !m.contains('a')) {
+        &names[..0]
+    } else if uninstall || repair {
+        &names[..]
+    } else {
+        &names[..1]
+    };
+    for name in files {
+        let target = directory.join(name);
+        let backup = directory.join(format!(".{name}-{id}.rollback"));
+        transfer(&target, &backup, action, uninstall)?;
+    }
+    if mode.as_ref().is_some_and(|m| !m.contains('s')) {
+        return Ok(());
+    }
+    let menu = Path::new(menu);
+    let desktop = Path::new(desktop);
+    for link in [Some(menu), (enabled == "1").then_some(desktop)]
+        .into_iter()
+        .flatten()
+    {
+        let name = link
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if !link.is_absolute()
+            || !(name == "fdshell.lnk"
+                || (name.starts_with("fdshell-test-") && name.ends_with(".lnk")))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let backup = link.with_file_name(format!(".{name}-{id}.rollback"));
+        transfer(link, &backup, action, uninstall)?;
+    }
+    if uninstall && action == "commit" {
+        // A user-supplied directory may contain unrelated files. Never remove recursively.
+        let _ = fs::remove_dir(directory);
+    }
+    Ok(())
+}
+fn transfer(file: &Path, backup: &Path, op: &str, uninstall: bool) -> io::Result<()> {
+    let regular = |p: &Path| -> io::Result<bool> {
+        match p.symlink_metadata() {
+            Ok(m) if m.is_file() && m.file_attributes() & 0x400 == 0 => Ok(true),
+            Ok(_) => Err(io::ErrorKind::InvalidData.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    match op {
+        "stage" if regular(file)? => {
+            // Deny write sharing during the handoff. The old file is never copied across volumes.
+            let _guard = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1 | 0x4)
+                .open(file)?;
+            fs::hard_link(file, backup)?;
+            if let Err(err) = fs::remove_file(file) {
+                fs::remove_file(backup)?;
+                return Err(err);
+            }
+        }
+        "restore" if regular(backup)? && !file.try_exists()? => {
+            fs::hard_link(backup, file)?;
+            fs::remove_file(backup)?;
+        }
+        "commit" if regular(backup)? && (uninstall || regular(file)?) => fs::remove_file(backup)?,
+        "stage" | "restore" | "commit" => (),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    }
+    Ok(())
+}
+fn main() -> ExitCode {
+    if run().is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}

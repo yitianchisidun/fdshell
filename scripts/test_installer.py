@@ -1,0 +1,198 @@
+"""Exercise only a random, per-user MSI identity. Never launch or uninstall the real product."""
+import argparse
+import hashlib
+import os
+import secrets
+import shutil
+import subprocess
+import tempfile
+import winreg
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+from build_installer import build, Signing, ROOT
+
+
+def installed(name, value="Version"):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"Software\{name}\Installer") as key:
+            return winreg.QueryValueEx(key, value)[0]
+    except FileNotFoundError:
+        return None
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def signing_checks():
+    # No certificate or network is used. Exercise both verification gates.
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        exe = folder / "input.exe"
+        exe.write_bytes(b"original")
+        args = (exe, "AB" * 20, "https://timestamp.example.invalid")
+        for bad in [(exe, "short", args[2]), (exe, args[1], "http://invalid")]:
+            try:
+                Signing(*bad)
+            except ValueError:
+                continue
+            raise AssertionError("Incomplete signing options accepted")
+        signing = Signing(*args)
+        for fail in (1, 2, 3):
+            calls = []
+            def simulated_run(command, **options):
+                assert options["check"]
+                if command[0] == "rustc":
+                    Path(command[-1]).write_bytes(b"test helper")
+                elif command[1] == "build":
+                    Path(command[-1]).write_bytes(b"test msi")
+                else:
+                    calls.append((command[1], command[-1].suffix))
+                    if len(calls) == fail * 2:
+                        raise subprocess.CalledProcessError(1, command)
+
+            with patch("subprocess.check_output", return_value="5.0.2+test"), \
+                    patch("subprocess.run", side_effect=simulated_run):
+                try:
+                    build("wix", folder, executable=exe, signing=signing)
+                except subprocess.CalledProcessError:
+                    pass
+                else:
+                    raise AssertionError("Unverified package published")
+            assert calls == [("sign", ".exe"), ("verify", ".exe"),
+                             ("sign", ".exe"), ("verify", ".exe"),
+                             ("sign", ".msi"), ("verify", ".msi")][:fail * 2]
+            assert not list(folder.glob("*.msi")) and exe.read_bytes() == b"original"
+    print("PASS invalid signing settings and simulated EXE/MSI verification failures")
+
+
+def maintenance_checks():
+    # Silent install tests cannot detect a missing full-UI maintenance path.
+    ui = ET.parse(ROOT / "packaging/windows/ui.wxs")
+    shows = {item.get("Dialog"): item.get("Condition", "")
+             for item in ui.findall(".//{*}InstallUISequence/{*}Show")}
+    assert shows["Maintenance"].startswith("Installed AND ")
+    assert "NOT WIX_UPGRADE_DETECTED" in shows["Install"]
+    assert "AND WIX_UPGRADE_DETECTED" in shows["Upgrade"]
+    repair = ui.findall(".//{*}Control[@Id='Repair']/{*}Publish")
+    assert [(p.get("Event"), p.get("Value")) for p in repair] == [
+        ("ReinstallMode", "amus"), ("Reinstall", "ALL"), ("EndDialog", "Return")]
+    assert ui.find(".//{*}Dialog[@Id='ConfirmRemove']") is not None
+    status = ui.find(".//{*}Dialog[@Id='Working']/{*}Control[@Id='Status']/{*}Subscribe")
+    assert status is not None and status.get("Event") == "ActionText" and status.get("Attribute") == "Text"
+    stages = {item.get("Action"): item.get("Message") for item in ui.findall(".//{*}ProgressText")}
+    assert all(stages.get(action) for action in (
+        "InstallFiles", "CreateShortcuts", "RemoveExistingProducts", "RegisterProduct", "InstallFinalize"))
+    print("PASS install, upgrade, maintenance and progress events")
+
+
+def run(wix):
+    maintenance_checks()
+    signing_checks()
+    test_id = secrets.token_hex(6)
+    name = f"fdshell-test-{test_id}"
+    path = Path(os.environ["LOCALAPPDATA"]) / "Programs" / name
+    start = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs" / f"{name}.lnk"
+    assert not path.exists() and not start.exists() and not installed(name)
+    with tempfile.TemporaryDirectory(prefix="fdshell-msi-test-") as temp:
+        root = Path(temp)
+        # Packaging can refresh bin/fdshell.exe during a maintenance test.
+        exe = Path(shutil.copyfile(ROOT / "bin/fdshell.exe", root / "fdshell.exe"))
+        expected_hash = digest(exe)
+        one = build(wix, root / "a", test_id, executable=exe)
+        two = build(wix, root / "b", test_id, executable=exe)
+        fault = build(wix, root / "rollback", test_id, executable=exe, test_rollback=True)
+        installer = Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"
+
+        warnings = []
+        def apply(action, package, *options):
+            log = package.with_suffix(f".{secrets.token_hex(4)}.log")
+            # Windows Installer expects quotes around just the property value.
+            cmd = subprocess.list2cmdline([installer, action, package, "/qn", "/norestart", "/l*v", log])
+            for option in options:
+                key, value = option.split("=", 1)
+                assert '"' not in value
+                cmd += f' {key}="{value}"'
+            result = subprocess.run(cmd,
+                                    timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
+            details = log.read_text(encoding="utf-16", errors="replace")
+            if package == fault:
+                assert result.returncode == 1603 and "TestFail" in details
+                return
+            if any(marker in details for code in ("1926", "1909")
+                   for marker in (f"1: {code} ", f"错误 {code}", f"警告 {code}", f"Warning {code}", f"Error {code}")):
+                warnings.append((action, package.parent.name, options))
+            if result.returncode:
+                raise RuntimeError(f"MSI {action} returned {result.returncode}, sample {name}")
+
+        active = one
+        try:
+            apply("/i", one, "DESKTOPLINK=1")
+            assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
+            assert digest(path / "fdshell.exe") == expected_hash
+            notices = {f.name for f in (ROOT / "bin").glob("*-LICENSE.txt")}
+            assert {"egui-glass-LICENSE.txt", "mqtt-LICENSE.txt", "queue-LICENSE.txt", "docker-LICENSE.txt"} <= notices
+            assert {f.name for f in path.glob("*-LICENSE.txt")} == notices
+            for notice in notices:
+                assert digest(path / notice) == digest(ROOT / "bin" / notice)
+            print("PASS per-user install, start menu, executable and notices")
+            other = path / "unmanaged.txt"
+            other.write_text("retain", encoding="ascii")
+            apply("/i", fault)
+            assert digest(path / "fdshell.exe") == expected_hash
+            assert not list(path.glob("*.rollback"))
+            print("PASS interrupted replacement restores the previous executable")
+            apply("/i", two)
+            active = two
+            assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
+            assert digest(path / "fdshell.exe") == expected_hash
+            assert other.read_text(encoding="ascii") == "retain"
+            print("PASS same-version upgrade and preservation of unmanaged files")
+        finally:
+            if installed(name):
+                apply("/x", active)
+        assert not installed(name) and not start.exists() and not (path / "fdshell.exe").exists()
+        assert other.read_text(encoding="ascii") == "retain"
+        other.unlink()
+        path.rmdir()
+        print("PASS uninstall leaves unrelated data intact")
+
+        custom = root / "自定义 路径" / name
+        active = one
+        try:
+            apply("/i", one, f"INSTALLFOLDER={custom}")
+            assert Path(installed(name, "Path")) == custom and not path.exists()
+            assert digest(custom / "fdshell.exe") == expected_hash
+            apply("/i", two)
+            active = two
+            assert Path(installed(name, "Path")) == custom and not path.exists()
+            assert digest(custom / "fdshell.exe") == expected_hash
+            notice = custom / "image-LICENSE.txt"
+            notice.unlink()
+            apply("/i", two, "REINSTALL=ALL", "REINSTALLMODE=amus")
+            assert digest(notice) == digest(ROOT / "bin" / notice.name)
+            apply("/i", two, "REINSTALL=Main", "REINSTALLMODE=amus")
+            apply("/fs", two)
+            assert start.is_file(), "Missing start menu shortcut after repair"
+            assert digest(custom / "fdshell.exe") == expected_hash, "Repaired EXE differs from snapshot"
+            apply("/fa", two)
+            assert start.is_file()
+            assert (custom / "fdshell.exe").exists() and not path.exists()
+            apply("/i", two, "REMOVE=Main")
+            assert not installed(name)
+        finally:
+            if installed(name):
+                apply("/x", active)
+        assert not custom.exists() and not start.exists() and not installed(name, "Path")
+        print("PASS custom Unicode path, upgrade, repair and uninstall")
+        assert not warnings, warnings
+        print("PASS no MSI 1926/1909 in installation, upgrade, repair or uninstall")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wix", default="wix")
+    run(parser.parse_args().wix)

@@ -1,0 +1,76 @@
+# fdshell · light / dark. Logical pixels, except durations in milliseconds.
+[color]
+bg = ["f3f3f4", "1c1c1e"]
+side = ["ebebee", "141416"]
+glass = ["ffffff", "2c2c2e"]
+ink = ["202024", "e2e6eb"]
+heading = ["161618", "f6f8fb"]
+muted = ["3a4448", "bcc5cd"]
+placeholder = ["40474a", "bfc7ce"]
+line = ["dfdfe4", "383c40"]
+edge = ["7d8898", "788596"]
+hover = ["e9e9ed", "292d31"]
+picked = ["e3e3e8", "393d41"]
+indicator = ["283238", "ededef"]
+focus = ["104858", "80d2e4"]
+primary = ["005ebd", "81c3ff"]
+primary-hover = ["0055ac", "a0d2ff"]
+primary-pressed = ["004995", "71bafa"]
+danger-hover = ["992d38", "9c303d"]
+danger-pressed = ["852632", "8c2632"]
+on-primary = ["ffffff", "0d253e"]
+danger = ["ab3943", "ac3642"]
+success = ["116852", "69dec0"]
+caution = ["d8a71c", "f4cd55"]
+warn = ["80591e", "e3c184"]
+failure = ["a23745", "f0a1a8"]
+segment-bed = ["dfdfe1", "333336"]
+segment-label = ["58585d", "bcc5cd"]
+knob = ["ededed", "ffffff"]
+track-on = ["5fbe72", "34c759"]
+track-off = ["c5c5c5", "636366"]
+switch-on = ["158446", "259b58"]
+switch-off = ["818186", "828287"]
+blue = ["275b9c", "a3caff"]
+gold = ["925115", "edba80"]
+rose = ["a53b55", "f5a3ac"]
+sky = ["216588", "89cfec"]
+comment = ["53627a", "b0bfd6"]
+word = ["6944a3", "ceb4ff"]
+literal = ["09685f", "8aded0"]
+flag = ["914569", "e9aacf"]
+dev = ["146859", "71d9bd"]
+test = ["3c55ac", "b1c5ff"]
+prod = ["a13c39", "ffada2"]
+selection = ["dadade", "42484c"]
+selection-ink = ["142a41", "f3f7fc"]
+match-fill = ["e7e5e0", "3c3b39"]
+match-ink = ["17324e", "f2f7ff"]
+current = ["23599c", "9ac6fa"]
+current-ink = ["ffffff", "10273f"]
+
+[size]
+caption = 12
+body = 14
+title = 18
+control = 32
+icon = 16
+icon-button = 28
+navigator-width = 282
+files-width = 288
+files-min = 240
+radius = 9
+popup-radius = 16
+modal-radius = 21
+inset = 20
+gutter = 8
+scrollbar = 8
+
+[time]
+feedback = 136
+reveal = 190
+travel = 230
+startup = 840
+cycle = 900
+trace = 850
+notice = 1800

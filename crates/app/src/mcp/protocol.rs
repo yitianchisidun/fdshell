@@ -1,0 +1,336 @@
+//! MCP stdio JSON-RPC subset. Unknown names, parameter values and errors are never logged.
+use super::{Peer, operation};
+use serde_json::{Value, json};
+
+const STATUS: &str = "fdshell_status";
+const SSH: &str = "fdshell_ssh_metrics";
+const SQL: &str = "fdshell_sql_summary";
+const REDIS: &str = "fdshell_redis_summary";
+
+fn tools() -> Value {
+    let mut tools = [
+        (STATUS,"Check this session and its idle timeout"),
+        (operation::LIST,"List enabled connection handles and policy ceilings. First use per connection requires temporary approval in fdshell. Never retry denied writes. Only SSH connections with null commands allow general shell access. DM8 data tools require TLS and a configured schema. Refresh on CONNECTION_EXPIRED. Use nextOffset for more."),
+        (SSH,"Read cached core count and memory usage in KiB"),
+        (SQL,"Read the cached MySQL, PostgreSQL or DM8 table count without a remote query"),
+        (REDIS,"Read loaded key count"),
+    ].into_iter().map(|(name,description)|{
+        let (properties,required)=match name{
+            STATUS=>(json!({}),json!([])),
+            operation::LIST=>(json!({"offset":{"type":"integer","minimum":0}}),json!([])),
+            _=>(json!({"connectionId":{"type":"string"}}),json!(["connectionId"]))
+        };
+        json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}})
+    }).collect::<Vec<_>>();
+    tools.extend(super::providers::TOOLS.iter().map(|tool| tool.schema()));
+    json!({"tools":tools})
+}
+fn client_label(value: &Value) -> String {
+    // Self-reported display hint, never an identity or authority.
+    let name = match value.as_str() {
+        Some("codex" | "codex-mcp-client" | "codex_cli_rs") => "Codex",
+        Some("claude-ai" | "claude-code" | "Claude Desktop") => "Claude",
+        Some("Cursor" | "cursor") => "Cursor",
+        Some("Visual Studio Code" | "vscode") => "VS Code",
+        _ => "MCP",
+    };
+    let mut bytes = [0u8; 6];
+    if getrandom::fill(&mut bytes).is_err() {
+        return name.to_string();
+    }
+    let id = bytes.iter().fold(0_u64, |n, b| (n << 8) | u64::from(*b));
+    format!("{name} #{id}")
+}
+impl Peer {
+    fn identify(&mut self, name: &Value) {
+        self.client = client_label(name);
+        let app = self.client.split(" #").next().unwrap_or("MCP");
+        self.application = if app == "MCP" {
+            let label = name
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| c.is_alphanumeric() || " -_.".contains(*c))
+                .take(48)
+                .collect::<String>();
+            format!("MCP · {}", label.trim())
+        } else {
+            app.to_owned()
+        };
+    }
+    fn summary(&self) -> Value {
+        json!({"connected":true,"session":self.client.split(" #").nth(1),"idleTimeoutSeconds":super::transport::IDLE.as_secs(),"discovery":"fdshell_connections"})
+    }
+    fn call(&mut self, params: &Value) -> Value {
+        if params["name"] == STATUS
+            && params.as_object().is_some_and(|o| {
+                o.keys()
+                    .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
+                    && o.get("arguments")
+                        .is_none_or(|a| a.as_object().is_some_and(|o| o.is_empty()))
+            })
+        {
+            self.log("工具调用", Some("fdshell_status()"), true);
+            return json!({"isError":false,"content":[{"type":"text","text":self.summary().to_string()}]});
+        }
+        self.wait = operation::request(params, &self.client);
+        if self.wait.is_none() {
+            self.log("拒绝调用", None, false);
+        }
+        json!({"isError":true,"content":[{"type":"text","text":"INVALID_ARGUMENTS: use tools/list and fdshell_connections for current handles and parameters."}]})
+    }
+    pub(super) fn handle(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let error = |id: &Value, code: i32| {
+            let message = match code {
+                -32001 => {
+                    "SESSION_REQUIRED: initialize a new session, then call fdshell_connections."
+                }
+                -32002 => "Unknown resource. Use resources/list.",
+                -32601 => "Unknown method. Use tools/list.",
+                -32602 => {
+                    "Invalid parameters or changed client identity. Reconnect with the original configuration."
+                }
+                -32700 => "Malformed JSON",
+                _ => "Invalid request",
+            };
+            Some(
+                json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+                    .to_string()
+                    .into_bytes(),
+            )
+        };
+        let Ok(v) = serde_json::from_slice::<Value>(bytes) else {
+            return error(&Value::Null, -32700);
+        };
+        let id = &v["id"];
+        if v["jsonrpc"] != "2.0" || !v["method"].is_string() {
+            return error(&Value::Null, -32600);
+        }
+        let method = v["method"].as_str()?;
+        if v.get("id").is_none() {
+            if method == "notifications/initialized" && !self.client.is_empty() && !self.ready {
+                self.ready = true;
+                self.log("客户端接入", None, true);
+            }
+            return None;
+        }
+        if !(id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 128)) {
+            return error(&Value::Null, -32600);
+        }
+        let params = &v["params"];
+        const MODERN: &str = "2026-07-28";
+        let meta = &params["_meta"];
+        let info = &meta["io.modelcontextprotocol/clientInfo"];
+        if let Some(ver) = meta.get("io.modelcontextprotocol/protocolVersion") {
+            if ver != MODERN {
+                return Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":[MODERN,"2025-11-25"],"requested":ver.as_str().unwrap_or_default()}}}).to_string().into_bytes());
+            }
+            if !info["name"].is_string()
+                || !info["version"].is_string()
+                || !meta["io.modelcontextprotocol/clientCapabilities"].is_object()
+            {
+                return error(id, -32602);
+            }
+            use sha2::{Digest, Sha256};
+            let identity: [u8; 32] = Sha256::digest(info.to_string().as_bytes()).into();
+            if self.client.is_empty() {
+                self.identify(&info["name"]);
+                self.ready = true;
+                self.modern = Some(identity);
+                self.log("客户端接入", None, true);
+            } else if self.modern != Some(identity) {
+                self.log("拒绝调用", None, false);
+                return error(id, -32602);
+            }
+        } else if self.modern.is_some() || method == "server/discover" {
+            return error(id, -32602);
+        }
+        let mut result = match method {
+            "server/discover" if self.modern.is_some() => {
+                json!({"supportedVersions":[MODERN,"2025-11-25"],"capabilities":{"tools":{},"resources":{}}})
+            }
+            "initialize"
+                if self.client.is_empty()
+                    && params["clientInfo"]["name"].is_string()
+                    && params["protocolVersion"].is_string() =>
+            {
+                self.identify(&params["clientInfo"]["name"]);
+                let version = params["protocolVersion"]
+                    .as_str()
+                    .filter(|s| matches!(*s, "2024-11-05" | "2025-03-26" | "2025-06-18"))
+                    .unwrap_or("2025-11-25");
+                json!({"protocolVersion":version,"capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"fdshell","version":env!("CARGO_PKG_VERSION")}})
+            }
+            "ping" => json!({}),
+            "resources/list" if self.ready => {
+                json!({"resources":[{"uri":"fdshell://session/summary","name":"Current session","mimeType":"application/json"}]})
+            }
+            "resources/templates/list" if self.ready => json!({"resourceTemplates":[]}),
+            "resources/read" if self.ready => {
+                let allowed = params["uri"] == "fdshell://session/summary"
+                    && params
+                        .as_object()
+                        .is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "uri" | "_meta")));
+                self.log("读取资源", Some("resources/read(summary)"), allowed);
+                if !allowed {
+                    return error(id, -32002);
+                }
+                let data = self.summary();
+                json!({"contents":[{"uri":"fdshell://session/summary","mimeType":"application/json","text":data.to_string()}]})
+            }
+            "tools/list" if self.ready => tools(),
+            "tools/call" if self.ready => {
+                // Unknown tools are protocol errors. Never echo the supplied
+                // name, which may contain private input. Known tools report
+                // correctable argument errors through CallToolResult.
+                let name = params["name"].as_str().unwrap_or_default();
+                if !matches!(name, STATUS | SSH | SQL | REDIS | operation::LIST)
+                    && !super::providers::TOOLS.iter().any(|t| t.name == name)
+                {
+                    self.log("拒绝调用", None, false);
+                    return error(id, -32602);
+                }
+                self.call(params)
+            }
+            _ => {
+                if self.ready {
+                    self.log("拒绝调用", None, false);
+                }
+                return error(id, if self.ready { -32601 } else { -32001 });
+            }
+        };
+        if self.modern.is_some() {
+            result["resultType"] = json!("complete");
+            if matches!(
+                method,
+                "server/discover"
+                    | "tools/list"
+                    | "resources/list"
+                    | "resources/templates/list"
+                    | "resources/read"
+            ) {
+                result["ttlMs"] = json!(0);
+                result["cacheScope"] = json!("private");
+            }
+            result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"fdshell","version":env!("CARGO_PKG_VERSION")}});
+        }
+        Some(
+            json!({"jsonrpc":"2.0","id":id,"result":result})
+                .to_string()
+                .into_bytes(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn discovery_fits_transport_with_long_request_id() -> Result<(), Box<dyn std::error::Error>> {
+        let mut p = Peer::default();
+        let request = json!({"id":"a".repeat(128),"method":"tools/list","jsonrpc":"2.0","params":{"_meta":{
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientInfo":{"name":"test","version":"1"},
+                "io.modelcontextprotocol/clientCapabilities":{}
+        }}});
+        let bytes = p.handle(request.to_string().as_bytes()).ok_or("no reply")?;
+        let response: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(response["result"]["resultType"], "complete");
+        assert!(
+            bytes.len() <= super::super::transport::MAX_REPLY,
+            "tool discovery requires {} bytes",
+            bytes.len()
+        );
+        Ok(())
+    }
+    #[test]
+    fn modern_clients_can_discover_or_call_directly() {
+        let req = |p: &mut Peer, m: &str, v: &str, name: &str| {
+            let packet = json!({"id":1,"method":m,"jsonrpc":"2.0","params":{"_meta":{
+                "io.modelcontextprotocol/protocolVersion":v,
+                "io.modelcontextprotocol/clientInfo":{"name":name,"version":"1"},
+                "io.modelcontextprotocol/clientCapabilities":{}
+            }}});
+            serde_json::from_slice::<Value>(
+                &p.handle(packet.to_string().as_bytes()).unwrap_or_default(),
+            )
+            .unwrap_or_default()
+        };
+        let mut p = Peer::default();
+        let v = "2026-07-28";
+        assert_eq!(
+            req(&mut p, "server/discover", "2099-11-11", "a")["error"]["code"],
+            -32022
+        );
+        assert_eq!(
+            req(&mut p, "tools/list", v, "a")["result"]["resultType"],
+            "complete"
+        );
+        assert_eq!(
+            req(&mut p, "server/discover", v, "a")["result"]["supportedVersions"][0],
+            v
+        );
+        assert_eq!(req(&mut p, "tools/list", v, "b")["error"]["code"], -32602);
+        assert_eq!(
+            p.handle(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
+            None
+        );
+    }
+    #[test]
+    fn discovery_and_dispatch_agree_and_reject_unknown_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut p = Peer {
+            ready: true,
+            ..Default::default()
+        };
+        let call = |p: &mut Peer, name: &Value| -> Result<Value, Box<dyn std::error::Error>> {
+            let request = json!({"id":7,"method":"tools/call","jsonrpc":"2.0","params":{"name":name,"arguments":{"unsupported":true}}});
+            let bytes = p
+                .handle(request.to_string().as_bytes())
+                .ok_or("missing reply")?;
+            Ok(serde_json::from_slice(&bytes)?)
+        };
+        for tool in tools()["tools"].as_array().ok_or("discovery")? {
+            let result = call(&mut p, &tool["name"])?;
+            assert_eq!(result["result"]["isError"], true, "{}", tool["name"]);
+            assert!(p.wait.is_none());
+        }
+        let unknown = call(&mut p, &json!("PRIVATE_CANARY"))?;
+        assert_eq!(unknown["error"]["code"], -32602);
+        assert!(!unknown.to_string().contains("PRIVATE_CANARY"));
+        assert!(p.wait.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn no_payloads_or_profile_fields_cross_boundary() {
+        let mut peer = Peer::default();
+        let _=peer.handle(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"private"},"protocolVersion":"2025-11-25"}}"#);
+        assert!(
+            peer.handle(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .is_none()
+        );
+        assert!(peer.ready && !peer.client.contains("private"));
+        for _ in 0..230 {
+            for params in [
+                json!({"name":SQL}),
+                json!({"name":"private"}),
+                json!({"name":STATUS,"arguments":{"password":"private"}}),
+            ] {
+                let r = peer.call(&params);
+                assert!(r["isError"] == true && !r.to_string().contains("private"));
+            }
+        }
+        assert_eq!(peer.queue.len(), 691);
+        assert!(
+            peer.queue
+                .pop_front()
+                .is_some_and(|e| e.ok && e.action == "客户端接入")
+        );
+        assert!(
+            peer.queue
+                .iter()
+                .all(|e| !e.ok && !e.command.unwrap_or_default().contains("private"))
+        );
+    }
+}

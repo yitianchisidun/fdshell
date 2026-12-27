@@ -1,0 +1,639 @@
+//! Per-session handles resolve only against an enabled desktop connection.
+//! Configuration changes invalidate old handles and cancel pending operations.
+use super::{
+    Entry, Stats,
+    consent::{self, Scope},
+    journal::Journal,
+    providers::{TOOLS, Tool},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+    time::{Duration, Instant, SystemTime},
+};
+use tokio::sync::watch;
+const EXPIRED: &str = "CONNECTION_EXPIRED: call fdshell_connections in this session to get current handles. Do not replay operations automatically.";
+const DENIED: &str =
+    "PERMISSION_DENIED: check the driver and allowed commands in fdshell_connections.";
+const EXECUTION_TIMEOUT: &str =
+    "EXECUTION_TIMEOUT: remote outcome unknown. Check state before retrying.";
+pub(super) const LIST: &str = "fdshell_connections";
+const PAGE: usize = 16;
+
+struct Catalog {
+    revision: u64,
+    profiles: Vec<crate::Profile>,
+    updated: RwLock<Instant>,
+    metrics: RwLock<HashMap<u64, (Instant, Stats)>>,
+}
+#[derive(Clone)]
+pub(crate) struct Access(watch::Sender<Option<Arc<Catalog>>>);
+impl Default for Access {
+    fn default() -> Self {
+        Self(watch::channel(None).0)
+    }
+}
+impl Access {
+    pub(super) fn clear(&self) {
+        self.0.send_replace(None);
+    }
+    pub(crate) fn needs_refresh(&self, online: bool) -> bool {
+        self.0.borrow().as_ref().is_none_or(|c| {
+            online
+                && !c.profiles.is_empty()
+                && c.updated
+                    .read()
+                    .is_ok_and(|t| t.elapsed() >= Duration::from_secs(1))
+        })
+    }
+    pub(crate) fn refresh(
+        &self,
+        profiles: &[crate::Profile],
+        snapshot: impl Fn(&crate::Profile) -> Option<Stats>,
+    ) {
+        let current = self.0.borrow().clone();
+        let catalog = if let Some(c) = current {
+            c
+        } else {
+            let Ok(revision) = getrandom::u64() else {
+                return;
+            };
+            let c = Arc::new(Catalog {
+                revision,
+                profiles: profiles
+                    .iter()
+                    .filter(|p| {
+                        p.mcp_access
+                            && p.valid()
+                            && (p.driver == "dm" || TOOLS.iter().any(|t| t.eligible(p)))
+                    })
+                    .cloned()
+                    .collect(),
+                updated: RwLock::new(Instant::now()),
+                metrics: Default::default(),
+            });
+            self.0.send_replace(Some(c.clone()));
+            c
+        };
+        let now = Instant::now();
+        let rows = catalog
+            .profiles
+            .iter()
+            .filter_map(|p| Some((p.id, (now, snapshot(p)?))))
+            .collect();
+        if let Ok(mut stamp) = catalog.updated.write() {
+            *stamp = now;
+        }
+        if let Ok(mut cache) = catalog.metrics.write() {
+            *cache = rows;
+        }
+    }
+}
+enum Action {
+    List(usize),
+    Metric(&'static str),
+    Run(&'static Tool, String),
+}
+pub(super) struct Request {
+    action: Action,
+    handle: String,
+    client: String,
+    command: &'static str,
+}
+pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
+    if !params
+        .as_object()?
+        .keys()
+        .all(|k| matches!(k.as_str(), "name" | "arguments" | "_meta"))
+    {
+        return None;
+    }
+    let name = params["name"].as_str()?;
+    let empty = serde_json::Map::new();
+    let args = match params.get("arguments") {
+        None => &empty,
+        Some(a) => a.as_object()?,
+    };
+    let mut handle = String::new();
+    let (action, command) = if name == LIST {
+        if args.keys().any(|k| k != "offset") {
+            return None;
+        }
+        let offset = match args.get("offset") {
+            Some(o) => usize::try_from(o.as_u64()?).ok()?,
+            None => 0,
+        };
+        (Action::List(offset), "fdshell_connections()")
+    } else {
+        let raw = args.get("connectionId")?.as_str()?;
+        if raw.len() > 80 {
+            return None;
+        }
+        raw.clone_into(&mut handle);
+        match (name, args.len()) {
+            ("fdshell_ssh_metrics", 1) => (Action::Metric("ssh"), "fdshell_ssh_metrics()"),
+            ("fdshell_sql_summary", 1) => (Action::Metric("sql"), "fdshell_sql_summary()"),
+            ("fdshell_redis_summary", 1) => (Action::Metric("redis"), "fdshell_redis_summary()"),
+            (_, 2) => {
+                let tool = TOOLS.iter().find(|t| t.name == name)?;
+                let line = tool.arguments(args.get("command")?)?;
+                let audit = tool.audit_command(&line)?;
+                (Action::Run(tool, line), audit)
+            }
+            _ => return None,
+        }
+    };
+    Some(Request {
+        action,
+        handle,
+        client: client.into(),
+        command,
+    })
+}
+enum Plan<'a> {
+    Info(Value),
+    Snapshot(&'a crate::Profile, &'static str),
+    Execute(&'a Tool, &'a crate::Profile, &'a str),
+}
+impl Request {
+    fn plan<'a>(
+        &'a self,
+        c: &'a Catalog,
+        target: &mut Option<(u64, &'static str)>,
+    ) -> Result<Plan<'a>, &'static str> {
+        let session = self.client.rsplit_once(" #").ok_or(EXPIRED)?.1;
+        let prefix = format!("{session}.{}.", c.revision);
+        if let Action::List(offset) = self.action {
+            let items: Vec<_> = c
+                .profiles
+                .iter()
+                .skip(offset)
+                .take(PAGE)
+                .filter_map(|p| {
+                    let handle = format!("{prefix}{}", p.id);
+                    if let Some(tool) = TOOLS.iter().find(|t| t.eligible(p)) {
+                        return Some(tool.describe(p, handle));
+                    }
+                    // Only the local cached summary remains available without TLS.
+                    (p.driver == "dm").then(|| {
+                        json!({
+                            "approval":"desktop-on-first-use", "connectionId":handle, "ref":p.id,
+                            "driver":"dm", "readOnly":true, "tool":"fdshell_sql_summary",
+                            "commands":[], "tools":["fdshell_sql_summary"]
+                        })
+                    })
+                })
+                .collect();
+            let next = offset.saturating_add(items.len());
+            return Ok(Plan::Info(
+                json!({"connections":items,"nextOffset":(next<c.profiles.len()).then_some(next)}),
+            ));
+        }
+        let id = self
+            .handle
+            .strip_prefix(&prefix)
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or(EXPIRED)?;
+        let p = c
+            .profiles
+            .iter()
+            .find(|p| p.id == id && p.mcp_access)
+            .ok_or(EXPIRED)?;
+        *target = Some((p.id, p.label()));
+        match &self.action {
+            Action::Run(t, line) if t.permitted(p, line) && consent::scope(t, line).is_some() => {
+                Ok(Plan::Execute(t, p, line))
+            }
+            Action::Metric(kind)
+                if matches!(
+                    (*kind, p.driver.as_str()),
+                    ("ssh", "ssh") | ("sql", "mysql" | "postgres" | "dm") | ("redis", "redis")
+                ) =>
+            {
+                Ok(Plan::Snapshot(p, kind))
+            }
+            _ => Err(DENIED),
+        }
+    }
+    fn snapshot(c: &Catalog, id: u64, kind: &str) -> Result<String, &'static str> {
+        let v=c.metrics.read().ok().and_then(|m|m.get(&id).copied())
+                    .filter(|(at,_)|at.elapsed()<Duration::from_secs(5))
+                    .ok_or("METRICS_UNAVAILABLE: no fresh desktop snapshot. Use a permitted inspection command.")?.1;
+        Ok(match (kind, v) {
+            ("ssh", Stats::Ssh { cores, memory_kib }) => {
+                json!({"cores":cores,"usedMemoryKiB":memory_kib})
+            }
+            ("sql", Stats::Mysql(n) | Stats::Postgres(n) | Stats::Dm(n)) => {
+                json!({"loadedTables":n})
+            }
+            ("redis", Stats::Redis(db, n)) => {
+                json!({"db":db,"scope":"desktop_batch","loadedKeys":n})
+            }
+            _ => return Err(DENIED),
+        }
+        .to_string())
+    }
+    fn event(&self, target: Option<(u64, &'static str)>, action: &'static str, ok: bool) -> Entry {
+        Entry {
+            client: self.client.clone(),
+            service: target.map_or("MCP", |t| t.1),
+            action,
+            command: Some(self.command),
+            target: target.map(|t| t.0),
+            at: SystemTime::now(),
+            ok,
+        }
+    }
+    pub(super) async fn complete(
+        self,
+        db: &Journal,
+        reply: Vec<u8>,
+        access: Access,
+        session: &consent::Session,
+        ctx: &eframe::egui::Context,
+    ) -> Option<Vec<u8>> {
+        let mut envelope: Value = serde_json::from_slice(&reply).ok()?;
+        let mut revision = access.0.subscribe();
+        let catalog = revision.borrow_and_update().clone();
+        let mut target = None;
+        let mut plan = catalog
+            .as_deref()
+            .ok_or(EXPIRED)
+            .and_then(|c| self.plan(c, &mut target));
+        let mut permit = None;
+        let need = match &plan {
+            Ok(Plan::Snapshot(p, _)) => Some((*p, Some(Scope::Snapshot))),
+            Ok(Plan::Execute(t, p, line)) => Some((*p, consent::scope(t, line))),
+            _ => None,
+        };
+        if let Some((p, need)) = need {
+            let c = catalog.as_ref()?;
+            let auth = tokio::select! {
+                biased;
+                _=revision.changed()=>Err(EXPIRED),
+                grant=session.authorize(p,c.revision,need?,ctx)=>grant,
+            };
+            match auth {
+                Ok((grant, fresh)) => {
+                    if fresh && !db.commit([self.event(target, grant.audit(p), true)].into()) {
+                        return Some(vec![]);
+                    }
+                    if !grant.valid() || revision.has_changed().unwrap_or(true) {
+                        plan = Err(consent::ENDED);
+                    }
+                    permit = Some(grant);
+                }
+                Err(e) => plan = Err(e),
+            }
+        }
+        let (action, result) = match plan {
+            Err(reason) => ("拒绝调用", Err(reason)),
+            Ok(Plan::Snapshot(p, kind)) => {
+                ("工具调用", Self::snapshot(catalog.as_ref()?, p.id, kind))
+            }
+            Ok(Plan::Info(value)) => ("工具调用", Ok(value.to_string())),
+            Ok(Plan::Execute(tool, p, line)) => {
+                if !db.commit([self.event(target, "按配置执行", true)].into()) {
+                    return Some(vec![]);
+                }
+                let grant = permit.as_mut()?;
+                let mut guard = Canceled {
+                    db,
+                    entry: Some(self.event(target, "取消执行", false)),
+                };
+                let outcome = tokio::select! {
+                    biased;
+                    _=revision.changed()=>("取消执行",Err(EXPIRED)),
+                    _=grant.ended()=>("取消执行",Err(consent::ENDED)),
+                    r=tokio::time::timeout(Duration::from_secs(15),tool.execute(p.clone(),line))=>match r{
+                        Ok(output)=>("执行完成",output),
+                        Err(_)=>("执行超时",Err(EXECUTION_TIMEOUT))
+                    }
+                };
+                guard.entry = None;
+                outcome
+            }
+        };
+        if !db.commit([self.event(target, action, result.is_ok())].into()) {
+            return Some(vec![]);
+        }
+        let result = if permit.as_ref().is_some_and(|g| !g.valid()) {
+            Err(consent::ENDED)
+        } else if revision.has_changed().unwrap_or(true) {
+            Err(EXPIRED)
+        } else {
+            result
+        };
+        envelope["result"]["isError"] = json!(result.is_err());
+        envelope["result"]["content"][0]["text"] =
+            Value::String(result.unwrap_or_else(String::from));
+        Some(envelope.to_string().into_bytes())
+    }
+}
+struct Canceled<'a> {
+    db: &'a Journal,
+    entry: Option<Entry>,
+}
+impl Drop for Canceled<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            self.db.submit([entry].into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod redis_lab;
+#[cfg(test)]
+pub(crate) mod ssh_lab;
+
+#[cfg(test)]
+mod tests {
+    use super::super::providers::EXEC;
+    use super::*;
+    fn profile() -> crate::Profile {
+        let mut p = crate::Profile::new("ssh");
+        p.id = 123;
+        p.name = "PRIVATE_NAME".into();
+        p.host = "example.org".into();
+        p.user = "private".into();
+        p.mcp_access = true;
+        p
+    }
+    #[test]
+    fn legacy_disabled_and_closed_tools_stay_bounded() -> Result<(), Box<dyn std::error::Error>> {
+        let mut old = serde_json::to_value(profile())?;
+        old.as_object_mut().ok_or("profile")?.remove("mcp_access");
+        let restored: crate::Profile = serde_json::from_value(old)?;
+        assert!(!restored.mcp_access);
+        for t in TOOLS {
+            let mut p = restored.clone();
+            p.driver = t.drivers[0].into();
+            if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
+                p.database = "sales".into();
+            }
+            assert!(!t.eligible(&p));
+            p.mcp_access = true;
+            assert!(t.eligible(&p));
+            if t.schema()["inputSchema"]["properties"]["command"]["type"] == "object" {
+                p.tls = false;
+                assert!(!t.eligible(&p));
+                assert!(t.audit_command("invalid").is_none());
+            } else if t.name != EXEC {
+                for driver in t.drivers {
+                    p.driver = (*driver).into();
+                    p.protect = true;
+                    let diagnostic = if *driver == "mqtt" {
+                        "connect"
+                    } else if *driver == "redis" {
+                        "PING"
+                    } else {
+                        "databases"
+                    };
+                    assert!(t.permitted(&p, diagnostic));
+                    assert_eq!(t.describe(&p, "example".into())["readOnly"], true);
+                    for write in [
+                        "SET key value",
+                        "DEL key",
+                        "FLUSHDB",
+                        "DELETE FROM orders",
+                        "DROP TABLE orders",
+                        "time; DELETE FROM orders",
+                    ] {
+                        assert!(!t.permitted(&p, write));
+                    }
+                }
+                p.tls = false;
+                assert!(!t.eligible(&p));
+                p.tls = true;
+                p.protect = false;
+                assert!(!t.permitted(&p, "unregistered"));
+            } else {
+                assert!(!t.permitted(&p, "echo example"));
+                p.protect = false;
+                assert!(t.permitted(&p, "echo example"));
+                assert!(!t.permitted(&p, "echo example\npwd"));
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn dm_without_tls_is_snapshot_only_even_for_writable_connections() -> Result<(), &'static str> {
+        let mut p = profile();
+        p.driver = "dm".into();
+        p.port = 5236;
+        p.tls = false;
+        p.protect = false;
+        let a = Access::default();
+        a.refresh(&[p], |_| Some(Stats::Dm(7)));
+        let c = a.0.borrow().clone().ok_or("catalog")?;
+        let client = "Codex #17";
+        let list = request(&json!({"name":LIST}), client).ok_or("list")?;
+        let Plan::Info(r) = list.plan(&c, &mut None)? else {
+            return Err("list");
+        };
+        let item = &r["connections"][0];
+        assert_eq!(item["readOnly"], true);
+        assert_eq!(item["tools"], json!(["fdshell_sql_summary"]));
+        let handle = &item["connectionId"];
+        let summary = request(
+            &json!({"name":"fdshell_sql_summary","arguments":{"connectionId":handle}}),
+            client,
+        )
+        .ok_or("summary")?;
+        assert!(matches!(
+            summary.plan(&c, &mut None),
+            Ok(Plan::Snapshot(..))
+        ));
+        let query=request(&json!({"name":"fdshell_sql_inspect","arguments":{"connectionId":handle,"command":"time"}}),client).ok_or("inspect")?;
+        assert!(matches!(query.plan(&c, &mut None), Err(DENIED)));
+        Ok(())
+    }
+    #[test]
+    fn dm_tls_discovery_and_audit_obey_the_schema_and_write_policy() -> Result<(), &'static str> {
+        for (schema, protected) in [("", false), ("SALES", true), ("SALES", false)] {
+            let mut p = profile();
+            p.driver = "dm".into();
+            p.port = 5236;
+            p.database = schema.into();
+            p.protect = protected;
+            p.tls = true;
+            let a = Access::default();
+            a.refresh(&[p], |_| Some(Stats::Dm(7)));
+            let c = a.0.borrow().clone().ok_or("catalog")?;
+            let client = "Codex #17";
+            let list = request(&json!({"name":LIST}), client).ok_or("list")?;
+            let Plan::Info(r) = list.plan(&c, &mut None)? else {
+                return Err("list");
+            };
+            let item = &r["connections"][0];
+            let write = !protected && !schema.is_empty();
+            assert_eq!(item["readOnly"], !write);
+            assert_eq!(item["driver"], "dm");
+            assert_eq!(item["commands"], json!(["databases", "time"]));
+            assert!(!r.to_string().contains("PRIVATE_NAME"));
+            assert!(!r.to_string().contains("SALES"));
+            let tools = item["tools"].as_array().ok_or("tools")?;
+            assert!(tools.contains(&json!("fdshell_sql_summary")));
+            for (name, command, allowed, scope, audit) in [
+                (
+                    "fdshell_sql_inspect",
+                    json!("time"),
+                    true,
+                    Scope::Inspect,
+                    "fdshell_sql_inspect(time)",
+                ),
+                (
+                    "fdshell_sql_query",
+                    json!({"sql":"SELECT ID FROM ORDERS LIMIT 1"}),
+                    !schema.is_empty(),
+                    Scope::Query,
+                    "fdshell_sql_query(…)",
+                ),
+                (
+                    "fdshell_sql_update",
+                    json!({"schema":"SALES","table":"ORDERS","primaryKey":"ID","id":"1","field":"LABEL","expected":"old","value":"private"}),
+                    write,
+                    Scope::Update,
+                    "fdshell_sql_update(…)",
+                ),
+            ] {
+                assert_eq!(tools.contains(&json!(name)), allowed);
+                let q = request(&json!({"name":name,"arguments":{"connectionId":item["connectionId"],"command":command}}),client).ok_or("request")?;
+                let mut target = None;
+                let plan = q.plan(&c, &mut target);
+                assert_eq!(target, Some((123, "达梦 DM8")));
+                let event = q.event(target, "工具调用", allowed);
+                assert_eq!(event.command, Some(audit));
+                if allowed {
+                    let Plan::Execute(tool, _, line) = plan? else {
+                        return Err("remote execution");
+                    };
+                    assert_eq!(consent::scope(tool, line), Some(scope));
+                } else {
+                    assert!(matches!(plan, Err(DENIED)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn permissions_session_and_revision() -> Result<(), &'static str> {
+        let a = Access::default();
+        let mut hidden = profile();
+        hidden.id = 456;
+        hidden.mcp_access = false;
+        a.refresh(&[profile(), hidden], |_| None);
+        let c = a.0.borrow().clone().ok_or("empty")?;
+        let list = request(&json!({"name":LIST}), "Codex #55").ok_or("list")?;
+        let Plan::Info(r) = list.plan(&c, &mut None)? else {
+            return Err("list");
+        };
+        assert_eq!(r["connections"].as_array().map(Vec::len), Some(1));
+        assert!(!r.to_string().contains("PRIVATE") && !r.to_string().contains("example.org"));
+        let handle = &r["connections"][0]["connectionId"];
+        let cmd = |line: &str, client: &str| {
+            request(
+                &json!({"name":EXEC,"arguments":{"command":line,"connectionId":handle}}),
+                client,
+            )
+        };
+        assert!(matches!(
+            cmd("ls", "Codex #55").ok_or("cmd")?.plan(&c, &mut None),
+            Ok(Plan::Execute(..))
+        ));
+        assert!(matches!(
+            cmd("ls", "Codex #56").ok_or("cmd")?.plan(&c, &mut None),
+            Err(EXPIRED)
+        ));
+        assert!(matches!(
+            cmd("ls; pwd", "Codex #55")
+                .ok_or("cmd")?
+                .plan(&c, &mut None),
+            Err(DENIED)
+        ));
+        assert!(cmd("ls\nid", "Codex #55").is_none());
+        let mut changed = a.0.subscribe();
+        a.clear();
+        assert!(changed.has_changed().unwrap_or(false));
+        a.refresh(&[profile()], |_| None);
+        let updated = changed.borrow_and_update().clone().ok_or("empty")?;
+        assert!(matches!(
+            cmd("ls", "Codex #55")
+                .ok_or("cmd")?
+                .plan(&updated, &mut None),
+            Err(EXPIRED)
+        ));
+        Ok(())
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sessions_are_isolated_and_audited() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "fdshell-journal-{:016x}",
+            getrandom::u64().map_err(|_| "rand")?
+        ));
+        std::fs::create_dir(&root)?;
+        let path = root.join("mcp-audit.sqlite3");
+        let db = Journal::open(path.clone(), eframe::egui::Context::default()).ok_or("journal")?;
+
+        let a = Access::default();
+        a.refresh(&[profile()], |_| {
+            Some(Stats::Ssh {
+                cores: 1,
+                memory_kib: 12,
+            })
+        });
+        let revision = a.0.borrow().as_ref().ok_or("catalog")?.revision;
+        let req = json!({"name":"fdshell_ssh_metrics","arguments":{"connectionId":format!("55.{revision}.123")}});
+        let reply = json!({"result":{"content":[{}]}}).to_string().into_bytes();
+        let w1 = request(&req, "Codex #55").ok_or("request")?;
+        let w2 = request(&req, "Codex #56").ok_or("request")?;
+        let session = consent::Session::default();
+        let ctx = eframe::egui::Context::default();
+        let approve = async {
+            let p = session.pending().ok_or("no prompt")?;
+            assert!(session.decide(&p, Some((vec![Scope::Snapshot], 60))));
+            Ok::<(), &'static str>(())
+        };
+        let (first, second, approved) = tokio::join!(biased;
+            w1.complete(&db, reply.clone(), a.clone(),&session,&ctx),
+            w2.complete(&db, reply, a,&session,&ctx),approve
+        );
+        approved?;
+        let first: Value = serde_json::from_slice(&first.ok_or("first")?)?;
+        let second: Value = serde_json::from_slice(&second.ok_or("second")?)?;
+        assert_eq!(first["result"]["isError"], false);
+        assert_eq!(second["result"]["isError"], true);
+        let rows = db
+            .page(None, "", None, String::new())
+            .recv_timeout(Duration::from_secs(3))?
+            .ok_or("page")?;
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            rows.iter()
+                .filter(|(_, r)| r.target == Some(123)
+                    && r.client == "Codex #55"
+                    && r.ok
+                    && r.action == "工具调用")
+                .count(),
+            1
+        );
+        assert!(
+            rows.iter()
+                .any(|(_, r)| r.action == "拒绝调用" && r.client == "Codex #56" && !r.ok)
+        );
+        assert!(!std::fs::read(&path)?.windows(8).any(|v| v == b"PRIVATE_"));
+        drop(db);
+        for _ in 0..50 {
+            if std::fs::remove_file(&path).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = std::fs::remove_file(root.join("mcp-session.bin"));
+        std::fs::remove_dir(root)?;
+        Ok(())
+    }
+}

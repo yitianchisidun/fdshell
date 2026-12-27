@@ -1,0 +1,557 @@
+//! One owner per stdio attachment. No cached decisions survive reconnection.
+use super::providers::{EXEC, REDIS, SQL};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
+};
+use tokio::sync::watch;
+
+const DENIED: &str = "ACCESS_DENIED: desktop approval declined or outside granted scope. Do not retry automatically.";
+const WAIT: &str = "APPROVAL_TIMEOUT: no operation was sent.";
+pub const ENDED: &str =
+    "ACCESS_ENDED: approval expired or revoked. Verify remote outcome before any retry.";
+pub const MINUTES: [u64; 4] = [15, 60, 240, 480];
+const DECIDE: Duration = Duration::from_secs(50);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    DockerRead,
+    DockerLogs,
+    DockerControl,
+    DockerHub,
+    DockerDeploy,
+    QueueBrowse,
+    QueueRead,
+    Requeue,
+    Snapshot,
+    Inspect,
+    Query,
+    Update,
+    Get,
+    Set,
+    Subscribe,
+    Publish,
+    Command(&'static str),
+    Shell,
+}
+impl Scope {
+    pub fn read(self) -> bool {
+        !matches!(
+            self,
+            Self::DockerControl
+                | Self::DockerDeploy
+                | Self::Requeue
+                | Self::Update
+                | Self::Set
+                | Self::Publish
+                | Self::Shell
+        )
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DockerRead => "浏览容器资源",
+            Self::DockerHub => "检索公开镜像",
+            Self::DockerDeploy => "部署本地镜像",
+            Self::DockerLogs => "读取容器日志",
+            Self::DockerControl => "启停与暂停容器",
+            Self::QueueBrowse => "浏览队列资源",
+            Self::QueueRead => "读取消息",
+            Self::Requeue => "取出并重新入队",
+            Self::Snapshot => "桌面摘要",
+            Self::Inspect => "连接诊断",
+            Self::Query => "查询数据",
+            Self::Update => "条件更新单个字段",
+            Self::Subscribe => "订阅消息",
+            Self::Publish => "发布消息",
+            Self::Get => "读取字符串",
+            Self::Set => "条件修改已有字符串",
+            Self::Command(cmd) => cmd,
+            Self::Shell => "任意 Shell 命令",
+        }
+    }
+}
+pub(super) fn scope(tool: &super::providers::Tool, line: &str) -> Option<Scope> {
+    Some(match tool.name {
+        "fdshell_docker_deploy" => Scope::DockerDeploy,
+        "fdshell_docker_hub" => Scope::DockerHub,
+        "fdshell_docker_plan" | "fdshell_docker_list" | "fdshell_docker_inspect" => {
+            Scope::DockerRead
+        }
+        "fdshell_docker_logs" => Scope::DockerLogs,
+        "fdshell_docker_control" => Scope::DockerControl,
+        "fdshell_kafka_list" => Scope::QueueBrowse,
+        "fdshell_kafka_detail" => Scope::QueueBrowse,
+        "fdshell_kafka_groups" => Scope::QueueBrowse,
+        "fdshell_kafka_lag" => Scope::QueueBrowse,
+        "fdshell_kafka_read" => Scope::QueueRead,
+        "fdshell_kafka_publish" => Scope::Publish,
+        "fdshell_rocketmq_list" | "fdshell_kafka_brokers" | "fdshell_rocketmq_lag" => {
+            Scope::QueueBrowse
+        }
+        "fdshell_rocketmq_detail" => Scope::QueueBrowse,
+        "fdshell_rocketmq_read" => Scope::QueueRead,
+        "fdshell_rocketmq_publish" => Scope::Publish,
+        "fdshell_rabbitmq_list" => Scope::QueueBrowse,
+        "fdshell_rabbitmq_exchanges" => Scope::QueueBrowse,
+        "fdshell_rabbitmq_bindings" => Scope::QueueBrowse,
+        "fdshell_rabbitmq_publish" => Scope::Publish,
+        "fdshell_rabbitmq_requeue" => Scope::Requeue,
+        SQL | REDIS | "fdshell_mqtt_inspect" => Scope::Inspect,
+        "fdshell_mqtt_subscribe" => Scope::Subscribe,
+        "fdshell_mqtt_publish" => Scope::Publish,
+        "fdshell_sql_query" => Scope::Query,
+        "fdshell_sql_update" => Scope::Update,
+        "fdshell_redis_get" => Scope::Get,
+        "fdshell_redis_set" => Scope::Set,
+        EXEC => tool.preset(line).map_or(Scope::Shell, Scope::Command),
+        _ => return None,
+    })
+}
+pub fn options(p: &crate::Profile) -> Vec<Scope> {
+    // An audit label alone must never grant a new driver desktop snapshots.
+    let mut all = if p.mcp_access
+        && matches!(
+            p.driver.as_str(),
+            "ssh" | "mysql" | "postgres" | "dm" | "redis"
+        ) {
+        vec![Scope::Snapshot]
+    } else {
+        Vec::new()
+    };
+    for t in super::providers::TOOLS.iter().filter(|t| t.eligible(p)) {
+        if t.name == EXEC {
+            all.extend(t.presets().map(Scope::Command));
+        }
+        if let Some(s) = scope(t, "")
+            && (s.read() || !p.protect)
+            && !all.contains(&s)
+        {
+            all.push(s);
+        }
+    }
+    all
+}
+
+#[derive(Clone, Copy)]
+struct Window {
+    start: Instant,
+    wall: SystemTime,
+    ttl: Duration,
+}
+impl Window {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            start: Instant::now(),
+            wall: SystemTime::now(),
+            ttl,
+        }
+    }
+    fn left(self) -> Duration {
+        self.ttl.saturating_sub(
+            self.start
+                .elapsed()
+                .max(self.wall.elapsed().unwrap_or_default()),
+        )
+    }
+}
+#[derive(Clone)]
+enum State {
+    Pending,
+    Allowed(Vec<Scope>, Window),
+    Blocked,
+}
+#[derive(Clone)]
+pub struct Prompt {
+    pub id: u64,
+    pub target: u64,
+    pub need: Scope,
+    pub choices: Vec<Scope>,
+    revision: u64,
+    wait: Window,
+}
+impl Prompt {
+    pub fn seconds(&self) -> u64 {
+        self.wait.left().as_secs() + 1
+    }
+}
+struct Slot {
+    prompt: Prompt,
+    tx: watch::Sender<State>,
+}
+#[derive(Default, Clone)]
+pub struct Session(Arc<Mutex<BTreeMap<u64, Slot>>>);
+pub struct Permit {
+    rx: watch::Receiver<State>,
+    scope: Scope,
+}
+impl Permit {
+    pub fn audit(&self, profile: &crate::Profile) -> &'static str {
+        match &*self.rx.borrow() {
+            State::Allowed(s, _) if s.iter().all(|k| k.read()) => "只读授权",
+            State::Allowed(s, _) if s.len() == options(profile).len() => "完整授权",
+            _ => "自定义授权",
+        }
+    }
+    pub fn valid(&self) -> bool {
+        self.rx.has_changed().is_ok()
+            && matches!(&*self.rx.borrow(), State::Allowed(list,w) if list.contains(&self.scope)&&!w.left().is_zero())
+    }
+    pub async fn ended(&mut self) {
+        loop {
+            let left = match &*self.rx.borrow() {
+                State::Allowed(_, w) => w.left(),
+                _ => return,
+            };
+            if left.is_zero() {
+                return;
+            }
+            tokio::select! {
+                _=self.rx.changed()=>return,
+                _=tokio::time::sleep(left.min(Duration::from_secs(1)))=>{}
+            }
+        }
+    }
+}
+pub struct Live {
+    pub target: u64,
+    pub id: u64,
+    pub scopes: Vec<Scope>,
+    pub left: Duration,
+    pub blocked: bool,
+}
+impl Session {
+    pub fn clear(&self) {
+        if let Ok(mut slots) = self.0.lock() {
+            slots.clear();
+        }
+    }
+    pub fn pending(&self) -> Option<Prompt> {
+        self.0
+            .lock()
+            .ok()?
+            .values()
+            .find(|v| {
+                v.tx.receiver_count() != 0
+                    && !v.prompt.wait.left().is_zero()
+                    && matches!(*v.tx.borrow(), State::Pending)
+            })
+            .map(|v| v.prompt.clone())
+    }
+    pub fn live(&self) -> Vec<Live> {
+        let Ok(rows) = self.0.lock() else {
+            return vec![];
+        };
+        rows.values()
+            .filter_map(|slot| {
+                let (scopes, left, blocked) = match &*slot.tx.borrow() {
+                    State::Allowed(s, w) if !w.left().is_zero() => (s.clone(), w.left(), false),
+                    State::Blocked => (vec![], Duration::ZERO, true),
+                    _ => return None,
+                };
+                Some(Live {
+                    target: slot.prompt.target,
+                    id: slot.prompt.id,
+                    scopes,
+                    left,
+                    blocked,
+                })
+            })
+            .collect()
+    }
+    pub fn revoke(&self, target: u64, id: u64, unblock: bool) -> bool {
+        let Ok(mut slots) = self.0.lock() else {
+            return false;
+        };
+        let Some(slot) = slots.get(&target).filter(|s| s.prompt.id == id) else {
+            return false;
+        };
+        if unblock {
+            if !matches!(*slot.tx.borrow(), State::Blocked) {
+                return false;
+            }
+            slots.remove(&target);
+        } else {
+            slot.tx.send_replace(State::Blocked);
+        }
+        true
+    }
+    pub fn decide(&self, p: &Prompt, allow: Option<(Vec<Scope>, u64)>) -> bool {
+        let Ok(slots) = self.0.lock() else {
+            return false;
+        };
+        let Some(v) = slots.get(&p.target).filter(|v| v.prompt.id == p.id) else {
+            return false;
+        };
+        if v.prompt.wait.left().is_zero() || !matches!(*v.tx.borrow(), State::Pending) {
+            return false;
+        }
+        let state = match allow {
+            Some((scopes, mins))
+                if MINUTES.contains(&mins)
+                    && scopes.contains(&v.prompt.need)
+                    && scopes.iter().all(|s| v.prompt.choices.contains(s)) =>
+            {
+                State::Allowed(scopes, Window::new(Duration::from_secs(mins * 60)))
+            }
+            Some(_) => return false,
+            None => State::Blocked,
+        };
+        v.tx.send(state).is_ok()
+    }
+    pub async fn authorize(
+        &self,
+        p: &crate::Profile,
+        revision: u64,
+        need: Scope,
+        ctx: &eframe::egui::Context,
+    ) -> Result<(Permit, bool), &'static str> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let mut rx = {
+            let mut slots = self.0.lock().map_err(|_| DENIED)?;
+            if let Some(v) = slots.get(&p.id).filter(|v| v.prompt.revision == revision) {
+                match &*v.tx.borrow() {
+                    State::Blocked => return Err(DENIED),
+                    State::Allowed(scopes, w) if !w.left().is_zero() => {
+                        if !scopes.contains(&need) {
+                            return Err(DENIED);
+                        }
+                        return Ok((
+                            Permit {
+                                rx: v.tx.subscribe(),
+                                scope: need,
+                            },
+                            false,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            let choices = options(p);
+            if !choices.contains(&need) {
+                return Err(DENIED);
+            }
+            let prompt = Prompt {
+                id: NEXT.fetch_add(1, Ordering::Relaxed),
+                target: p.id,
+                need,
+                choices,
+                revision,
+                wait: Window::new(DECIDE),
+            };
+            let (tx, rx) = watch::channel(State::Pending);
+            slots.insert(p.id, Slot { prompt, tx });
+            rx
+        };
+        ctx.request_repaint();
+        tokio::time::timeout(DECIDE, rx.changed())
+            .await
+            .map_err(|_| WAIT)?
+            .map_err(|_| ENDED)?;
+        let permit = Permit { rx, scope: need };
+        if !permit.valid() {
+            return Err(DENIED);
+        }
+        Ok((permit, true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::Context;
+    fn target(driver: &str, protected: bool) -> crate::Profile {
+        let mut p = crate::Profile::new(driver);
+        p.id = 17;
+        p.host = "localhost".into();
+        p.name = "local".into();
+        if matches!(driver, "mysql" | "postgres") {
+            p.database = "sales".into();
+        }
+        p.mcp_access = true;
+        p.protect = protected;
+        p
+    }
+    #[test]
+    fn unregistered_drivers_do_not_inherit_snapshot_or_sql_tools() {
+        let p = target("future-driver", false);
+        assert!(options(&p).is_empty());
+        assert!(
+            super::super::providers::TOOLS
+                .iter()
+                .all(|tool| !tool.eligible(&p))
+        );
+        for driver in ["mysql", "postgres"] {
+            let mut p = target(driver, false);
+            p.database.clear();
+            assert_eq!(options(&p), vec![Scope::Snapshot, Scope::Inspect]);
+        }
+        let mut dm = target("dm", false);
+        assert_eq!(options(&dm), vec![Scope::Snapshot, Scope::Inspect]);
+        dm.database = "FDS_LAB".into();
+        assert_eq!(
+            options(&dm),
+            vec![Scope::Snapshot, Scope::Inspect, Scope::Query, Scope::Update]
+        );
+        dm.protect = true;
+        assert_eq!(
+            options(&dm),
+            vec![Scope::Snapshot, Scope::Inspect, Scope::Query]
+        );
+        dm.tls = false;
+        assert_eq!(options(&dm), vec![Scope::Snapshot]);
+        dm.mcp_access = false;
+        assert!(options(&dm).is_empty());
+        let mut disabled = target("mysql", false);
+        disabled.mcp_access = false;
+        assert!(options(&disabled).is_empty());
+    }
+    #[test]
+    fn permissions_match_providers() {
+        for driver in ["mysql", "postgres", "redis", "ssh", "mqtt"] {
+            let mut p = target(driver, true);
+            let readonly = options(&p);
+            assert!(readonly.iter().all(|s| s.read()));
+            p.protect = false;
+            let all = options(&p);
+            assert!(all.len() > readonly.len());
+            assert!(readonly.iter().all(|s| all.contains(s)));
+            if driver == "ssh" {
+                let tool = super::super::providers::TOOLS
+                    .iter()
+                    .find(|t| t.name == EXEC);
+                assert_eq!(
+                    tool.and_then(|t| scope(t, "ls")),
+                    Some(Scope::Command("ls"))
+                );
+                assert_eq!(tool.and_then(|t| scope(t, "ls -la")), Some(Scope::Shell));
+            } else {
+                p.tls = false;
+                assert_eq!(
+                    options(&p),
+                    if driver == "mqtt" {
+                        vec![]
+                    } else {
+                        vec![Scope::Snapshot]
+                    }
+                );
+            }
+        }
+    }
+    #[tokio::test]
+    async fn dm_read_grant_never_entitles_a_conditioned_write() -> Result<(), &'static str> {
+        let session = Session::default();
+        let mut p = target("dm", false);
+        p.database = "SALES".into();
+        let ctx = Context::default();
+        let (result, decision) = tokio::join!(biased;
+            session.authorize(&p, 1, Scope::Query, &ctx),
+            async {
+                let q = session.pending().ok_or("prompt")?;
+                assert!(q.choices.contains(&Scope::Update));
+                assert!(session.decide(&q, Some((vec![Scope::Query], 15))));
+                Ok::<_, &'static str>(q)
+            }
+        );
+        let prompt = decision?;
+        let (grant, fresh) = result?;
+        assert!(fresh && grant.valid());
+        assert_eq!(grant.audit(&p), "只读授权");
+        assert!(matches!(
+            session.authorize(&p, 1, Scope::Update, &ctx).await,
+            Err(DENIED)
+        ));
+        assert!(session.revoke(p.id, prompt.id, false));
+        assert!(!grant.valid());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn narrowed_grants_are_isolated_cancellable_and_never_slide() -> Result<(), &'static str>
+    {
+        let a = Session::default();
+        let b = Session::default();
+        let p = target("redis", false);
+        let ctx = Context::default();
+        let (result, decision) = tokio::join!(biased;
+        a.authorize(&p,1,Scope::Get,&ctx),
+        async{
+            let q=a.pending().ok_or("prompt")?;
+            assert!(!a.decide(&q,Some((vec![Scope::Shell,Scope::Get],60))));
+            assert!(!a.decide(&q,Some((vec![Scope::Get],999))));
+            assert!(a.decide(&q,Some((vec![Scope::Get],240))));
+            assert!(!a.decide(&q,None));
+            Ok::<_,&'static str>(q)
+        });
+        let q = decision?;
+        let (mut grant, fresh) = result?;
+        assert!(fresh && grant.valid() && b.live().is_empty());
+        assert!(matches!(
+            a.authorize(&p, 1, Scope::Set, &ctx).await,
+            Err(DENIED)
+        ));
+        let before = a.live()[0].left;
+        assert!(!a.authorize(&p, 1, Scope::Get, &ctx).await?.1);
+        assert!(a.live()[0].left <= before && before.as_secs() > 14300);
+        assert!(a.revoke(17, q.id, false));
+        tokio::time::timeout(Duration::from_millis(200), grant.ended())
+            .await
+            .map_err(|_| "did not cancel")?;
+        assert!(!grant.valid());
+        assert!(matches!(
+            a.authorize(&p, 1, Scope::Get, &ctx).await,
+            Err(DENIED)
+        ));
+        assert!(a.revoke(17, q.id, true));
+        assert!(a.live().is_empty());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn denial_cancel_expiry_and_replacement() -> Result<(), &'static str> {
+        let a = Session::default();
+        let p = target("mysql", true);
+        let ctx = Context::default();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(2),
+                a.authorize(&p, 1, Scope::Snapshot, &ctx)
+            )
+            .await
+            .is_err()
+        );
+        assert!(a.pending().is_none());
+        let (res, decision) = tokio::join!(biased;
+        a.authorize(&p,1,Scope::Query,&ctx),
+        async{
+            let q=a.pending().ok_or("prompt")?;
+            assert!(!a.decide(&q,Some((vec![Scope::Query,Scope::Update],60))));
+            assert!(a.decide(&q,None));Ok::<_,&'static str>(q)
+        });
+        let old = decision?;
+        assert!(matches!(res, Err(DENIED)));
+        a.clear();
+        let (res, decision) = tokio::join!(biased;
+        a.authorize(&p,2,Scope::Query,&ctx),
+        async{
+            let q=a.pending().ok_or("prompt")?;
+            assert!(!a.decide(&old,None));
+            assert!(a.decide(&q,Some((vec![Scope::Query],60))));
+            Ok::<_,&'static str>(())
+        });
+        decision?;
+        let (grant, _) = res?;
+        assert!(grant.valid());
+        let slots = a.0.lock().map_err(|_| "slots")?;
+        slots.get(&p.id).ok_or("slot")?.tx.send_modify(|s| {
+            if let State::Allowed(_, w) = s {
+                w.wall -= Duration::from_secs(3600);
+            }
+        });
+        drop(slots);
+        assert!(!grant.valid() && a.live().is_empty());
+        Ok(())
+    }
+}

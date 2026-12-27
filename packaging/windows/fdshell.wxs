@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="$(var.Name)" Manufacturer="fdshell" Version="$(var.Version)"
+           UpgradeCode="$(var.UpgradeCode)" Language="2052" Codepage="936"
+           Scope="perUser" InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="$(var.Name) Windows x64" Codepage="936" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallExecute"
+                  DowngradeErrorMessage="已安装更高版本的 [ProductName]。" />
+    <Binary Id="UpgradeHelper" SourceFile="$(var.UpgradeHelper)" />
+    <CustomAction Id="RestorePrevious" BinaryRef="UpgradeHelper" Execute="rollback" Impersonate="yes"
+                  ExeCommand='restore "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="StagePrevious" BinaryRef="UpgradeHelper" Execute="deferred" Impersonate="yes"
+                  ExeCommand='stage "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="CommitUpgrade" BinaryRef="UpgradeHelper" Execute="commit" Impersonate="yes"
+                  ExeCommand='commit "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="RestoreRemoval" BinaryRef="UpgradeHelper" Execute="rollback" Impersonate="yes"
+                  ExeCommand='uninstall-restore "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="StageRemoval" BinaryRef="UpgradeHelper" Execute="deferred" Impersonate="yes"
+                  ExeCommand='uninstall-stage "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="CommitRemoval" BinaryRef="UpgradeHelper" Execute="commit" Impersonate="yes"
+                  ExeCommand='uninstall-commit "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="RestoreRepair" BinaryRef="UpgradeHelper" Execute="rollback" Impersonate="yes"
+                  ExeCommand='repair-restore "[REINSTALLMODE]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="StageRepair" BinaryRef="UpgradeHelper" Execute="deferred" Impersonate="yes"
+                  ExeCommand='repair-stage "[REINSTALLMODE]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <CustomAction Id="CommitRepair" BinaryRef="UpgradeHelper" Execute="commit" Impersonate="yes"
+                  ExeCommand='repair-commit "[REINSTALLMODE]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <!-- The full UI expands ALL to our feature id Main before Execute. -->
+    <InstallExecuteSequence>
+      <Custom Action="RestorePrevious" Before="StagePrevious" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="StagePrevious" Before="RemoveShortcuts" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="CommitUpgrade" After="CreateShortcuts" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="RestoreRemoval" Before="StageRemoval" Condition="Installed AND (REMOVE = &quot;ALL&quot; OR REMOVE = &quot;Main&quot;) AND NOT UPGRADINGPRODUCTCODE AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="StageRemoval" Before="RemoveShortcuts" Condition="Installed AND (REMOVE = &quot;ALL&quot; OR REMOVE = &quot;Main&quot;) AND NOT UPGRADINGPRODUCTCODE AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="CommitRemoval" After="RemoveFiles" Condition="Installed AND (REMOVE = &quot;ALL&quot; OR REMOVE = &quot;Main&quot;) AND NOT UPGRADINGPRODUCTCODE AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="RestoreRepair" Before="StageRepair" Condition="Installed AND (REINSTALL = &quot;ALL&quot; OR REINSTALL = &quot;Main&quot;) AND (REINSTALLMODE ~&gt;&lt; &quot;a&quot; OR REINSTALLMODE ~&gt;&lt; &quot;s&quot;) AND NOT REMOVE AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="StageRepair" Before="RemoveShortcuts" Condition="Installed AND (REINSTALL = &quot;ALL&quot; OR REINSTALL = &quot;Main&quot;) AND (REINSTALLMODE ~&gt;&lt; &quot;a&quot; OR REINSTALLMODE ~&gt;&lt; &quot;s&quot;) AND NOT REMOVE AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+      <Custom Action="CommitRepair" After="CreateShortcuts" Condition="Installed AND (REINSTALL = &quot;ALL&quot; OR REINSTALL = &quot;Main&quot;) AND (REINSTALLMODE ~&gt;&lt; &quot;a&quot; OR REINSTALLMODE ~&gt;&lt; &quot;s&quot;) AND NOT REMOVE AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
+    </InstallExecuteSequence>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="App.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="App.ico" />
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="DESKTOPLINK" Secure="yes">
+      <RegistrySearch Id="PreviousDesktop" Root="HKCU" Key="Software\$(var.Name)\Installer"
+                      Name="Desktop" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="PREVIOUSFOLDER" Secure="yes">
+      <RegistrySearch Id="FindInstallFolder" Root="HKCU" Key="Software\$(var.Name)\Installer"
+                      Name="Path" Type="raw" Bitness="always64" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSFOLDER]" Before="CostFinalize"
+                 Sequence="both" Condition="PREVIOUSFOLDER AND NOT INSTALLFOLDER" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="Programs" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="$(var.Name)">
+          <Component Id="Application" Guid="$(var.AppGuid)">
+            <RegistryValue Root="HKCU" Key="Software\$(var.Name)\Installer" Name="Version"
+                           Type="string" Value="[ProductVersion]" KeyPath="yes" />
+            <RegistryValue Root="HKCU" Key="Software\$(var.Name)\Installer" Name="Path"
+                           Type="string" Value="[INSTALLFOLDER]" />
+            <File Id="Executable" Source="$(var.Executable)" Name="fdshell.exe" Vital="yes" />
+            <File Id="Images" Source="$(var.Bin)\image-LICENSE.txt" />
+            <File Id="Devicon" Source="$(var.Bin)\devicon-LICENSE.txt" />
+            <File Id="EguiGlass" Source="$(var.Bin)\egui-glass-LICENSE.txt" />
+            <File Id="Rfd" Source="$(var.Bin)\rfd-LICENSE.txt" />
+            <File Id="QuickXml" Source="$(var.Bin)\quick-xml-LICENSE.txt" />
+            <File Id="FuturesUtil" Source="$(var.Bin)\futures-util-LICENSE.txt" />
+            <File Id="DockerCli" Source="$(var.Bin)\docker.exe" />
+            <File Id="ComposeCli" Source="$(var.Bin)\docker-compose.exe" />
+            <File Id="BuildCli" Source="$(var.Bin)\docker-buildx.exe" />
+            <File Id="DockerNotices" Source="$(var.Bin)\docker-LICENSE.txt" />
+            <File Id="QueueNotices" Source="$(var.Bin)\queue-LICENSE.txt" />
+            <File Id="MqttNotices" Source="$(var.Bin)\mqtt-LICENSE.txt" />
+            <File Id="Winsafe" Source="$(var.Bin)\winsafe-LICENSE.txt" />
+            <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="Menu" Guid="$(var.MenuGuid)">
+        <Shortcut Id="StartLink" Name="$(var.Name)" Target="[#Executable]"
+                  WorkingDirectory="INSTALLFOLDER" Icon="App.ico" />
+        <RegistryValue Root="HKCU" Key="Software\$(var.Name)\Installer" Name="Menu"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder">
+      <Component Id="Desktop" Guid="$(var.DesktopGuid)" Condition="DESKTOPLINK = 1">
+        <Shortcut Id="DesktopShortcut" Name="$(var.Name)" Target="[#Executable]"
+                  WorkingDirectory="INSTALLFOLDER" Icon="App.ico" />
+        <RegistryValue Root="HKCU" Key="Software\$(var.Name)\Installer" Name="Desktop"
+                       Type="string" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Title="$(var.Name)" Level="1">
+      <ComponentRef Id="Application" />
+      <ComponentRef Id="Menu" />
+      <ComponentRef Id="Desktop" />
+    </Feature>
+    <UIRef Id="FdshellUI" />
+  </Package>
+</Wix>

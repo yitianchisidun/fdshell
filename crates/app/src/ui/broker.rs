@@ -1,0 +1,411 @@
+//! Per-tab MQTT state. Never share a client, a draft or a subscription with MCP.
+use super::*;
+use crate::{
+    locale::localize as l,
+    mqtt::{self, Action, Event, Message, Receipt},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::{Duration, Instant, SystemTime},
+};
+use tokio::runtime::Runtime;
+use zeroize::Zeroizing;
+pub(super) mod archive;
+mod details;
+mod feed;
+mod options;
+mod panes;
+pub(crate) mod queues;
+mod scope;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod topics;
+use scope::Topic;
+mod view;
+pub(in crate::ui) use settings::settings;
+
+// Reserve the full height before the first label, even if later buttons are taller.
+fn control_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), theme::CONTROL),
+        egui::Layout::left_to_right(egui::Align::Center),
+        contents,
+    );
+}
+
+#[derive(Default)]
+struct Composer {
+    topic: String,
+    body: String,
+    qos: u8,
+    retain: bool,
+    format: usize,
+    expiry: u32,
+    response: String,
+    correlation: String,
+    content_type: String,
+    properties: Vec<(String, String)>,
+}
+const HELLO: &str = r#"{"message":"hello"}"#;
+const EDITOR_LIMIT: usize = 2 * mqtt::MAX;
+impl Composer {
+    fn new_publish() -> Self {
+        Self {
+            format: 1,
+            body: HELLO.into(),
+            ..Default::default()
+        }
+    }
+    fn has_content(&self) -> bool {
+        !self.body.trim().is_empty() && mqtt::topic(&self.topic, false)
+    }
+
+    fn message(&self) -> Option<Message> {
+        if !self.has_content()
+            || (self.body.len() > EDITOR_LIMIT && self.body.chars().count() > EDITOR_LIMIT)
+        {
+            return None;
+        }
+        let body = match self.format {
+            1 => {
+                super::value_format::json(&self.body, true)?;
+                self.body.as_bytes().to_vec()
+            }
+            2 => STANDARD.decode(self.body.trim()).ok()?,
+            3 => {
+                let digits = self.body.split_whitespace().collect::<String>();
+                if !digits.is_ascii() || !digits.len().is_multiple_of(2) {
+                    return None;
+                }
+                (0..digits.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).ok())
+                    .collect::<Option<Vec<_>>>()?
+            }
+            _ => self.body.as_bytes().to_vec(),
+        };
+        let properties = self
+            .properties
+            .iter()
+            .filter(|(k, v)| !k.is_empty() || !v.is_empty())
+            .map(|(k, v)| (!k.trim().is_empty()).then(|| (k.clone(), v.clone())))
+            .collect::<Option<_>>()?;
+        let m = Message {
+            topic: self.topic.clone(),
+            body,
+            qos: self.qos,
+            retain: self.retain,
+            expiry: (self.expiry > 0).then_some(self.expiry),
+            response: self.response.clone(),
+            correlation: STANDARD.decode(self.correlation.trim()).ok()?,
+            content_type: self.content_type.clone(),
+            properties,
+        };
+        m.valid().then_some(m)
+    }
+    fn reuse(&mut self, m: &Message) {
+        self.topic.clone_from(&m.topic);
+        self.qos = m.qos;
+        // Reusing a payload must not inherit delivery options from a prior draft.
+        self.retain = false;
+        self.expiry = 0;
+        self.properties.clear();
+        self.response.clear();
+        self.correlation.clear();
+        self.content_type.clear();
+        if let Ok(s) = std::str::from_utf8(&m.body) {
+            self.body = s.into();
+            self.format = usize::from(value_format::language(s) == "json");
+        } else {
+            self.body = STANDARD.encode(&m.body);
+            self.format = 2;
+        }
+    }
+}
+struct Record {
+    seq: u64,
+    time: u64,
+    msg: Message,
+    out: bool,
+    preview: feed::Preview,
+}
+#[derive(Default)]
+struct History {
+    rows: VecDeque<Record>,
+    size: usize,
+    seq: u64,
+    selected: Option<u64>,
+    paused: Option<u64>,
+    direction: Option<bool>,
+    search: String,
+    search_cache: std::cell::RefCell<scope::SearchCache>,
+    scope: Topic,
+    reveal_latest: bool,
+    position: feed::Position,
+    folded: std::collections::BTreeSet<String>,
+    mode: usize,
+    rendered: String,
+    trend: topics::Trend,
+}
+impl History {
+    fn push(&mut self, msg: Message, out: bool) {
+        let time = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        self.seq += 1;
+        let preview = feed::Preview::new(&msg.body);
+        self.size += msg.size();
+        self.rows.push_back(Record {
+            seq: self.seq,
+            time,
+            msg,
+            out,
+            preview,
+        });
+        while (self.size > 16 * 1024 * 1024 || self.rows.len() > 5000)
+            && let Some(old) = self.rows.pop_front()
+        {
+            self.size -= old.msg.size();
+            self.search_cache.get_mut().evict(old.seq);
+            if self.selected == Some(old.seq) {
+                self.selected = None;
+                self.rendered.clear();
+            }
+        }
+    }
+    fn current(&self) -> Option<&Record> {
+        let seq = self.selected?;
+        self.rows
+            .get(self.rows.binary_search_by_key(&seq, |r| r.seq).ok()?)
+    }
+    fn select(&mut self, seq: u64, mode: usize) {
+        self.selected = Some(seq);
+        self.mode = mode;
+        if let Some(r) = self.current() {
+            self.rendered = match mode {
+                4 => self.compare(r),
+                5 => String::new(),
+                2 => STANDARD.encode(&r.msg.body),
+                3 => {
+                    use std::fmt::Write;
+                    let mut hex = String::with_capacity(r.msg.body.len() * 3);
+                    for byte in &r.msg.body {
+                        let _ = write!(hex, "{byte:02x} ");
+                    }
+                    hex
+                }
+                _ => {
+                    let s = String::from_utf8_lossy(&r.msg.body);
+                    if mode == 1 {
+                        value_format::json(&s, false).or_else(|| value_format::xml(&s, false))
+                    } else {
+                        None
+                    }
+                    .unwrap_or_else(|| s.into_owned())
+                }
+            };
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct Workspace {
+    file: Option<crate::task::Task<archive::Batch>>,
+    session: Option<mqtt::Session>,
+    ready: bool,
+    pending: Option<Action>,
+    error: &'static str,
+    retries: u32,
+    retry: Option<Instant>,
+    password: Zeroizing<String>,
+    subs: BTreeMap<String, u8>,
+    restore: VecDeque<(String, u8)>,
+    filter: String,
+    sub_q: u8,
+    history: History,
+    draft: Composer,
+    will: Composer,
+    use_will: bool,
+    interval: u32,
+    options_open: bool,
+    options_tab: usize,
+    draft_scope: Topic,
+    drafts: BTreeMap<Topic, (Composer, u32)>,
+    panes: panes::Panes,
+    restoring: bool,
+    timer: Option<(Instant, Message, Duration)>,
+    confirm: Option<Message>,
+    sidebar: bool,
+}
+impl Workspace {
+    pub(super) fn with_publish_template() -> Self {
+        Self {
+            draft: Composer::new_publish(),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn live(&self) -> bool {
+        self.file.is_some()
+            || self.session.is_some()
+            || self.retry.is_some()
+            || self.use_will
+            || !self.drafts.is_empty()
+            || self.draft.edited(&self.draft_scope, self.interval)
+    }
+    fn connect(&mut self, ctx: &egui::Context, p: &Profile, rt: &Runtime) {
+        self.error = "";
+        self.retry = None;
+        let will = if self.use_will {
+            let Some(m) = self
+                .will
+                .message()
+                .filter(|m| !p.protect && m.body.len() <= 65535)
+            else {
+                self.error = mqtt::INVALID;
+                return;
+            };
+            Some(m)
+        } else {
+            None
+        };
+        let secret = if !self.password.is_empty() {
+            self.password.clone()
+        } else {
+            match p.password() {
+                Ok(s) => s,
+                Err(e) => {
+                    self.error = e;
+                    return;
+                }
+            }
+        };
+        let ctx = ctx.clone();
+        self.session = Some(mqtt::start(rt, p.clone(), secret, will, move || {
+            ctx.request_repaint_after(Duration::from_millis(25))
+        }));
+    }
+    fn stop(&mut self) {
+        self.session = None;
+        self.ready = false;
+        self.timer = None;
+        self.retry = None;
+        self.confirm = None;
+        self.restore.clear();
+        self.restoring = false;
+        if self.pending.take().is_some() {
+            self.error = mqtt::PENDING
+        }
+    }
+    fn send(&mut self, a: Action, p: &Profile) {
+        if !self.ready || self.pending.is_some() {
+            return;
+        }
+        if !a.valid(p.protect) {
+            self.error = mqtt::INVALID;
+            return;
+        }
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.actions.try_send(a.clone()).is_ok())
+        {
+            self.pending = Some(a);
+            self.error = "";
+        } else {
+            self.error = mqtt::LOST;
+            self.timer = None
+        }
+    }
+    fn complete(&mut self, result: mqtt::Result<Receipt>) {
+        let restoring = std::mem::take(&mut self.restoring);
+        let a = self.pending.take();
+        match (a, result) {
+            (Some(Action::Subscribe(f, _)), Ok(Receipt::Subscribed(q))) => {
+                if !restoring && self.filter == f {
+                    self.focus_topic(Topic::subscription(&f));
+                    self.filter.clear();
+                    self.sidebar = false;
+                }
+                self.subs.insert(f, q);
+            }
+            (Some(Action::Unsubscribe(f)), Ok(Receipt::Removed)) => {
+                self.subs.remove(&f);
+                if self.history.scope == Topic::subscription(&f) {
+                    self.focus_topic(Topic::All);
+                }
+            }
+            (Some(Action::Publish(m)), Ok(Receipt::Sent | Receipt::Confirmed)) => {
+                self.history.push(m, true);
+            }
+            (_, Err(e)) => {
+                self.timer = None;
+                self.error = e;
+            }
+            _ => self.error = mqtt::PENDING,
+        }
+    }
+    pub(crate) fn poll(&mut self, ctx: &egui::Context, p: &Profile, rt: &Runtime) {
+        self.poll_file(ctx);
+        for _ in 0..128 {
+            let Some(session) = &mut self.session else {
+                break;
+            };
+            match session.events.try_recv() {
+                Ok(Event::Ready) => {
+                    self.ready = true;
+                    self.retries = 0;
+                    self.restore = self.subs.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                }
+                Ok(Event::Message(m)) => {
+                    self.history.push(m, false);
+                }
+                Ok(Event::Done(r)) => self.complete(r),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                x => {
+                    let e = if let Ok(Event::Error(e)) = x {
+                        e
+                    } else {
+                        mqtt::LOST
+                    };
+                    let retry = (self.ready || self.retries > 0)
+                        && p.mqtt.as_ref().is_some_and(|s| s.reconnect)
+                        && e == mqtt::LOST;
+                    self.error = e;
+                    self.stop();
+                    if retry {
+                        self.retries = (self.retries + 1).min(6);
+                        self.retry = Some(Instant::now() + Duration::from_secs(1 << self.retries));
+                    }
+                    break;
+                }
+            }
+        }
+        if self.session.as_ref().is_some_and(|s| !s.events.is_empty()) {
+            ctx.request_repaint();
+        }
+        if let Some(at) = self.retry {
+            if at <= Instant::now() {
+                self.connect(ctx, p, rt)
+            } else {
+                ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+            }
+        }
+        if self.ready && self.pending.is_none() {
+            if let Some((f, q)) = self.restore.pop_front() {
+                self.send(Action::Subscribe(f, q), p);
+                self.restoring = self.pending.is_some();
+            } else if let Some((at, m, period)) = &mut self.timer {
+                if Instant::now() >= *at {
+                    let m = m.clone();
+                    *at = Instant::now() + *period;
+                    self.send(Action::Publish(m), p);
+                } else {
+                    ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+                }
+            }
+        }
+    }
+}

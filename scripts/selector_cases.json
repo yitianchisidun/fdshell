@@ -1,0 +1,83 @@
+{
+  "reference.rs": [
+    ["library",352,"全部|常用|内置命令|我的笔记","segments"]
+  ],
+  "ui/activity.rs": [
+    ["audit",256,"操作记录|在线客户端","segments"]
+  ],
+  "ui/approval.rs": [
+    ["approval",390,"只读|自定义|完整权限","segments"],
+    ["approval-time",390,"15 分钟|1 小时|4 小时|8 小时","segments"]
+  ],
+  "ui/broker/options.rs": [
+    ["interval",332,"单次|1 s|5 s|30 s","preset"],
+    ["content",164,"JSON|文本","segments"],
+    ["publish",344,"时间|属性|请求与响应","segments"]
+  ],
+  "ui/broker/queues.rs": [
+    ["topics",284,"主题|消费组|Broker","segments"]
+  ],
+  "ui/broker/queues/panels.rs": [
+    ["seek",336,"最新|位点|时间","segments"],
+    ["exchange",360,"direct|topic|fanout|headers","segments"]
+  ],
+  "ui/broker/settings.rs": [
+    ["version",235,"3.1.1|5.0","segments"],
+    ["transport",235,"TCP|WebSocket","segments"]
+  ],
+  "ui/connection_form.rs": [
+    ["profile",500,"基本连接|安全与权限","segments"],
+    ["session",500,"基本连接|会话与订阅|安全与权限","segments"],
+    ["rocketmq",500,"Remoting  ·  4.x / 5.x|gRPC  ·  5.x Proxy","segments"],
+    ["docker",500,"Windows  ·  docker_engine|TCP  ·  mTLS","segments"],
+    ["sasl",500,"PLAIN|SCRAM-SHA-256|SCRAM-SHA-512","segments"]
+  ],
+  "ui/directory.rs": [
+    ["directory",176,"全部|有数据","segments"]
+  ],
+  "ui/engine.rs": [
+    ["resources",414,"容器|镜像|网络|卷|引擎","segments"],
+    ["details",440,"详情|日志|资源统计|进程|文件变更","segments"],
+    ["restart",442,"关闭|手动停止除外|失败时|始终","segments"]
+  ],
+  "ui/engine/deploy/editor.rs": [
+    ["pull",430,"缺失时拉取|仅本地镜像|始终拉取","segments"],
+    ["deploy",494,"基础配置|网络与存储|高级|Compose YAML","segments"],
+    ["policy",464,"关闭|手动停止除外|失败时|始终","segments"]
+  ],
+  "ui/engine/files.rs": [
+    ["compose",396,"检查配置|服务状态|日志","segments"],
+    ["lifecycle",396,"部署|启动|停止|移除项目","segments"]
+  ],
+  "ui/expiry.rs": [
+    ["ttl",280,"15 分钟|1 小时|1 天","preset"],
+    ["unit",168,"s|min|h|d","preset"]
+  ],
+  "ui/sql_results.rs": [
+    ["plan",244,"摘要|执行计划|原文","segments"]
+  ],
+  "ui/studio/inspector.rs": [
+    ["format",330,"文本|JSON|XML|PHP","segments"]
+  ],
+  "ui/studio/structure.rs": [
+    ["designer",410,"字段|索引|外键|触发器|高级","segments"]
+  ],
+  "ui/studio/transfer.rs": [
+    ["target",316,"PostgreSQL|DM8","segments"]
+  ],
+  "ui/studio/transfer/source.rs": [
+    ["source",312,"MySQL|PostgreSQL|DM8","segments"]
+  ],
+  "ui/transfer.rs": [
+    ["transfers",340,"全部|已完成|失败|已取消","segments"]
+  ],
+  "variants": [
+    ["readonly",390,"只读|自定义","segments"],
+    ["expire",332,"不过期|30 s|5 min|1 h","preset"],
+    ["rabbit",284,"队列|交换机|绑定","segments"],
+    ["engine",440,"概览|磁盘|事件","segments"],
+    ["results",164,"摘要|结果 1","segments"],
+    ["pg-target",316,"MySQL|DM8","segments"],
+    ["dm-target",316,"MySQL|PostgreSQL|DM8","segments"]
+  ]
+}

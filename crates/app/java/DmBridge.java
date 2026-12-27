@@ -1,0 +1,112 @@
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.sql.*;
+import java.util.HexFormat;
+import java.util.Properties;
+
+/** Private length-prefixed pipe. No credentials in arguments, environment or logs. */
+public final class DmBridge {
+    private static final DataInputStream in = new DataInputStream(new BufferedInputStream(System.in));
+    private static final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(System.out));
+    private static final int LIMIT = 16 << 20;
+
+    static String read() throws IOException {
+        int n = in.readInt();
+        if (n == -1) return null;
+        if (n < 0 || n > LIMIT) throw new IOException();
+        byte[] data = new byte[n];
+        in.readFully(data);
+        return new String(data, StandardCharsets.UTF_8);
+    }
+    static void write(String value) throws IOException {
+        if (value == null) { out.writeInt(-1); return; }
+        byte[] data = value.getBytes(StandardCharsets.UTF_8);
+        if (data.length > LIMIT) throw new IOException();
+        out.writeInt(data.length);
+        out.write(data);
+    }
+    static String value(ResultSet rs, int i, int type) throws SQLException, IOException {
+        switch (type) {
+            case Types.BINARY: case Types.VARBINARY: case Types.LONGVARBINARY: case Types.BLOB:
+                try (InputStream stream = rs.getBinaryStream(i)) {
+                    if (stream == null) return null;
+                    byte[] bytes = stream.readNBytes(LIMIT / 2 + 1);
+                    if (bytes.length > LIMIT / 2) throw new IOException();
+                    return HexFormat.of().formatHex(bytes);
+                }
+            // The driver preserves the declared fractional precision and time
+            // zone in the text value. java.sql.Timestamp loses that metadata.
+            default: return rs.getString(i);
+        }
+    }
+    static void process(Connection db, int op) throws SQLException, IOException {
+        if (op == 2) db.setAutoCommit(false);
+        else if (op == 3) { db.commit(); db.setAutoCommit(true); }
+        else if (op == 4) { db.rollback(); db.setAutoCommit(true); }
+        else {
+            String sql = read();
+            int count = in.readInt();
+            int[] modes = new int[count];
+            String[] params = new String[count];
+            for (int i=0;i<count;i++) { modes[i] = in.readByte(); params[i] = read(); }
+            try (PreparedStatement ps = db.prepareStatement(sql)) {
+                for (int i=0;i<count;i++) {
+                    if (params[i] == null) ps.setNull(i+1, Types.NULL);
+                    else if (modes[i] == 1) ps.setBytes(i+1, HexFormat.of().parseHex(params[i]));
+                    else ps.setString(i+1,params[i]);
+                }
+                if (op == 0) {
+                    int n = ps.executeUpdate();
+                    out.writeInt(0); out.writeInt(Math.max(n,0)); return;
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    ResultSetMetaData md = rs.getMetaData();
+                    int n = md.getColumnCount();
+                    int[] types = new int[n];
+                    out.writeInt(0); out.writeInt(n);
+                    for (int i=0;i<n;i++) {
+                        write(md.getColumnLabel(i+1)); write(md.getColumnTypeName(i+1));
+                        types[i] = md.getColumnType(i+1);
+                    }
+                    while (rs.next()) {
+                        out.writeByte(1);
+                        for (int i=0;i<n;i++) write(value(rs,i+1,types[i]));
+                    }
+                    out.writeByte(0); return;
+                } catch (SQLException e) { throw new IOException(); }
+            }
+        }
+        out.writeInt(0);
+    }
+    public static void main(String[] args) {
+        System.setOut(new PrintStream(OutputStream.nullOutputStream()));
+        try {
+            Class.forName("dm.jdbc.driver.DmDriver");
+            out.writeInt(18); out.flush();
+            String url = read();
+            Properties auth = new Properties();
+            auth.setProperty("user",read()); auth.setProperty("password",read());
+            auth.setProperty("connectTimeout","6000"); auth.setProperty("socketTimeout","60000");
+            String host=read();
+            if (host!=null) {
+                var store=java.nio.file.Path.of(read());
+                String password=read();
+                DmTls.install(host,store,password);
+                auth.setProperty("sslFilesPath",store.getParent().toString());
+                auth.setProperty("sslKeystorePass",password);
+                auth.setProperty("sslProtocol","TLSv1.2");
+            }
+            try (Connection db = DriverManager.getConnection(url,auth)) {
+                if (host!=null) DmTls.requireVerified();
+                out.writeInt(0); out.flush();
+                while (true) {
+                    int op = in.read();
+                    if (op < 0) return;
+                    try { process(db,op); }
+                    catch (SQLException e) { out.writeInt(e.getErrorCode()==0 ? -1 : e.getErrorCode()); }
+                    out.flush();
+                }
+            }
+        } catch (Exception ignored) { System.exit(1); }
+    }
+}

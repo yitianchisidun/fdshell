@@ -1,0 +1,84 @@
+image - dev - png jpg jpeg jpe gif webp bmp ico tif tiff heic heif avif psd ai eps raw dng jfif cur icns
+svg xml gold S svg svgz
+archive - gold - zip gz tar tgz bz2 xz zst 7z rar tbz tbz2 txz lz lz4 lzma br cab iso dmg sit ar cpio z gzip bzip2
+package - test - ear deb rpm snap pkg msi msp ipa nupkg whl gem appimage vsix
+code - blue - asm s m mm vb clj erl ex exs hs fs fsx r jl nim pas v zig sol
+config ini muted - ini conf cfg properties cnf config gitconfig npmrc yarnrc desktop service socket timer mount network sysctl rules repo prefs editorconfig htaccess htpasswd rc
+env bash success - env envrc dotenv
+toml ini rose @toml toml
+yaml yaml word @yaml yaml yml
+json json gold @json json jsonc json5 jsonl ndjson ipynb geojson webmanifest map
+xml xml blue @xml xml xsl xslt xsd plist pom csproj nuspec rss atom
+html xml prod @html5 html htm xhtml ejs erb jsp asp aspx
+css css sky @css3 css less styl
+js javascript gold @javascript js cjs mjs
+ts typescript blue @typescript ts mts cts
+vue xml success @vuejs vue astro
+py python sky @python py pyi pyw pyx
+go go dev @go go gomod
+rust rust prod @rust rs
+java java rose @java java groovy
+kotlin kotlin word @kotlin kt kts
+swift swift prod @swift swift
+dart dart sky @dart dart
+cpp cpp blue @cplusplus cpp hpp cc hh cxx
+c c sky @c c h
+cs csharp word @csharp cs
+php php word @php php phtml php5
+ruby ruby rose @ruby rb rake gemspec
+lua lua blue @lua lua
+perl perl sky @perl pl pm
+scala scala rose @scala scala
+script bash dev - sh bash zsh fish ksh csh bashrc zshrc profile zprofile bash_profile bash_aliases bash_logout bash_history zsh_history
+powershell powershell blue @powershell ps1 psm1 psd1
+batch dos muted > bat cmd
+docker dockerfile sky @docker dockerfile dockerignore containerfile
+build makefile gold M makefile gnumakefile mk justfile rakefile gemfile procfile jenkinsfile
+git bash prod @git gitignore gitattributes gitmodules gitkeep
+lock - muted - lock pid lck
+app - test - exe dll so bin dylib app com sys ko elf o a lib obj wasm out
+text - focus - txt text rst rtf nfo readme todo authors changelog
+log log muted - log trace err access stdout stderr
+markdown markdown blue @markdown md markdown mdx mdown
+word - blue W doc docx docm dotx odt wps pages
+pdf - rose - pdf
+sheet - success - xls xlsx xlsm xlsb ods numbers
+csv csv dev - csv tsv tab
+slides - prod - ppt pptx pptm odp keynote
+data - sky - db db3 parquet mdb accdb dbf rdb aof feather arrow
+sql sql word - sql ddl dml
+audio - flag - mp3 wav flac ogg aac m4a wma opus aiff mid midi amr ape
+video - word - mp4 mov avi mkv webm m4v mpeg mpg flv wmv m2ts 3gp ogv
+key - warn - key pem crt pub cer pfx p12 der csr jks keystore asc gpg kdbx id_rsa id_ed25519 authorized_keys known_hosts
+font - word Aa ttf otf woff woff2 eot
+diff diff success + diff patch
+proto protobuf sky Pb proto
+backup - muted B bak backup old orig tmp swp part dump
+disk - muted O vhd vhdx qcow2 vmdk img ova ovf
+book - gold B epub mobi azw azw3
+torrent - dev U torrent
+license - muted i license licence copying notice
+nginx nginx success @nginx nginxfile
+hosts ini sky H hosts resolv
+react javascript sky @react jsx
+reactts typescript sky @react tsx
+sass css rose @sass scss sass
+svelte xml prod @svelte svelte
+gradle groovy muted @gradle gradle
+postgres sql blue @postgresql psql
+sqlite - blue @sqlite sqlite sqlite3
+graphql graphql rose G graphql gql
+android - success @android apk
+cmake cmake blue @cmake cmake @cmakelists.txt
+jvm - prod @java jar war class
+npm json prod @npm @package.json @package-lock.json
+yarn yaml blue @yarn @yarn.lock
+vite javascript word @vitejs @vite.config.js
+vitets typescript word @vitejs @vite.config.ts
+eslint json word @eslint @.eslintrc.json
+node javascript dev @nodejs @node.config.js
+terraform ini word @terraform tf tfvars
+webpack javascript sky @webpack @webpack.config.js
+redis ini rose @redis @redis.conf
+compose yaml sky @docker @docker-compose.yml @docker-compose.yaml @compose.yml @compose.yaml
+mongodb ini success @mongodb @mongod.conf

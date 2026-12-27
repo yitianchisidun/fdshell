@@ -1,0 +1,291 @@
+//! Client-specific MCP activity. No local operations enter this stream.
+use super::{Desktop, localize as l};
+use crate::mcp::{
+    Entry, Stats,
+    journal::{Journal, Reply, Rows},
+};
+use crate::ui::theme::Caption as _;
+use eframe::egui::{self, Ui};
+use std::time::{Duration, Instant};
+
+pub(super) const PAGE: usize = 50;
+pub(super) const RESULTS: [&str; 3] = ["全部结果", "成功", "失败"];
+pub(super) fn scope_key(index: usize) -> &'static str {
+    index
+        .checked_sub(1)
+        .and_then(|i| crate::mcp::AUDIT_SERVICES.get(i))
+        .copied()
+        .unwrap_or_default()
+}
+pub(super) fn scope_labels() -> [&'static str; crate::mcp::AUDIT_SERVICES.len() + 1] {
+    std::array::from_fn(|i| match scope_key(i) {
+        "" => "全部服务",
+        "MCP" => "未关联连接",
+        service => service,
+    })
+}
+#[test]
+fn audit_picker_matches_persisted_services() {
+    let labels = scope_labels();
+    assert_eq!(scope_key(0), "");
+    assert_eq!(scope_key(1), "MCP");
+    assert!(labels.contains(&"MQTT"));
+    assert!(labels.contains(&"达梦 DM8"));
+    assert!(labels.contains(&crate::Profile::new("dm").label()));
+    for (i, label) in labels.iter().enumerate().skip(2) {
+        assert_eq!(scope_key(i), *label);
+    }
+}
+#[derive(Default, PartialEq, Clone)]
+pub(super) struct Filter {
+    pub current: bool,
+    pub scope: usize,
+    pub result: usize,
+    pub text: String,
+}
+#[derive(Default)]
+pub(super) struct History {
+    pub filter: Filter,
+    pub rows: Rows,
+    pub selected: Option<u64>,
+    pub confirm: Option<Option<u64>>,
+    pub anchors: Vec<u64>,
+    pub reset: bool,
+    pub pending: Option<Reply>,
+    pub deleting: bool,
+    revision: Option<u64>,
+    search_at: Option<Instant>,
+    last: Option<Instant>,
+}
+impl History {
+    pub fn invalidate(&mut self, search: bool) {
+        self.revision = None;
+        self.selected = None;
+        self.reset = true;
+        self.search_at = search.then(Instant::now);
+    }
+    pub fn refresh(&mut self, ctx: &egui::Context, db: &Journal) {
+        if let Some(reply) = &self.pending {
+            match reply.try_recv() {
+                Ok(Some(rows)) => {
+                    if self.deleting {
+                        self.deleting = false;
+                        self.anchors.clear();
+                        self.invalidate(false);
+                    } else if self.revision.is_some() {
+                        self.rows = rows;
+                        if self
+                            .selected
+                            .is_some_and(|id| !self.rows.iter().take(PAGE).any(|(k, _)| *k == id))
+                        {
+                            self.selected = None;
+                        }
+                    }
+                    self.pending = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                _ => {
+                    self.pending = None;
+                    self.deleting = false;
+                    return;
+                }
+            }
+        }
+        if self.filter.current || self.confirm.is_some() {
+            return;
+        }
+        if let Some(at) = self.search_at
+            && at.elapsed() < Duration::from_millis(180)
+        {
+            ctx.request_repaint_after(Duration::from_millis(180).saturating_sub(at.elapsed()));
+            return;
+        }
+        let latest = db.revision();
+        if let Some(rev) = self.revision {
+            if !self.anchors.is_empty() || rev == latest {
+                return;
+            }
+            if self
+                .last
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+            {
+                ctx.request_repaint_after(Duration::from_millis(500));
+                return;
+            }
+        }
+        self.last = Some(Instant::now());
+        self.revision = Some(latest);
+        self.pending = Some(db.page(
+            self.anchors.last().copied(),
+            scope_key(self.filter.scope),
+            match self.filter.result {
+                1 => Some(true),
+                2 => Some(false),
+                _ => None,
+            },
+            self.filter.text.chars().take(128).collect(),
+        ));
+    }
+}
+impl Entry {
+    fn local(&self, date: bool) -> String {
+        let ms = self
+            .at
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        super::local_time::format(ms.try_into().unwrap_or(u64::MAX), date, false)
+    }
+    pub fn clock(&self) -> String {
+        self.local(false)
+    }
+    pub fn stamp(&self) -> String {
+        self.local(true)
+    }
+}
+impl Desktop {
+    fn mcp_view(&self, p: &crate::Profile) -> Option<Stats> {
+        let id = p.id;
+        match p.driver.as_str() {
+            "ssh" => {
+                let t = self.terminals.get(&id)?;
+                if t.status() != crate::terminal::Status::Interactive {
+                    return None;
+                }
+                let s = t.metrics.history.back()?;
+                if s.at.elapsed() > Duration::from_secs(30) {
+                    return None;
+                }
+                Some(Stats::Ssh {
+                    cores: s.cores(),
+                    memory_kib: s.memory?.0,
+                })
+            }
+            "mysql" | "postgres" | "dm" => {
+                let db = self.databases.get(&id).filter(|b| b.active())?;
+                let n = db.page.tables.len();
+                Some(if p.driver == "mysql" {
+                    Stats::Mysql(n)
+                } else if p.driver == "dm" {
+                    Stats::Dm(n)
+                } else {
+                    Stats::Postgres(n)
+                })
+            }
+            "redis" if self.selected == Some(id) => self
+                .directory
+                .as_ref()
+                .filter(|d| d.active() && !d.overview && d.target.db_index() == p.db_index())
+                .map(|d| Stats::Redis(d.target.db_index(), d.names.len())),
+            _ => None,
+        }
+    }
+    pub(crate) fn poll_mcp(&mut self, ctx: &egui::Context) {
+        let Some(db) = self.journal.as_ref().filter(|db| !db.failed()) else {
+            if !self.mcp.paused {
+                self.mcp.pause();
+            }
+            return;
+        };
+        for i in 0..self.mcp.slots.len() {
+            let queue = self.mcp.slots[i].poll(ctx);
+            if !queue.is_empty() && !db.submit(queue) {
+                self.mcp.pause();
+                return;
+            }
+        }
+        let online = self.mcp.slots.iter().any(|s| !s.client.is_empty());
+        if !self.mcp.paused && self.mcp.access.needs_refresh(online) {
+            self.mcp
+                .access
+                .refresh(&self.book.profiles, |p| self.mcp_view(p));
+        }
+        self.mcp.listen(&self.runtime, ctx, db);
+    }
+    pub(super) fn mcp_controls(&mut self, ui: &mut Ui) {
+        let Some(db) = self.journal.as_ref().filter(|db| !db.failed()) else {
+            ui.colored_label(ui.visuals().error_fg_color, l("审计存储不可用，已禁用接入"));
+            return;
+        };
+        let n = self
+            .mcp
+            .slots
+            .iter()
+            .filter(|ep| !ep.client.is_empty())
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                if self.mcp.paused {
+                    ui.visuals().weak_text_color()
+                } else {
+                    super::success(ui)
+                },
+                l(if self.mcp.paused {
+                    "已暂停"
+                } else {
+                    "允许本机接入"
+                }),
+            );
+            ui.caption(format!("{} {n} / {}", l("已连接"), self.mcp.slots.len()));
+            if self.mcp.paused {
+                if super::secondary(ui, l("恢复接入")) {
+                    self.mcp.paused = false;
+                    ui.ctx().request_repaint();
+                }
+            } else if super::secondary(ui, l("暂停接入")) {
+                self.mcp.pause();
+                ui.ctx().request_repaint();
+            }
+        });
+        if !crate::mcp::Hub::available(db) {
+            ui.caption(l("本地通道不可用"));
+            return;
+        }
+        ui.add_space(8.);
+        ui.label(super::bold(l("连接 AI 客户端"), 15.));
+        ui.label(l("复制配置到客户端的全局 MCP 设置，保持 fdshell 运行。"));
+        ui.horizontal_wrapped(|ui| {
+            for (codex, name) in [(true, "复制 Codex 配置"), (false, "复制 JSON 配置")] {
+                if super::secondary(ui, l(name))
+                    && let Some(config) = crate::mcp::Hub::config(codex)
+                {
+                    ui.ctx().copy_text(config);
+                }
+            }
+        });
+        crate::ui::theme::disclosure(l("查看配置")).show(ui, |ui| {
+            if let Some(config) = crate::mcp::Hub::config(true) {
+                ui.add(egui::Label::new(egui::RichText::new(config).monospace()).wrap());
+            }
+        });
+        ui.add_space(10.);
+        ui.separator();
+        ui.label(super::bold(l("连接权限"), 15.));
+        ui.label(l("首次使用需本机批准，权限不超过连接设置。"));
+        for p in self
+            .book
+            .profiles
+            .iter()
+            .filter(|p| p.mcp_access && !crate::mcp::consent::options(p).is_empty())
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(format!("#{}", p.id));
+                ui.label(&p.name);
+                ui.caption(super::approval::ceiling(p));
+            });
+        }
+        ui.add_space(10.);
+        ui.separator();
+        ui.label(super::bold(l("在线客户端"), 15.));
+        ui.caption(l(
+            "按应用分组，空闲 30 分钟后断开。退出应用会结束全部会话。",
+        ));
+        super::approval::live_access(
+            ui,
+            &mut self.mcp,
+            &self.book.profiles,
+            self.journal.as_ref(),
+        );
+        super::agent::sessions(ui, &mut self.mcp);
+    }
+}

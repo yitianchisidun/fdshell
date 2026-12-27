@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <UI Id="FdshellUI">
+      <TextStyle Id="Normal" FaceName="Microsoft YaHei UI" Size="9" Red="47" Green="60" Blue="76" />
+      <TextStyle Id="Heading" FaceName="Microsoft YaHei UI" Size="13" Bold="yes" Red="26" Green="43" Blue="67" />
+      <TextStyle Id="Muted" FaceName="Microsoft YaHei UI" Size="8" Red="78" Green="92" Blue="109" />
+      <Property Id="DefaultUIFont" Value="Normal" />
+      <Binary Id="Symbol" SourceFile="$(var.Icon)" />
+      <Dialog Id="Install" Title="[ProductName] 安装" Width="332" Height="192">
+        <Control Id="Logo" Type="Icon" X="17" Y="16" Width="27" Height="27" IconSize="32" Text="Symbol" />
+        <Control Id="Title" Type="Text" X="53" Y="15" Width="253" Height="21" Text="{\Heading}安装 [ProductName]" />
+        <Control Id="Sub" Type="Text" X="54" Y="37" Width="253" Height="15" Text="{\Muted}[ProductVersion]   ·   Windows x64   ·   仅当前用户" />
+        <Control Id="Location" Type="Text" X="20" Y="61" Width="292" Height="14" Text="安装位置" />
+        <Control Id="Path" Type="PathEdit" X="20" Y="78" Width="216" Height="21" Property="INSTALLFOLDER" />
+        <Control Id="Browse" Type="PushButton" X="243" Y="77" Width="70" Height="22" Text="浏览…">
+          <Publish Property="SelectedPath" Value="[INSTALLFOLDER]" Order="1" />
+          <Publish Event="SpawnDialog" Value="ChooseFolder" Order="2" />
+        </Control>
+        <Control Id="Desktop" Type="CheckBox" X="20" Y="111" Width="195" Height="16" Property="DESKTOPLINK" CheckBoxValue="1" Text="创建桌面快捷方式" />
+        <Control Id="Line" Type="Line" X="0" Y="145" Width="332" Height="1" />
+        <Control Id="Cancel" Type="PushButton" X="168" Y="158" Width="66" Height="22" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Accept" Type="PushButton" X="243" Y="158" Width="70" Height="22" Default="yes" Text="安装">
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+      </Dialog>
+      <Dialog Id="ChooseFolder" Title="选择安装位置" Width="332" Height="253">
+        <Control Id="Drive" Type="DirectoryCombo" X="20" Y="16" Width="215" Height="80" Property="SelectedPath" Fixed="yes" Removable="yes" />
+        <Control Id="Up" Type="PushButton" X="243" Y="15" Width="70" Height="22" Text="上一级">
+          <Publish Event="DirectoryListUp" Value="0" />
+        </Control>
+        <Control Id="Folders" Type="DirectoryList" X="20" Y="44" Width="293" Height="119" Property="SelectedPath" />
+        <Control Id="Path" Type="PathEdit" X="20" Y="170" Width="293" Height="21" Property="SelectedPath" />
+        <Control Id="Line" Type="Line" X="0" Y="206" Width="332" Height="1" />
+        <Control Id="New" Type="PushButton" X="20" Y="219" Width="80" Height="22" Text="新建文件夹">
+          <Publish Event="DirectoryListNew" Value="0" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="168" Y="219" Width="66" Height="22" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+        <Control Id="Select" Type="PushButton" X="243" Y="219" Width="70" Height="22" Default="yes" Text="确定">
+          <Publish Property="INSTALLFOLDER" Value="[SelectedPath]" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Upgrade" Title="[ProductName] 升级" Width="332" Height="155">
+        <Control Id="Logo" Type="Icon" X="17" Y="16" Width="27" Height="27" IconSize="32" Text="Symbol" />
+        <Control Id="Title" Type="Text" X="53" Y="15" Width="263" Height="21" Text="{\Heading}升级到 [ProductVersion]" />
+        <Control Id="Path" Type="Text" X="54" Y="39" Width="258" Height="29" Text="{\Muted}[INSTALLFOLDER]" />
+        <Control Id="Body" Type="Text" X="20" Y="74" Width="292" Height="28" Text="请先保存工作并退出程序。升级将保留连接和设置。" />
+        <Control Id="Line" Type="Line" X="0" Y="108" Width="332" Height="1" />
+        <Control Id="Cancel" Type="PushButton" X="168" Y="121" Width="66" Height="22" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Accept" Type="PushButton" X="243" Y="121" Width="70" Height="22" Default="yes" Text="升级">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Maintenance" Title="[ProductName] 维护" Width="332" Height="155">
+        <Control Id="Logo" Type="Icon" X="17" Y="16" Width="27" Height="27" IconSize="32" Text="Symbol" />
+        <Control Id="Title" Type="Text" X="53" Y="15" Width="263" Height="21" Text="{\Heading}已安装 [ProductVersion]" />
+        <Control Id="Path" Type="Text" X="54" Y="39" Width="258" Height="29" Text="{\Muted}[INSTALLFOLDER]" />
+        <Control Id="Body" Type="Text" X="20" Y="74" Width="292" Height="28" Text="请先退出程序。修复会重新安装应用文件，保留连接和设置。" />
+        <Control Id="Line" Type="Line" X="0" Y="108" Width="332" Height="1" />
+        <Control Id="Cancel" Type="PushButton" X="168" Y="121" Width="66" Height="22" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Repair" Type="PushButton" X="243" Y="121" Width="70" Height="22" Default="yes" Text="修复">
+          <Publish Event="ReinstallMode" Value="amus" Order="1" />
+          <Publish Event="Reinstall" Value="ALL" Order="2" />
+          <Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Uninstall" Type="PushButton" X="20" Y="121" Width="66" Height="22" Text="卸载…">
+          <Publish Event="NewDialog" Value="ConfirmRemove" />
+        </Control>
+      </Dialog>
+      <Dialog Id="ConfirmRemove" Title="[ProductName] 卸载" Width="332" Height="127">
+        <Control Id="Title" Type="Text" X="20" Y="16" Width="294" Height="22" Text="{\Heading}确认卸载？" />
+        <Control Id="Body" Type="Text" X="20" Y="48" Width="294" Height="25" Text="移除程序和快捷方式，保留本机连接和设置。" />
+        <Control Id="Back" Type="PushButton" X="168" Y="89" Width="66" Height="23" Default="yes" Cancel="yes" Text="返回">
+          <Publish Event="NewDialog" Value="Maintenance" />
+        </Control>
+        <Control Id="RemoveApp" Type="PushButton" X="243" Y="89" Width="70" Height="23" Text="卸载">
+          <Publish Event="Remove" Value="ALL" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+      </Dialog>
+      <Dialog Id="FilesInUse" Title="[ProductName]" Width="332" Height="150">
+        <Control Id="Title" Type="Text" X="20" Y="14" Width="294" Height="22" Text="{\Heading}请保存工作并退出以下程序" />
+        <Control Id="List" Type="ListBox" X="20" Y="42" Width="292" Height="59" Property="FileInUseProcess" Sunken="yes" />
+        <Control Id="Cancel" Type="PushButton" X="168" Y="114" Width="66" Height="22" Cancel="yes" Text="取消">
+          <Publish Event="EndDialog" Value="Exit" />
+        </Control>
+        <Control Id="Retry" Type="PushButton" X="243" Y="114" Width="70" Height="22" Default="yes" Text="重试">
+          <Publish Event="EndDialog" Value="Retry" />
+        </Control>
+      </Dialog>
+      <ProgressText Action="InstallValidate" Message="正在检查安装环境…" />
+      <ProgressText Action="InstallInitialize" Message="正在准备安装…" />
+      <ProgressText Action="RemoveExistingProducts" Message="正在升级旧版本…" />
+      <ProgressText Action="RemoveFiles" Message="正在移除旧文件…" />
+      <ProgressText Action="RemoveShortcuts" Message="正在移除快捷方式…" />
+      <ProgressText Action="CreateFolders" Message="正在创建目录…" />
+      <ProgressText Action="InstallFiles" Message="正在安装程序文件…" />
+      <ProgressText Action="CreateShortcuts" Message="正在创建快捷方式…" />
+      <ProgressText Action="WriteRegistryValues" Message="正在更新应用设置…" />
+      <ProgressText Action="RegisterProduct" Message="正在注册应用…" />
+      <ProgressText Action="PublishFeatures" Message="正在更新组件…" />
+      <ProgressText Action="PublishProduct" Message="正在更新应用信息…" />
+      <ProgressText Action="InstallFinalize" Message="正在完成更改…" />
+      <Dialog Id="Working" Title="[ProductName]" Width="332" Height="103" Modeless="yes">
+        <Control Id="Title" Type="Text" TabSkip="no" X="20" Y="19" Width="294" Height="21" Text="{\Heading}[ProductName]" />
+        <Control Id="Bar" Type="ProgressBar" X="20" Y="56" Width="292" Height="11" ProgressBlocks="no">
+          <Subscribe Event="SetProgress" Attribute="Progress" />
+        </Control>
+        <Control Id="Status" Type="Text" X="20" Y="75" Height="15" Width="290" Text="正在准备…">
+          <Subscribe Event="ActionText" Attribute="Text" />
+        </Control>
+      </Dialog>
+      <Dialog Id="Finished" Title="[ProductName]" Width="332" Height="127">
+        <Control Id="Title" Type="Text" X="20" Y="16" Width="294" Height="22" Text="{\Heading}操作完成" />
+        <Control Id="Body" Type="Text" X="20" Y="48" Width="294" Height="25" Text="本机连接和设置已保留。" />
+        <Control Id="Close" Type="PushButton" X="243" Y="89" Width="70" Height="23" Default="yes" Cancel="yes" Text="完成">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="Install" Before="Upgrade" Condition="NOT Installed AND NOT REMOVE AND NOT WIX_UPGRADE_DETECTED" />
+        <Show Dialog="Upgrade" Before="Maintenance" Condition="NOT Installed AND NOT REMOVE AND WIX_UPGRADE_DETECTED" />
+        <Show Dialog="Maintenance" Before="Working" Condition="Installed AND NOT REMOVE AND NOT REINSTALL" />
+        <Show Dialog="Working" Before="ExecuteAction" />
+        <Show Dialog="Finished" OnExit="success" />
+      </InstallUISequence>
+    </UI>
+  </Fragment>
+</Wix>

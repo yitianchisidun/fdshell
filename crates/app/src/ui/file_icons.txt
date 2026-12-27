@@ -1,0 +1,1 @@
+android c cmake cplusplus csharp css3 dart docker eslint git go gradle html5 java javascript json kotlin lua markdown mongodb nginx nodejs npm perl php postgresql powershell python react redis ruby rust sass scala sqlite svelte swift terraform toml typescript vitejs vuejs webpack xml yaml yarn
