@@ -52,6 +52,7 @@ def desktop(repo, root, records):
     args = ["--crate-name", "fdshell_app", "--edition=" + workspace["package"]["edition"],
             "--crate-type=bin", "-Cdebuginfo=0", "-Ccodegen-units=32", "-o", str(exe), str(main)]
     externs = {}
+    sha_candidates = set()
     for item in records:
         if item["reason"] == "build-script-executed":
             args.extend("-L" + p for p in item["linked_paths"])
@@ -74,9 +75,31 @@ def desktop(repo, root, records):
             version = version.get("version", "")
         if version and not item["package_id"].split("@")[-1].startswith(version.lstrip("=")):
             continue
+        if name == "sha2":
+            sha_candidates.add(path)
         externs[name] = path
     if direct.keys() != externs.keys():
         raise RuntimeError(f"Missing dependencies: {direct.keys() - externs.keys()}")
+    # Cargo may emit distinct build- and runtime-dependency artifacts for
+    # the same sha2 version. Test type compatibility instead of trusting order.
+    if len(sha_candidates) > 1:
+        for path in sorted(sha_candidates):
+            check = root / "types.rsp"
+            flags = ["--edition=" + workspace["package"]["edition"], "--crate-name=fixture_types",
+                     "--crate-type=lib", "--emit=metadata",
+                     *(arg for arg in args if arg.startswith("-Ldependency=")),
+                     "--extern", f"hmac={externs['hmac']}", "--extern", f"sha2={path}", "-"]
+            check.write_text("\n".join(flags) + "\n", encoding="utf8")
+            probe = subprocess.run(
+                ["rustc", "@" + str(check)],
+                cwd=root, env=env, stderr=subprocess.PIPE,
+                input=b"pub fn check(_: Option<hmac::Hmac<sha2::Sha256>>) {}",
+            )
+            if probe.returncode == 0:
+                externs["sha2"] = path
+                break
+        else:
+            raise RuntimeError("No compatible runtime sha2 artifact for the SSH test desktop")
     for name, path in externs.items():
         args.extend(["--extern", f"{name}={path}"])
     response = root / "desktop.rsp"

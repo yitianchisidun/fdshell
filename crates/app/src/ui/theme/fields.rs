@@ -41,8 +41,8 @@ fn surface(ui: &Ui, rect: Rect, kind: Kind, focus: bool, hot: bool) -> Shape {
     {
         return glass::picker(ui, face, lift);
     }
-    let radius = if search || selector.is_some() {
-        face.height() * 0.5
+    let radius = if search || raised {
+        super::choice_radius(face)
     } else {
         RADIUS.min(face.height() * 0.44)
     };

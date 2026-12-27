@@ -2,24 +2,24 @@
 
 Windows x64 原生运维工作台。把终端、数据库、消息和容器放在同一窗口，按连接管理凭据、只读保护与本机 MCP 授权。
 
-[下载 0.1.60 安装包](https://github.com/yitianchisidun/fdshell/releases/download/v0.1.60/fdshell-0.1.60-x64.msi) · [所有下载与校验值](https://github.com/yitianchisidun/fdshell/releases/latest) · [版本说明](CHANGELOG.md) · [开发指南](docs/01-stack.md)
+[下载 0.1.61 安装包](https://github.com/yitianchisidun/fdshell/releases/download/v0.1.61/fdshell-0.1.61-x64.msi) · [所有下载与校验值](https://github.com/yitianchisidun/fdshell/releases/latest) · [版本说明](CHANGELOG.md) · [开发指南](docs/01-stack.md)
 
 ## 选择版本
 
 | 文件 | 适用场景 |
 | --- | --- |
-| `fdshell-0.1.60-x64.msi` | 首次安装或原位升级。包含容器工具，安装到当前账户 |
-| `fdshell-0.1.60-windows-x64-portable.zip` | 免安装，完整解压后启动 `fdshell.exe` |
-| `fdshell-0.1.60-windows-x64-core.zip` | 精简便携版。只需要终端、数据库或消息功能时可选 |
-| `fdshell-0.1.60-windows-x64-docker-tools.zip` | 为同版本精简包补齐容器命令行工具，解压到主程序所在目录 |
+| `fdshell-0.1.61-x64.msi` | 首次安装或原位升级。包含容器工具，安装到当前账户 |
+| `fdshell-0.1.61-windows-x64-portable.zip` | 免安装，完整解压后启动 `fdshell.exe` |
+| `fdshell-0.1.61-windows-x64-core.zip` | 精简便携版。只需要终端、数据库或消息功能时可选 |
+| `fdshell-0.1.61-windows-x64-docker-tools.zip` | 为同版本精简包补齐容器命令行工具，解压到主程序所在目录 |
 
-本次构建未做代码签名。下载后用 PowerShell 核对文件，结果应与同一发布页的 `SHA256SUMS-0.1.60.txt` 一致。
+本次构建未做代码签名。下载后用 PowerShell 核对文件，结果应与同一发布页的 `SHA256SUMS-0.1.61.txt` 一致。
 
 ```powershell
-Get-FileHash .\fdshell-0.1.60-x64.msi -Algorithm SHA256
+Get-FileHash .\fdshell-0.1.61-x64.msi -Algorithm SHA256
 ```
 
-升级前先保存草稿并退出应用。安装版与便携版使用同一份当前用户数据，卸载不会删除连接库。进入 **应用设置 → 版本信息** 可手动检查更新。启用自动检查后，应用启动约 10 秒后检查一次，正常间隔 6 小时。发现正式版后显示更新提示，由你决定是否下载安装。
+升级前先保存草稿并退出应用。安装版与便携版使用同一份当前用户数据，卸载不会删除连接库。进入 **应用设置 → 版本信息** 可手动检查更新。启用自动检查后，应用启动约 10 秒后检查一次，正常间隔 6 小时。发现新正式版后显示更新提示，由你决定是否下载安装。0.1.61 起，常规检查直接读取公开发布页的最新标签，无需 GitHub 登录。无法核对安装包摘要时仍可查看发布说明。
 
 ## 开始使用
 

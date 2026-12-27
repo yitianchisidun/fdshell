@@ -20,6 +20,7 @@ import (
 // The desktop sends only a version and a digest. Never accept URLs, paths,
 // account settings, or Git credentials as release parameters.
 const releaseAPI = "https://api.github.com/repos/yitianchisidun/fdshell/releases"
+const releaseWeb = "https://github.com/yitianchisidun/fdshell/releases"
 const maxInstaller = 512 << 20
 
 var stableTag = regexp.MustCompile("^v?(0|[1-9][0-9]{0,4})[.](0|[1-9][0-9]{0,4})[.](0|[1-9][0-9]{0,4})$")
@@ -37,7 +38,12 @@ type githubRelease struct {
 
 func releaseRedirect(r *http.Request, via []*http.Request) error {
 	u := r.URL
-	if len(via) != 1 || !strings.HasPrefix(via[0].URL.String(), releaseAPI+"/assets/") ||
+	if len(via) != 1 {
+		return invalid
+	}
+	origin := via[0].URL.String()
+	asset := strings.HasPrefix(origin, releaseAPI+"/assets/") || strings.HasPrefix(origin, releaseWeb+"/download/")
+	if !asset ||
 		u.Scheme != "https" || u.User != nil || u.Host != "release-assets.githubusercontent.com" {
 		return invalid
 	}
@@ -126,36 +132,30 @@ func lookupRelease(q request, client *http.Client, dir string) result {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	resp, err := fetchRelease(ctx, client, 0)
-	if err != nil {
-		return result{Error: "network"}
+	tag, asset, problem := releaseMetadata(ctx, client, q)
+	if problem != "" {
+		return result{Error: problem}
 	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusNotFound:
-		return result{Error: "unpublished"}
-	case http.StatusForbidden, http.StatusTooManyRequests:
-		return result{Error: "limited"}
-	case http.StatusOK:
-	default:
-		return result{Error: "network"}
-	}
-	var meta githubRelease
-	const limit = 1 << 20
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(body) > limit || json.Unmarshal(body, &meta) != nil ||
-		meta.Draft || meta.Prerelease || !stableTag.MatchString(meta.Tag) {
-		return result{Error: "invalid"}
-	}
-	asset := meta.windows()
-	version := strings.TrimPrefix(meta.Tag, "v")
+	version := strings.TrimPrefix(tag, "v")
 	if q.Op == "download" {
-		if asset.ID == 0 || version != q.Target || asset.Digest != q.Key {
+		if asset.Digest == "" || version != q.Target || asset.Digest != q.Key {
 			return result{Error: "changed"}
 		}
 		download, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer stop()
-		file, err := fetchRelease(download, client, asset.ID)
+		var file *http.Response
+		var err error
+		if asset.ID > 0 {
+			file, err = fetchRelease(download, client, asset.ID)
+		} else {
+			file, err = webAsset(
+				download,
+				client,
+				tag,
+				asset.Name,
+				http.MethodGet,
+			)
+		}
 		if err != nil {
 			return result{Error: "network"}
 		}
@@ -173,5 +173,153 @@ func lookupRelease(q request, client *http.Client, dir string) result {
 			return result{Error: "local"}
 		}
 	}
-	return result{Items: []item{{Name: version, Info: meta.Tag, Key: asset.Digest, Offset: asset.Size}}}
+	return result{Items: []item{{Name: version, Info: tag, Key: asset.Digest, Offset: asset.Size}}}
+}
+
+func releaseMetadata(ctx context.Context, client *http.Client, q request) (string, releaseAsset, string) {
+	// A normal background check only needs the public stable tag. Avoid
+	// consuming the shared REST quota or downloading metadata on each launch.
+	triedWeb := q.Op == "check" && stableTag.MatchString(q.Target)
+	if triedWeb {
+		tag, asset, problem := webRelease(ctx, client, q)
+		if problem != "network" {
+			return tag, asset, problem
+		}
+	}
+	resp, err := fetchRelease(ctx, client, 0)
+	if err != nil {
+		return "", releaseAsset{}, "network"
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		return "", releaseAsset{}, "unpublished"
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		if triedWeb {
+			return "", releaseAsset{}, "limited"
+		}
+		return webRelease(ctx, client, q)
+	case http.StatusOK:
+	default:
+		return "", releaseAsset{}, "network"
+	}
+	var meta githubRelease
+	const limit = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(body) > limit || json.Unmarshal(body, &meta) != nil ||
+		meta.Draft || meta.Prerelease || !stableTag.MatchString(meta.Tag) {
+		return "", releaseAsset{}, "invalid"
+	}
+	return meta.Tag, meta.windows(), ""
+}
+
+// Resolve the canonical release without following the redirect or parsing HTML.
+// Only a stable tag in this repository is accepted. An unavailable checksum
+// still permits notification, never installation.
+func webRelease(ctx context.Context, client *http.Client, q request) (string, releaseAsset, string) {
+	head := &http.Client{Transport: client.Transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodHead,
+		releaseWeb+"/latest",
+		nil,
+	)
+	if err != nil {
+		return "", releaseAsset{}, "network"
+	}
+	req.Header.Set("User-Agent", "fdshell-updates")
+	resp, err := head.Do(req)
+	if err != nil {
+		return "", releaseAsset{}, "network"
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusFound, http.StatusTemporaryRedirect, http.StatusMovedPermanently, http.StatusSeeOther:
+	case http.StatusTooManyRequests, http.StatusForbidden:
+		return "", releaseAsset{}, "limited"
+	case http.StatusNotFound:
+		return "", releaseAsset{}, "unpublished"
+	default:
+		return "", releaseAsset{}, "network"
+	}
+	tag, ok := strings.CutPrefix(resp.Header.Get("Location"), releaseWeb+"/tag/")
+	if !ok || !stableTag.MatchString(tag) {
+		return "", releaseAsset{}, "invalid"
+	}
+	version := strings.TrimPrefix(tag, "v")
+	if (q.Op == "check" && q.Target == version) || (q.Op == "download" && q.Target != version) {
+		return tag, releaseAsset{}, ""
+	}
+	return tag, webInstaller(ctx, client, tag), ""
+}
+
+func webAsset(ctx context.Context, client *http.Client, tag, name, method string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(
+		ctx,
+		method,
+		releaseWeb+"/download/"+tag+"/"+name,
+		nil,
+	)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "fdshell-updates")
+	req.Header.Set("Accept", "application/octet-stream")
+	return client.Do(req)
+}
+
+func webInstaller(ctx context.Context, client *http.Client, tag string) releaseAsset {
+	version := strings.TrimPrefix(tag, "v")
+	resp, err := webAsset(
+		ctx,
+		client,
+		tag,
+		"SHA256SUMS-"+version+".txt",
+		http.MethodGet,
+	)
+	if err != nil {
+		return releaseAsset{}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return releaseAsset{}
+	}
+	const maxManifest = 32 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
+	if err != nil || len(body) > maxManifest {
+		return releaseAsset{}
+	}
+	name := "fdshell-" + version + "-x64.msi"
+	var digest string
+	for line := range strings.SplitSeq(string(body), "\n") {
+		sum, file, ok := strings.Cut(strings.TrimSuffix(line, "\r"), "  ")
+		if !ok || file != name {
+			continue
+		}
+		data, err := hex.DecodeString(sum)
+		if digest != "" || err != nil || len(data) != sha256.Size {
+			return releaseAsset{}
+		}
+		digest = strings.ToLower(sum)
+	}
+	if digest == "" {
+		return releaseAsset{}
+	}
+	file, err := webAsset(
+		ctx,
+		client,
+		tag,
+		name,
+		http.MethodHead,
+	)
+	if err != nil {
+		return releaseAsset{}
+	}
+	defer file.Body.Close()
+	if file.StatusCode != http.StatusOK || file.ContentLength < 1 || file.ContentLength > maxInstaller {
+		return releaseAsset{}
+	}
+	return releaseAsset{Name: name, Size: file.ContentLength, Digest: digest}
 }

@@ -70,23 +70,64 @@ pub(crate) fn icon() -> egui::IconData {
     }
 }
 
+/// An opaque sheet keeps text legible even with system shadows disabled.
+/// Leave the resize zone clear and let the desktop compositor own the shadow.
+pub(crate) fn file_window(
+    ctx: &egui::Context,
+    title: &str,
+    dirty: bool,
+    hint: Option<&str>,
+    show: impl FnOnce(&mut Ui),
+) {
+    #[cfg(windows)]
+    let first_frame = ctx.cumulative_frame_nr() == 0;
+    #[cfg(windows)]
+    if ctx.input(|i| {
+        i.focused
+            && (first_frame
+                || i.events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::WindowFocused(true))))
+    }) && let Some(window) = winsafe::HWND::GetActiveWindow()
+        && window.GetWindowText().as_deref() == Ok(title)
+    {
+        let _ = window.DwmExtendFrameIntoClientArea(&winsafe::MARGINS {
+            cyBottomHeight: 1,
+            ..Default::default()
+        });
+    }
+    file_title(ctx, title, dirty, hint);
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(ctx.style().visuals.window_fill))
+        .show(ctx, show);
+    resize(ctx);
+}
+
 /// A native caption cannot tint just the filename. Paint it in the same
 /// draggable strip and use the same window actions as the primary viewport.
 pub(super) fn file_title(ctx: &egui::Context, title: &str, dirty: bool, hint: Option<&str>) {
+    let palette = super::theme::palette(ctx.style().visuals.dark_mode);
     egui::TopBottomPanel::top("file-caption")
         .exact_height(BUTTON_HEIGHT)
-        .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
+        .frame(egui::Frame::NONE.fill(palette.side.lerp_to_gamma(palette.line, 0.45)))
         .show(ctx, |ui| {
             let rect = ui.max_rect();
             let end = rect.right() - 3. * BUTTON_WIDTH - 10.;
+            let start = rect.left() + 36.;
             let painter = ui.painter().with_clip_rect(Rect::from_min_max(
-                pos2(rect.left() + 12., rect.top()),
+                pos2(start, rect.top()),
                 pos2(end, rect.bottom()),
             ));
             let colors = super::theme::colors(ui);
             let (prefix, name) = title
                 .rsplit_once('/')
                 .map_or(("", title), |(base, name)| (&title[..base.len() + 1], name));
+            super::file_mark::paint(
+                ui,
+                name,
+                false,
+                Rect::from_center_size(rect.left_center() + vec2(20., 0.), vec2(16., 16.)),
+            );
             let font = egui::FontId::proportional(14.);
             let file = painter.layout_no_wrap(
                 name.to_owned(),
@@ -100,7 +141,7 @@ pub(super) fn file_title(ctx: &egui::Context, title: &str, dirty: bool, hint: Op
             let path =
                 painter.layout_no_wrap(prefix.to_owned(), font, ui.visuals().weak_text_color());
             let mut pos = pos2(
-                (end - path.size().x - file.size().x).min(rect.left() + 12.),
+                (end - path.size().x - file.size().x).min(start),
                 rect.center().y - file.size().y / 2.,
             );
             let ink = ui.visuals().text_color();
@@ -123,6 +164,70 @@ pub(super) fn file_title(ctx: &egui::Context, title: &str, dirty: bool, hint: Op
             controls(ui, false);
         });
 }
+// Windows can deliver a quick gesture entirely between two repaints. Native
+// StartDrag then sees a released button. Recover just that missing displacement
+// if the window has not already moved or snapped under the OS.
+fn finish_caption_drag(ui: &Ui, response: &egui::Response) {
+    let ctx = ui.ctx();
+    let key = response.id.with(("caption-press", ctx.viewport_id()));
+    let (pressed, released, bounds, active) = ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_released(),
+            i.viewport().outer_rect,
+            i.focused
+                && i.viewport().maximized != Some(true)
+                && i.viewport().fullscreen != Some(true),
+        )
+    });
+    if !pressed && !released && active {
+        return;
+    }
+    if !active || !ui.is_enabled() || response.double_clicked() {
+        ctx.data_mut(|d| d.remove::<(Pos2, Rect)>(key));
+        return;
+    }
+    if pressed {
+        let start = caption_point(ctx, true).filter(|&pos| {
+            response.interact_rect.contains(pos)
+                && ctx.layer_id_at(pos) == Some(ui.layer_id())
+                && !ctx.is_popup_open()
+        });
+        ctx.data_mut(|d| {
+            d.remove::<(Pos2, Rect)>(key);
+            if let Some(pair) = start.zip(bounds) {
+                d.insert_temp(key, pair);
+            }
+        });
+    }
+    if released
+        && let Some((start, before)) = ctx.data_mut(|d| {
+            let prior = d.get_temp::<(Pos2, Rect)>(key);
+            d.remove::<(Pos2, Rect)>(key);
+            prior
+        })
+        && bounds == Some(before)
+        && let Some(end) = caption_point(ctx, false)
+        && (end - start).length_sq() >= 25.
+    {
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(before.min + (end - start)));
+    }
+}
+
+fn caption_point(ctx: &egui::Context, down: bool) -> Option<Pos2> {
+    ctx.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                ..
+            } if *pressed == down => Some(*pos),
+            _ => None,
+        })
+    })
+}
+
 pub(super) fn controls(ui: &mut Ui, busy: bool) {
     let maximized = ui.input(|i| i.viewport().maximized == Some(true));
     let client = if maximized {
@@ -139,6 +244,7 @@ pub(super) fn controls(ui: &mut Ui, busy: bool) {
     );
     if drag.is_positive() {
         let response = ui.interact(drag, ui.id().with("window-drag"), Sense::click_and_drag());
+        finish_caption_drag(ui, &response);
         if response.double_clicked() {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
@@ -309,6 +415,63 @@ pub(super) fn resize(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_caption_drag_moves_only_an_unchanged_window() {
+        for (start, end, already_moved, expected) in [
+            (210., 410., false, true),
+            (410., 210., false, true),
+            (210., 410., true, false),
+            (210., 212., false, false),
+            (570., 410., false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut moves = vec![];
+            for step in 0..3 {
+                let mut input = egui::RawInput::default();
+                let size = vec2(600., 360.);
+                let shifted = step == 2 && already_moved;
+                input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
+                input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .outer_rect = Some(Rect::from_min_size(
+                    pos2(if shifted { 320. } else { 120. }, 160.),
+                    size,
+                ));
+                for (x, pressed) in [(start, true), (end, false)] {
+                    let event_frame = if already_moved && pressed { 1 } else { 2 };
+                    if step == event_frame {
+                        let pos = pos2(x, 18.);
+                        input.events.push(egui::Event::PointerMoved(pos));
+                        input.events.push(egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                }
+                let output = ctx.run(input, |ctx| {
+                    file_title(ctx, "demo · /example.sh", false, None)
+                });
+                for command in &output.viewport_output[&egui::ViewportId::ROOT].commands {
+                    if let ViewportCommand::OuterPosition(p) = command {
+                        moves.push(*p);
+                    }
+                }
+            }
+            assert_eq!(
+                moves,
+                if expected {
+                    vec![pos2(120. + end - start, 160.)]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
 
     #[test]
     fn overflow_edges_do_not_begin_a_window_resize() {

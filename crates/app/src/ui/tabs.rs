@@ -11,8 +11,11 @@ fn tab_close(ui: &Ui, hit: &egui::Response) {
     let t = super::theme::feedback(ui, hit, hot);
     let rect = close_box(hit.rect);
     let ink = ui.visuals().text_color();
-    ui.painter()
-        .rect_filled(rect, super::theme::RADIUS, ink.gamma_multiply(t * 0.12));
+    ui.painter().rect_filled(
+        rect,
+        super::theme::choice_radius(rect),
+        ink.gamma_multiply(t * 0.12),
+    );
     super::action_symbol(
         ui,
         "dismiss",
@@ -65,18 +68,12 @@ fn choice_row(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(l("关闭标签"));
+    let radius = super::theme::choice_radius(rect);
     let tracking = super::theme::popup_row(ui, slide, rect, &mut select, false);
     if !tracking {
-        super::theme::surface(
-            ui,
-            rect,
-            &select,
-            Some(&close),
-            active,
-            super::theme::RADIUS,
-        );
+        super::theme::surface(ui, rect, &select, Some(&close), active, radius);
     } else if select.has_focus() {
-        super::theme::focus(ui, rect, super::theme::RADIUS);
+        super::theme::focus(ui, rect, radius);
     }
     let paint = ui.painter_at(rect);
     let fg = ui.visuals().text_color();
@@ -695,7 +692,8 @@ impl Desktop {
         let (list_rect, list) = ui.allocate_exact_size(vec2(70., 44.), egui::Sense::click());
         let list_id = egui::Popup::default_response_id(&list);
         let open = egui::Popup::is_id_open(ui.ctx(), list_id);
-        super::theme::picker_face(ui, list_rect.shrink2(vec2(2., 6.)), &list, open);
+        let list_face = super::theme::track_bounds(ui, list_rect.shrink2(vec2(2., 0.)));
+        super::theme::picker_face(ui, list_face, &list, open);
         let label = l("列表");
         ui.painter().text(
             list_rect.center() - vec2(7., 0.),
@@ -841,17 +839,17 @@ impl Desktop {
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(l("关闭标签"));
                 let face = if super::theme::glass::enabled(ui.ctx()){
-                    egui::Rect::from_center_size(r.center(),vec2((r.width()-4.).max(1.),super::theme::SELECTOR_HEIGHT.min(r.height()-4.)))
+                    super::theme::track_face(ui, super::theme::track_bounds(ui, r))
                 }else{r.shrink2(vec2(2., 5.))};
                 if selected {
                     if body.has_focus() || exit.has_focus() {
-                        super::theme::focus(ui, face, super::theme::RADIUS);
+                        super::theme::focus(ui, face, super::theme::choice_radius(face));
                     }
                     if !super::theme::glass::enabled(ui.ctx()) {
                         super::theme::tab_marker(ui, strip, marker, r);
                     }
                 } else if !ui.input(|i| i.pointer.primary_down()) {
-                    super::theme::surface(ui, face, &body, Some(&exit), false, face.height()*0.5);
+                    super::theme::surface(ui, face, &body, Some(&exit), false, super::theme::choice_radius(face));
                 }
                 let ink = ui.visuals().text_color();
                 tab_close(ui, &exit);

@@ -262,6 +262,11 @@ pub(crate) fn styled_row(
         egui::Sense::click()
     };
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    let radius = if menu || section {
+        theme::choice_radius(r)
+    } else {
+        theme::RADIUS
+    };
     if menu && ui.is_visible() {
         let slide = theme::Slide::menu(ui);
         if response.enabled()
@@ -274,16 +279,16 @@ pub(crate) fn styled_row(
             slide.command(ui, r, &response);
         }
         if response.has_focus() {
-            theme::focus(ui, r, theme::RADIUS);
+            theme::focus(ui, r, radius);
         }
     } else if section && (selected || ui.input(|i| i.pointer.primary_down())) {
         // The section strip has one captured lens. A second pressed surface
         // above the travelling layer would mask the refraction and the label.
         if response.has_focus() {
-            theme::focus(ui, r, theme::RADIUS);
+            theme::focus(ui, r, radius);
         }
     } else {
-        theme::surface(ui, r, &response, None, selected, theme::RADIUS);
+        theme::surface(ui, r, &response, None, selected, radius);
     }
     let mut bounds = r.shrink2(vec2(gap, 0.));
     if tree {

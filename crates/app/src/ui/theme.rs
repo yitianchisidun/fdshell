@@ -13,6 +13,7 @@ pub use material::{Slide, sidebar, tab_marker};
 mod tokens;
 pub(crate) use tokens::*;
 
+use crate::egui::emath::GuiRounding;
 use crate::egui::{self, Color32, Context, FontId, Rect, Response, Stroke, TextStyle, Ui, vec2};
 
 // Synthetic substrate only. Keep the three colour samples independent
@@ -397,6 +398,12 @@ pub fn keyboard_focus(ui: &Ui) -> bool {
     })
 }
 
+/// A travelling selection and its resting, hovered and focused states
+/// share the same silhouette. Dense data rows and cards keep their own shape.
+pub(crate) fn choice_radius(rect: Rect) -> f32 {
+    (rect.width().min(rect.height()) * 0.5).max(0.)
+}
+
 pub fn focus(ui: &Ui, rect: Rect, radius: f32) {
     if !keyboard_focus(ui) {
         return;
@@ -504,10 +511,53 @@ pub fn pane_body(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     show(&mut body);
 }
 
+pub(super) const TRACK_HEIGHT: f32 = 33.;
+const TRACK_INSET: f32 = 2.;
+
+// Snap the outer boundary once, then inset *all* sides by the same
+// physical distance. Rounding the inner curve separately shifts its centre.
+fn track_gap(ui: &Ui) -> f32 {
+    TRACK_INSET.round_to_pixels(ui.painter().pixels_per_point())
+}
+
+pub(super) fn track_bounds(ui: &Ui, slot: Rect) -> Rect {
+    Rect::from_center_size(
+        slot.center(),
+        vec2(slot.width(), TRACK_HEIGHT.min(slot.height())),
+    )
+    .round_to_pixels(ui.painter().pixels_per_point())
+}
+
+pub(super) fn track_face(ui: &Ui, slot: Rect) -> Rect {
+    slot.shrink(track_gap(ui).min(choice_radius(slot) * 0.9))
+}
+
+fn selector_row(ui: &mut Ui, width: f32, count: usize) -> impl Fn(usize) -> (Rect, Response) + '_ {
+    let (slot, hit) = ui.allocate_exact_size(vec2(width, TRACK_HEIGHT), egui::Sense::hover());
+    let track = track_bounds(ui, slot);
+    let fill = if glass::enabled(ui.ctx()) {
+        glass::bed(ui.visuals().dark_mode)
+    } else {
+        colors(ui).side
+    };
+    ui.painter().rect_filled(track, choice_radius(track), fill);
+    let stride = track.width() / count as f32;
+    move |i| {
+        let cell = Rect::from_min_max(
+            track.min + vec2(i as f32 * stride, 0.),
+            track.max - vec2((count - i - 1) as f32 * stride, 0.),
+        );
+        let r = cell.round_to_pixels(ui.painter().pixels_per_point());
+        let face = track_face(ui, r);
+        (
+            face,
+            ui.interact(r, hit.id.with(i), egui::Sense::click_and_drag()),
+        )
+    }
+}
+
 /// Preserve a single baseline. When localized titles cannot fit, use a menu
 /// with the same choices instead of wrapping controls or clipping neighbors.
-pub(super) const SELECTOR_HEIGHT: f32 = 29.5;
-pub(super) const TRACK_HEIGHT: f32 = SELECTOR_HEIGHT + 3.5;
 pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
     if labels.is_empty() {
         return;
@@ -515,7 +565,7 @@ pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
     let width = ui.available_width();
     let count = labels.len() as f32;
     let scale = ui.ctx().pixels_per_point();
-    let w = (((width - 7. - 2. * (count - 1.)) / count * scale).floor() / scale).max(1.);
+    let w = (width / count - 2. * TRACK_INSET).max(1.);
     let font = FontId::proportional((BODY + CAPTION) * 0.5);
     let palette = colors(ui);
     if w < 32.
@@ -542,72 +592,54 @@ pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
         });
         return;
     }
-    egui::Frame::new()
-        .fill(if glass::enabled(ui.ctx()) {
-            glass::bed(ui.visuals().dark_mode)
-        } else {
-            palette.side
-        })
-        .inner_margin(3)
-        .corner_radius(17.)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.;
-            ui.horizontal(|ui| {
-                let cells: Vec<_> = (0..labels.len())
-                    .map(|_| {
-                        ui.allocate_exact_size(
-                            vec2(w, SELECTOR_HEIGHT - 2.5),
-                            egui::Sense::click_and_drag(),
-                        )
-                    })
-                    .collect();
-                let moving = material::thumb(ui, &cells, current);
-                for (i, ((rect, mut hit), &label)) in cells.into_iter().zip(labels).enumerate() {
-                    let selected = *current == i;
-                    if !selected && !moving {
-                        surface(ui, rect, &hit, None, false, 14.);
-                    } else if hit.has_focus() {
-                        focus(ui, rect, 14.);
-                    }
-                    ui.painter().text(
-                        // Compensate the desktop font's asymmetric line box.
-                        // Move by whole device pixels, never resample the run.
-                        rect.center() - vec2(0., (0.72 * scale).round() / scale),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        font.clone(),
-                        if selected && glass::enabled(ui.ctx()) {
-                            palette.primary
-                        } else if selected {
-                            palette.heading
-                        } else {
-                            palette.segment_label
-                        },
-                    );
-                    if hit.clicked() && !selected {
-                        *current = i;
-                        hit.mark_changed();
-                        ui.ctx().request_repaint();
-                    }
-                    hit.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::WidgetType::SelectableLabel,
-                            ui.is_enabled(),
-                            *current == i,
-                            label,
-                        )
-                    });
-                    hit.on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
-                if moving && glass::enabled(ui.ctx()) {
-                    glass::segment_end(ui);
-                }
-            });
+    let cells: Vec<_> = (0..labels.len())
+        .map(selector_row(ui, width, labels.len()))
+        .collect();
+    let moving = material::thumb(ui, &cells, current);
+    for (i, ((rect, mut hit), &label)) in cells.into_iter().zip(labels).enumerate() {
+        let selected = *current == i;
+        if !selected && !moving {
+            surface(ui, rect, &hit, None, false, choice_radius(rect));
+        } else if hit.has_focus() {
+            focus(ui, rect, choice_radius(rect));
+        }
+        ui.painter().text(
+            // Compensate the desktop font's asymmetric line box.
+            // Move by whole device pixels, never resample the run.
+            rect.center() - vec2(0., (0.72 * scale).round() / scale),
+            egui::Align2::CENTER_CENTER,
+            label,
+            font.clone(),
+            if selected && glass::enabled(ui.ctx()) {
+                palette.primary
+            } else if selected {
+                palette.heading
+            } else {
+                palette.segment_label
+            },
+        );
+        if hit.clicked() && !selected {
+            *current = i;
+            hit.mark_changed();
+            ui.ctx().request_repaint();
+        }
+        hit.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::SelectableLabel,
+                ui.is_enabled(),
+                *current == i,
+                label,
+            )
         });
+        hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if moving && glass::enabled(ui.ctx()) {
+        glass::segment_end(ui);
+    }
 }
-const PRESET_INSET: f32 = 2.;
+
 pub fn preset_column_width(width: f32, count: usize) -> f32 {
-    (width - 2. * PRESET_INSET).max(1.) / count.max(1) as f32 + 2. * PRESET_INSET
+    width / count.max(1) as f32
 }
 
 /// Compact, optionally unselected strip for timed presets and unit pickers.
@@ -619,45 +651,20 @@ pub fn presets<const N: usize>(
     selected: Option<usize>,
 ) -> Option<usize> {
     let p = colors(ui);
-    let (track, _) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(1.), TRACK_HEIGHT),
-        egui::Sense::hover(),
-    );
-    if N == 0 || track.width() < 8. {
+    let width = ui.available_width();
+    if N == 0 || width < 8. {
         return None;
     }
-    let inner = track.shrink2(vec2(PRESET_INSET, 3.));
-    let stride = inner.width() / N as f32;
-    ui.painter().rect_filled(
-        track,
-        track.height() * 0.5,
-        if glass::enabled(ui.ctx()) {
-            glass::bed(ui.visuals().dark_mode)
-        } else {
-            p.side
-        },
-    );
-    let cells = std::array::from_fn::<_, N, _>(|i| {
-        let rect = Rect::from_min_size(
-            inner.min + vec2(stride * i as f32, 0.),
-            vec2(stride, inner.height()),
-        );
-        let hit = ui.interact(
-            rect,
-            ui.next_auto_id().with(i),
-            egui::Sense::click_and_drag(),
-        );
-        (rect, hit)
-    });
+    let cells = std::array::from_fn::<_, N, _>(selector_row(ui, width, N));
     let mut value = selected.unwrap_or(usize::MAX);
     let moving = material::thumb(ui, &cells, &mut value);
     let mut committed = (value < N && selected != Some(value)).then_some(value);
     for (i, (rect, mut hit)) in cells.into_iter().enumerate() {
         let on = value == i;
         if !on && !moving {
-            surface(ui, rect, &hit, None, false, 13.);
+            surface(ui, rect, &hit, None, false, choice_radius(rect));
         } else if hit.has_focus() {
-            focus(ui, rect, 13.);
+            focus(ui, rect, choice_radius(rect));
         }
         let fg = if on {
             p.primary
@@ -860,7 +867,7 @@ pub(crate) fn popup_option(
         ));
     }
     if focus {
-        self::focus(ui, r, RADIUS);
+        self::focus(ui, r, choice_radius(r));
     }
 }
 

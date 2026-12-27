@@ -172,6 +172,38 @@ def spectral_response(frames, mode):
     return result
 
 
+def choice_corners(frames, mode):
+    """Compare the active row at rest, on hover, over Close and over another row."""
+    result = []
+    for step in (5, 8, 9, 11):
+        row = decode(frames / f"choices-{mode}-{step}.png", 1, 638, 393)[0].astype(float)
+        # The centre of the left arc and the upper-left corner are clear of the icon.
+        levels = row[200, :, 0]
+        background = levels[8:11].mean()
+        centre = levels[50:90].mean()
+        if abs(centre - background) < 5:
+            raise ValueError(f"choice missing {mode} {step}")
+        fraction = (levels[12:15] - background) / (centre - background)
+        if fraction.mean() > 0.45:
+            raise ValueError(f"square selection corner {mode} {step}")
+        result.append(round(float(fraction.mean()), 3))
+    return result
+
+
+def icon_halo(image):
+    # Look for the colour *outside* the original teal pigment. Counting the
+    # source RGB spread alone would accept the unlit icon as a valid caustic.
+    crossings = []
+    for x, y, width, height, channel in [(179, 61, 45, 33, 1), (427, 61, 52, 27, 2),
+                                          (427, 210, 52, 30, 1), (173, 202, 47, 35, 2)]:
+        area = image[y:y+height, x:x+width]
+        extra = area[:, :, channel] - np.delete(area, channel, axis=2).max(axis=2)
+        crossings.append(int((extra > 28).sum()))
+    if min(crossings) < 50 or max(crossings) > 350:
+        raise ValueError(f"faint or excessive artwork dispersion: {crossings}")
+    return crossings
+
+
 def rail_response(frames):
     """Switch off the hairline with all foreground artwork kept in place."""
     def image(i):
@@ -189,7 +221,40 @@ def rail_response(frames):
     if centre or any(r["lit_pixels"] < 100 or r["maximum"] > 52 or r["blank_peak"] > 6
                      for r in regions):
         raise ValueError(f"rail reflection lost, excessive or persistent: {regions}, {centre}")
-    return dict(rails=regions, centre=centre)
+    # Adjacent opaque elements must not smear into a white tail on a sweep.
+    plus = image(13)[118:182, 389:468]
+    if int((plus.min(axis=2) > 232).sum()) > 1080:
+        raise ValueError("stretched interior icon")
+    return dict(rails=regions, centre=centre, contacts=icon_halo(lit))
+
+
+def endcap_insets(frames, mode):
+    """Count physical rail pixels at the exposed ends and both horizontal sides."""
+    report = {}
+    for percent in (100, 125, 150, 175, 200):
+        scale = percent / 100
+        expected = (2 * percent + 50) // 100
+        for state in ("first", "last", "single"):
+            width = 232 if state == "single" else 496
+            path = frames / f"endcap-{mode}-{percent}-{state}.png"
+            red = decode(path, 1, int(width * scale), int(144 * scale))[0, :, :, 0]
+            # Reject both the outer canvas and the inner paper. Avoid glyphs.
+            mask = (red > 38) & (red < 58) if mode == "dark" else (red > 210) & (red < 230)
+            left, right = 70, 232 if state == "single" else 432
+            measures = []
+            for edge, x in [(left, left + 28), (right, right - 34)]:
+                if (edge == left and state == "last") or (edge == right and state == "first"):
+                    continue
+                lo, hi = round(edge * scale) - 1, round((edge + 6) * scale)
+                if edge == right:
+                    lo = round((edge - 6) * scale)
+                measures.extend([int(mask[round(22 * scale), lo:hi].sum()),
+                                 int(mask[round(4 * scale):round(12 * scale), round(x * scale)].sum()),
+                                 int(mask[round(33 * scale):round(42 * scale), round(x * scale)].sum())])
+            if any(m != expected for m in measures):
+                raise ValueError(f"asymmetric rail {mode} {percent} {state}: {measures}, expected {expected}")
+            report[f"{percent}-{state}"] = measures
+    return report
 
 
 def main():
@@ -205,6 +270,8 @@ def main():
     args.report.write_text(json.dumps(dict(labels=labels, colours=colours,
                                       movement=[sweep(args.frames, m) for m in modes],
                                       spectral=[spectral_response(args.frames, m) for m in modes],
+                                      insets={m: endcap_insets(args.frames, m) for m in modes},
+                                      corners={m: choice_corners(args.frames, m) for m in modes},
                                       rail=rail_response(args.frames), focus=quick_reference(args.frames)), indent=2,
                                       allow_nan=False) + "\n", encoding="utf-8")
     if any(row["mae"] > .02 or abs(row["edge_ratio"]-1) > .05 for row in labels):

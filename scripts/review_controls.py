@@ -131,7 +131,7 @@ figure{margin:22px 0}article{overflow:auto;text-align:center;border:1px solid va
 img{display:block;max-width:100%;margin:10px auto}article.full img{max-width:none}
 input[type=range]{width:100%;margin:14px 0}figcaption,small{font-variant-numeric:tabular-nums;color:light-dark(#595962,#bbb)}
 </style>
-<main><header><h1>fdshell　视觉核对</h1><small>0.1.60　·　原生 GPU 画面　　<a href="controls.json">组件清单</a>　<a href="sha256.json">文件校验</a></small></header>
+<main><header><h1>fdshell　视觉核对</h1><small>0.1.61　·　原生 GPU 画面　　<a href="controls.json">组件清单</a>　<a href="sha256.json">文件校验</a></small></header>
 <nav><select id="group" aria-label="组件"></select>
 <button id="prev">← 上一帧</button><button id="next">下一帧 →</button>
 <button id="scale">原始尺寸</button><span id="position"></span></nav>
@@ -141,7 +141,7 @@ input[type=range]{width:100%;margin:14px 0}figcaption,small{font-variant-numeric
 <small>滑动组使用各入口的标签和测试宽度，分别向右、向左拖动。页面组展示合成数据，未连接业务库。</small></main>
 <script>
 const data=SECTION_DATA;
-const names={artwork:'图标与轨道交叠',contact:'四边接触与离开',match:'同位对照',tabs:'工作区与审计',rail:'导航与搜索',choices:'标签列表',stroke:'双向拖动',audit:'审计筛选',presets:'时间预设',switch:'开关',form:'输入框与弹层',date:'日历与时间',type:'文字覆盖',incident:'色彩影响',through:'透射',startup:'启动',segment:'分段控件',warm:'首次拖动',release:'版本信息',profiles:'十种连接配置',mqtt:'MQTT 收发与属性',docker:'Docker 资源与部署',queue:'消息队列与二级面板',settings:'设置与菜单遮挡',floating:'材质与开关',reference:'速查库',connections:'新建与移动'};
+const names={endcap:'首尾圆角与边距',filewindow:'文件窗口',artwork:'图标与轨道交叠',contact:'四边接触与离开',match:'同位对照',tabs:'工作区与审计',rail:'导航与搜索',choices:'标签列表',stroke:'双向拖动',audit:'审计筛选',presets:'时间预设',switch:'开关',form:'输入框与弹层',date:'日历与时间',type:'文字覆盖',incident:'色彩影响',through:'透射',startup:'启动',segment:'分段控件',warm:'首次拖动',release:'版本信息',profiles:'十种连接配置',mqtt:'MQTT 收发与属性',docker:'Docker 资源与部署',queue:'消息队列与二级面板',settings:'设置与菜单遮挡',floating:'材质与开关',reference:'速查库',connections:'新建与移动'};
 const page={designer:'表设计器',form:'连接',mcp:'审计',mqtt:'MQTT',sql:'SQL',redis:'Redis',library:'速查库',terminal:'终端',transfer:'传输',preferences:'设置',sftp:'文件',two:'监控',loading:'加载',tables:'表',databases:'数据库'};
 const el=id=>document.getElementById(id),g=el('group'),s=el('slider'),stage=el('stage');
 for(const [key,label] of Object.entries(MATRIX_NAMES))names["matrix-"+key]="滑动 · "+label;

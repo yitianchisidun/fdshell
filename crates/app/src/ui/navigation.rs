@@ -359,12 +359,13 @@ fn branch_row(
         egui::Sense::click(),
     );
     let painter = ui.painter();
+    let radius = theme::choice_radius(rect);
     if let Some(slide) = slide
         && active
     {
         slide.paint(ui, rect, hit.is_pointer_button_down_on());
         if hit.has_focus() {
-            theme::focus(ui, rect, theme::RADIUS);
+            theme::focus(ui, rect, radius);
         }
     } else {
         theme::surface(
@@ -373,7 +374,7 @@ fn branch_row(
             &hit,
             None,
             active || hit.context_menu_opened(),
-            theme::RADIUS,
+            radius,
         );
     }
     let center = rect.left_center();

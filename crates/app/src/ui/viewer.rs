@@ -59,18 +59,13 @@ pub(super) fn windows(
                 }
                 close |= ctx.input(|i| i.viewport().close_requested());
                 let dirty = v.draft.as_ref().is_some_and(Draft::dirty);
-                super::chrome::file_title(
+                super::chrome::file_window(
                     ctx,
                     &title,
                     dirty,
                     live.then_some(v.save_hint).flatten().map(l),
+                    |ui| contents(ui, p, v, &mut close, live, (rt, browser)),
                 );
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
-                    .show(ctx, |ui| {
-                        contents(ui, p, v, &mut close, live, (rt, browser))
-                    });
-                super::chrome::resize(ctx);
                 super::feedback::finish(ctx);
             }
         });
@@ -894,6 +889,60 @@ fn highlight(line: &str, lang: &str, dark: bool, ink: Color32) -> LayoutJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Native file editor gallery, requires a graphics adapter and FDSHELL_GLASS_PATH"]
+    fn filewindow_capture() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+        std::fs::create_dir_all(&root)?;
+        let rt = tokio::runtime::Runtime::new()?;
+        for (mode, dark) in [("light", false), ("dark", true)] {
+            let ctx = egui::Context::default();
+            crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+            crate::ui::theme::install(&ctx);
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let mut cap = crate::ui::test_frame::Capture::new(&rt, &ctx)?;
+            let mut d = Draft::new(
+                "# Example shell settings\nexport LANG=en_US.UTF-8\n\nif [ -n \"$TERM\" ]; then\n    printf '%s\\n' \"$TERM\"\nfi\n",
+            )?;
+            for scale in [100, 125, 150, 175, 200] {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(560., 260.),
+                    )),
+                    ..Default::default()
+                };
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(scale as f32 / 100.);
+                let out = ctx.run(raw, |ctx| {
+                    crate::ui::chrome::file_window(
+                        ctx,
+                        "demo · /srv/app/example.sh",
+                        false,
+                        None,
+                        |ui| {
+                            editor(ui, egui::Id::new("doc-proof"), &mut d, "bash");
+                        },
+                    )
+                });
+                let path = root.join(format!("filewindow-{mode}-{scale}.png"));
+                cap.push(&ctx, &out, Some(&path))?;
+                let pix = image::open(&path)?.into_rgb8();
+                assert_ne!(
+                    pix.get_pixel(pix.width() / 2, 5),
+                    pix.get_pixel(pix.width() / 2, pix.height() - 10)
+                );
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn editing_text_and_saving_requires_an_explicit_shortcut() -> Result<(), &'static str> {
         let ctx = egui::Context::default();

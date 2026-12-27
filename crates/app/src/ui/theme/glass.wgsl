@@ -148,16 +148,18 @@ fn substrate_ray(p:vec2<f32>,axis:vec2<f32>,split:f32,bed:vec3<f32>)->vec3<f32>{
     let b=tap(p+axis);
     let low=tap(p-2.*axis);
     let high=tap(p+2.*axis);
-    let range=max(max(length(g-r),length(g-b)),max(length(g-low),length(g-high)));
+    let lo=min(min(low,high),min(g,min(r,b)));
+    let hi=max(max(low,high),max(g,max(r,b)));
+    let range=length(hi-lo);
     let mean=(low+4.*r+6.*g+4.*b+high)*0.0625;
-    let red=0.26*low+0.47*r+0.27*g;
-    let blue=0.26*high+0.47*b+0.27*g;
+    let red=0.32*low+0.48*r+0.20*g;
+    let blue=0.32*high+0.48*b+0.20*g;
     let ray=vec3<f32>(red.r,mean.g,blue.b);
-    let light=mix(mean,ray,split)+0.24*split*caustic(ray);
+    let light=mix(mean,ray,split)+0.58*split*caustic(ray);
     // Limit the peak spectrum of a neutral hairline independently
     // of any colour that is already present in the artwork.
     let colour=max(mean.r,max(mean.g,mean.b))-min(mean.r,min(mean.g,mean.b));
-    return (local_light(light,colour+0.103)-bed)*smoothstep(0.17,0.32,range);
+    return (local_light(light,colour+0.257)-bed)*smoothstep(0.15,0.31,range);
 }
 
 // Keep incident light attached to the feature passing under the lens.
@@ -187,10 +189,16 @@ fn plate(p:vec2<f32>,half:vec2<f32>,n:vec2<f32>,d:f32,strength:f32,mask:f32)->ve
     let entry=smoothstep(0.,min(9.5,reach*0.99),inside);
     // A larger arc needs a longer and shallower compression ramp.
     let size_gain=smoothstep(20.,49.,h);
-    let focus=p-n*u.density*bend*(1.-0.30*cap)*entry*(1.-0.59*size_gain);
+    // On a tall lens, steep rays intercept artwork further into the
+    // surface. The shorter, shallow path keeps dense text at native scale.
+    let distance_from_lip=clamp(inside/(reach*0.84),0.,1.);
+    let taper=mix(distance_from_lip,smoothstep(0.,1.,distance_from_lip),0.58);
+    let sweep=select(0.,size_gain*strength*(1.-taper),segment);
+    let displacement=bend*(1.-0.30*cap)*entry*(1.-size_gain)+sweep*min(0.16*h,10.25);
+    let focus=p-n*u.density*displacement;
     let tangent=vec2<f32>(-n.y,n.x);
     let spread=(0.40+0.38*u.speed+0.35*depth)*curvature;
-    let axis=n*u.density*spread;
+    let axis=n*u.density*(spread+1.73*sweep);
     let ray=tangent*u.density*(spread*0.7);
     let tint=select(select(20.,158.,raised),31.,dark)/255.;
     let base=select(0.,1.,dark||raised);
@@ -247,8 +255,8 @@ fn plate(p:vec2<f32>,half:vec2<f32>,n:vec2<f32>,d:f32,strength:f32,mask:f32)->ve
             let across=abs(local.x/half.x);
             let end_curve=smoothstep(0.34,0.61,across);
             let turn_angle=smoothstep(0.06,0.42,across+0.42*cap);
-            let residual_axis=radial*(0.78+0.10*turn_angle);
-            let split=0.028+0.68*turn_angle;
+            let residual_axis=radial*(0.86+0.19*turn_angle);
+            let split=0.012+0.33*turn_angle;
             let travel=width*(1.-0.89*end_curve*end_curve);
             var near=vec3<f32>(0.);
             var far=vec3<f32>(0.);
@@ -256,13 +264,33 @@ fn plate(p:vec2<f32>,half:vec2<f32>,n:vec2<f32>,d:f32,strength:f32,mask:f32)->ve
             if lane>0.74 {far=substrate_ray(p+radial*travel,residual_axis,split,col);}
             let weight=strength*(1.-smoothstep(0.61,0.94,inside/reach));
             let light=mix(near,far,smoothstep(0.74,1.62,lane));
-            let gain=select(0.88,1.36+0.23*max(0.,n.y),dark);
+            let gain=select(0.88,1.45+0.24*max(0.,n.y),dark);
             col+=gain*weight*light;
+            // At the curved ends the returning rays compress perpendicular
+            // to the rail, turning a thin feature into a soft caustic. The
+            // local substrate must still contain a luminance transition.
+            let fold=smoothstep(0.13,0.46,across)*(1.-smoothstep(0.66,1.,end_curve));
+            if fold*size_gain>0.01 {
+                let depth_at_fold=width*(1.22-0.59*end_curve);
+                let caustic_pos=p+radial*(0.90*inside-depth_at_fold);
+                let fan_axis=radial*0.91*clamp(n.y*2.,-1.,1.);
+                let path_colour=substrate_ray(caustic_pos,fan_axis,1.,carried);
+                let overlap=smoothstep(0.13,0.49,length(light));
+                let energy=fold*(0.42+0.29*depth)*weight*size_gain*(1.-0.92*overlap);
+                let bounce=select(min(path_colour,vec3<f32>(0.)),max(path_colour,vec3<f32>(0.)),dark);
+                // The two paths share an aperture. Limit the energy at their
+                // overlap instead of adding both peaks at full exposure.
+                col+=bounce*energy-light*(0.48*fold*weight*size_gain*overlap);
+                // Keep the incident hue. Compress only the brightest residual
+                // of the combined rays, without dimming either diffuse lobe.
+                col=local_light(col,chroma+0.195);
+            }
         }
         a=1.;
         // Native sample in the clear centre. Near the shoulder split the
         // rays, then integrate a footprint across thin strokes.
-        let straight=coverage(p);
+        let native=stroke(p);
+        let straight=native.a;
         let ray_r=stroke(focus+axis);
         let ray_g=stroke(focus);
         let ray_b=stroke(focus-axis);
@@ -282,31 +310,57 @@ fn plate(p:vec2<f32>,half:vec2<f32>,n:vec2<f32>,d:f32,strength:f32,mask:f32)->ve
         let compression=curvature*(1.-entry);
         let area=max(paths.g,max(paths.r,paths.b)*0.71);
         let resolved=mix(paths.g,area,compression);
-        let sharp=mix(resolved,smoothstep(0.065,0.80,resolved),curvature*cap);
+        let sharp=mix(resolved,smoothstep(0.065,0.80,resolved),curvature*cap*(1.-size_gain));
         sheen=1.-smoothstep(0.02,0.45,area);
         let offset=clamp(paths-vec3<f32>(paths.g),vec3<f32>(-0.43),vec3<f32>(0.43));
-        let spectrum=vec3<f32>(sharp)+offset*(1.01+0.21*detail)*signal;
+        let spectrum=vec3<f32>(sharp)+offset*(1.01+0.21*detail)*signal*(1.-size_gain);
         let edge_ink=mix(vec3<f32>(straight),spectrum,smoothstep(0.,0.18,curvature));
-        let ink=clamp(edge_ink,vec3<f32>(0.),vec3<f32>(1.));
+        var ink=clamp(edge_ink,vec3<f32>(0.),vec3<f32>(1.));
         // The shoulder may scatter a contour in its own immediate
         // neighbourhood only. Never look across the face for a title.
         // The same normal/tangent basis turns through all four sides.
-        if curvature>0.04 && area<0.97 {
-            let band=n*u.density*(1.22+0.94*depth);
-            let blur=tangent*u.density*(0.49+0.42*depth);
+        var spectral=vec3<f32>(0.);
+        if sweep>0.001 {
+            // Integrate the full footprint rather than painting three discrete
+            // copies of an edge. At grazing angles the dispersion fans out.
+            let r=coverage(focus+2.*axis);
+            let b=coverage(focus-2.*axis);
+            let weights=vec3<f32>(0.31*r+0.46*paths.r+0.23*paths.g,
+                                  dot(paths,vec3<f32>(0.25,0.50,0.25)),
+                                  0.31*b+0.46*paths.b+0.23*paths.g);
+            let mean=vec3<f32>(weights.g);
+            let spread_ink=mix(mean,weights,0.08);
+            ink=mix(ink,spread_ink,sweep);
+            // Opposing shoulder slopes reverse the returning fan. Blend
+            // through normal incidence so the spectrum cannot flip abruptly.
+            let tilt=smoothstep(-0.6,0.6,2.*n.x*n.y);
+            let warm=vec3<f32>(mix(weights.g,weights.b,0.53),weights.b,weights.r);
+            let shoulder_light=1.-smoothstep(0.,5.,inside);
+            let fan_colour=mix(weights,warm,tilt);
+            spectral=caustic(fan_colour)*sweep*(0.61+0.60*shoulder_light);
+        }
+        if curvature>0.04 && area<0.97 && size_gain<1. {
+            let band=n*u.density*(1.65+1.1*depth);
+            let blur=tangent*u.density*(0.55+0.54*depth+0.7*sweep);
             let red=coverage(p-band-blur)+coverage(p-band+blur);
             let green=coverage(p-blur)+coverage(p+blur);
             let blue=coverage(p+band-blur)+coverage(p+band+blur);
             let rays=vec3<f32>(red,green,blue)*0.5;
             let scatter=caustic(rays);
             let shade=scatter-vec3<f32>(max(scatter.r,max(scatter.g,scatter.b)));
-            let energy=curvature*(0.42+0.58*depth)*(1.-smoothstep(0.04,0.87,area));
-            col+=select(shade*0.29,scatter*0.40,dark)*energy;
+            let energy=curvature*(0.68+0.32*depth)*(1.-smoothstep(0.04,0.96,area))*(1.-size_gain);
+            col+=select(shade*0.34,scatter*0.52,dark)*energy;
         }
         // Apply the same curved coverage to titles, coloured protocol
         // icons and dirty markers without substituting the accent for artwork.
         // Use the actual ink of the side rays for subpixel stems.
-        let source=ray_g+(ray_r+ray_b)*0.22;
+        var source=ray_g+(ray_r+ray_b)*0.22;
+        if sweep>0.001 {
+            // Keep interior details (for example a white sign on a coloured
+            // icon) registered instead of stretching them into a second copy.
+            let continuous=straight*min(paths.r,min(paths.g,paths.b));
+            source=mix(source,native*1.44,continuous);
+        }
         let pigment=select(u.tint.rgb,source.rgb/max(source.a,0.001),source.a>0.01);
         // A broad, opaque mark can fill all three rays. Keep its hue,
         // but let the same Fresnel response continue across its surface.
@@ -314,9 +368,13 @@ fn plate(p:vec2<f32>,half:vec2<f32>,n:vec2<f32>,d:f32,strength:f32,mask:f32)->ve
         let shoulder=1.-smoothstep(0.,2.4,inside);
         let saturation=max(pigment.r,max(pigment.g,pigment.b))-min(pigment.r,min(pigment.g,pigment.b));
         let broad=size_gain*smoothstep(0.11,0.39,saturation);
-        let gleam=strength*(broad*(0.145+0.012*rim)+solid*(0.035*rim+shoulder*0.14+0.08*lip));
+        let reflection=broad*(0.012+0.38*smoothstep(0.,1.,inside/46.));
+        let gleam=strength*(reflection+solid*(0.035*rim+shoulder*(0.14+0.25*size_gain)+0.08*lip));
         let reflected=mix(pigment,vec3<f32>(1.),gleam);
         col=mix(col,reflected,ink);
+        // The short wavelengths follow the outer side of a crossing.
+        // Broad, solid marks may be opaque at the point of contact.
+        col+=caustic(paths)*curvature*0.095*(1.-size_gain)+spectral*0.54;
     } else if curvature > 0. && u.navigation < 4.5 {
         // Foreground glyphs stay native. Only show the chromatic residual
         // of a contour, so the reprojected stroke never makes a second
@@ -336,7 +394,7 @@ fn plate(p:vec2<f32>,half:vec2<f32>,n:vec2<f32>,d:f32,strength:f32,mask:f32)->ve
         a=mix(a,1.,weight);
     }
     // Grazing light is confined to the silhouette, with no dark inset.
-    let light=0.14+0.57*pow(abs(incidence),4.);
+    let light=0.14+0.57*pow(abs(incidence),4.)+select(0.,0.50*size_gain,segment);
     let spec=sheen*lip*mix(select(select(0.29,0.58,raised),0.086,dark),light*select(1.,0.39,dark),strength);
     col=mix(col,vec3<f32>(1.),spec);
     a=mix(a,1.,spec);

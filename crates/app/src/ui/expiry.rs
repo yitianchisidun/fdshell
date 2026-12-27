@@ -122,8 +122,7 @@ impl ExpiryDialog {
     }
     fn inputs(&mut self, ui: &mut Ui) {
         const HEIGHT: f32 = theme::TRACK_HEIGHT;
-        // Match the first preset's center, including the shared 2 pt
-        // optical inset on both sides of the track.
+        // Match the first preset's centre on the shared rail.
         let column = theme::preset_column_width(ui.available_width(), 3);
         let line = |ui: &mut Ui, draw: &mut dyn FnMut(&mut Ui)| {
             ui.allocate_ui_with_layout(

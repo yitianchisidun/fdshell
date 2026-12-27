@@ -634,6 +634,10 @@ fn document_list_capture() -> Result<(), Box<dyn std::error::Error>> {
             desktop.selected = Some(3);
             let pos = if frame < 6 {
                 pos2(31., 23.)
+            } else if frame < 9 {
+                pos2(86., 172.)
+            } else if frame == 9 {
+                pos2(287., 172.)
             } else if frame < 70 {
                 pos2(86., 147.)
             } else {
@@ -682,7 +686,7 @@ fn document_list_capture() -> Result<(), Box<dyn std::error::Error>> {
                         });
                     });
             });
-            let take = matches!(frame, 11 | 22 | 33 | 69 | 85 | 94);
+            let take = matches!(frame, 5 | 8 | 9 | 11 | 22 | 33 | 69 | 85 | 94);
             let path = root.join(format!("choices-{name}-{frame}.png"));
             cap.push(&ctx, &out, take.then_some(path.as_path()))?;
             if take {
@@ -710,7 +714,7 @@ fn document_list_capture() -> Result<(), Box<dyn std::error::Error>> {
                 assert_eq!(
                     labels.len(),
                     match frame {
-                        11 | 85 => 3,
+                        5 | 8 | 9 | 11 | 85 => 3,
                         94 => 0,
                         _ => 5,
                     }
@@ -1077,8 +1081,9 @@ fn selector_parity_capture() -> Result<(), Box<dyn std::error::Error>> {
                             .show(ctx, |ui| {
                                 let p = theme::colors(ui);
                                 let cells = [78., 210.].map(|x| {
-                                    let rect =
-                                        Rect::from_center_size(pos2(x, 24.), vec2(128., 27.));
+                                    let slot =
+                                        Rect::from_center_size(pos2(x, 24.), vec2(132., 44.));
+                                    let rect = theme::track_face(ui, theme::track_bounds(ui, slot));
                                     let hit = ui.interact(
                                         rect,
                                         ui.next_auto_id().with(x as u32),
@@ -1086,14 +1091,18 @@ fn selector_parity_capture() -> Result<(), Box<dyn std::error::Error>> {
                                     );
                                     (rect, hit)
                                 });
-                                let docs = cells
-                                    .clone()
-                                    .map(|(r, hit)| (r.expand2(vec2(2.75, 1.25)), hit));
-                                let bed = docs[0].0.union(docs[1].0).expand2(vec2(2., 1.75));
+                                let bed = theme::track_bounds(
+                                    ui,
+                                    Rect::from_center_size(pos2(144., 24.), vec2(264., 44.)),
+                                );
                                 let slide = theme::Slide::new(ui, ui.id().with("tabs"));
                                 let mut moving = false;
                                 if !document {
-                                    ui.painter().rect_filled(bed, 16.5, theme::glass::bed(dark));
+                                    ui.painter().rect_filled(
+                                        bed,
+                                        theme::choice_radius(bed),
+                                        theme::glass::bed(dark),
+                                    );
                                     moving = super::thumb(ui, &cells, &mut current);
                                 }
                                 for (i, label) in ["操作记录", "在线客户端"].iter().enumerate()
@@ -1111,7 +1120,7 @@ fn selector_parity_capture() -> Result<(), Box<dyn std::error::Error>> {
                                     );
                                 }
                                 if document {
-                                    if let Some(i) = slide.documents(ui, &docs, Some(current)) {
+                                    if let Some(i) = slide.documents(ui, &cells, Some(current)) {
                                         current = i;
                                     }
                                 } else if moving {
@@ -1303,6 +1312,75 @@ fn artwork_capture() -> Result<(), Box<dyn std::error::Error>> {
         });
         let path = root.join(format!("artwork-dark-{i}.png"));
         cap.push(&ctx, &out, (i >= 3).then_some(path.as_path()))?;
+    }
+    Ok(())
+}
+
+/// Compare the actual workspace, segmented control and preset at the two
+/// end stops, plus the one-visible-document case in a narrow workspace.
+#[test]
+#[ignore = "Native rail and cap alignment at five display scales"]
+fn endcap_capture() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::ui::{Desktop, Profile, tabs::Tab};
+    let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+    std::fs::create_dir_all(&root)?;
+    let rt = tokio::runtime::Runtime::new()?;
+    for (name, dark) in [("light", false), ("dark", true)] {
+        let ctx = egui::Context::default();
+        crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+        theme::install(&ctx);
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        let mut cap = Capture::new(&rt, &ctx)?;
+        let mut desktop = Desktop::from_book(
+            tokio::runtime::Builder::new_current_thread().build()?,
+            &ctx,
+            None,
+            Default::default(),
+            String::new(),
+        );
+        desktop.shell.tabs.open(Tab::Audit);
+        let mut profile = Profile::new("ssh");
+        profile.id = 1;
+        profile.name = "192.0.2.10 · 测试连接 · 演示".into();
+        desktop.book.profiles.push(profile);
+        desktop.shell.tabs.open(Tab::Connection(1));
+        desktop.selected = Some(1);
+        theme::glass::set_enabled(&ctx, true);
+        theme::reduce_motion(&ctx, true);
+        let mut frame = 0;
+        for scale in [100, 125, 150, 175, 200] {
+            for (end, width) in [("first", 496.), ("last", 496.), ("single", 232.)] {
+                let mut current = usize::from(end != "first");
+                desktop.shell.audit = current == 0;
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 144.))),
+                    time: Some(f64::from(frame) / 60.),
+                    ..Default::default()
+                };
+                frame += 1;
+                raw.viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(scale as f32 / 100.);
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
+                        .show(ctx, |ui| {
+                            ui.horizontal(|ui| desktop.tabs(ui));
+                            let labels = ["操作记录", "在线客户端"];
+                            theme::segments(ui, &mut current, &labels);
+                            ui.add_space(6.);
+                            theme::presets(ui, labels, labels, Some(current));
+                        });
+                });
+                let path = root.join(format!("endcap-{name}-{scale}-{end}.png"));
+                cap.push(&ctx, &out, Some(&path))?;
+            }
+        }
     }
     Ok(())
 }

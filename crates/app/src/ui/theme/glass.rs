@@ -68,7 +68,7 @@ pub(super) fn field(body: Shape, outline: Shape) -> Shape {
 /// trigger's own label. The empty layer keeps this distinct from both
 /// moving text and an editor, even when multiple controls are animating.
 pub(super) fn picker(ui: &egui::Ui, r: Rect, lift: f32) -> Shape {
-    plate(ui, r, r.height() * 0.5, lift)
+    plate(ui, r, super::choice_radius(r), lift)
 }
 
 fn plate(ui: &egui::Ui, r: Rect, radius: f32, lift: f32) -> Shape {

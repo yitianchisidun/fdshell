@@ -145,13 +145,17 @@ impl Slide {
         rows: &[(Rect, egui::Response)],
         selected: Option<usize>,
     ) -> Option<usize> {
-        let strip = rows.first()?.0.union(rows.last()?.0);
+        let strip = rows
+            .first()?
+            .0
+            .union(rows.last()?.0)
+            .expand(super::track_gap(ui));
         if super::glass::enabled(ui.ctx()) {
             ui.painter().set(
                 self.bed,
                 egui::Shape::rect_filled(
-                    strip.expand2(vec2(2., 1.75)),
-                    strip.height() * 0.5 + 1.75,
+                    strip,
+                    super::choice_radius(strip),
                     super::glass::bed(ui.visuals().dark_mode),
                 ),
             );
@@ -244,7 +248,7 @@ impl Slide {
             super::glass::navigation_face(
                 ui,
                 face,
-                face.height() * 0.5,
+                super::choice_radius(face),
                 colors(ui).picked,
                 lift * 0.80,
             ),
@@ -253,8 +257,6 @@ impl Slide {
 }
 
 pub(crate) const SWITCH_TRAVEL: f32 = 16.;
-
-// A single diffusepub(crate) const SWITCH_TRAVEL: f32 = 16.;
 
 // A single diffuse contact shadow moves with the thumb; no stacked strokes.
 // Skip shadows outside the clip and in accessible flat mode.
@@ -290,7 +292,7 @@ fn contact(ui: &Ui, rect: Rect, lift: f32, support: Support) -> egui::Shape {
     };
     egui::Shape::from(shade.as_shape(
         rect,
-        egui::CornerRadius::same((rect.height() * 0.5).round() as u8),
+        egui::CornerRadius::same(super::choice_radius(rect).round() as u8),
     ))
 }
 
@@ -453,15 +455,9 @@ fn selector_track(
         .map_or(cells[0].1.id, |d| d.id)
         .with(("segment-travel", cells.len()));
     let optical = super::glass::enabled(ui.ctx());
-    let inset = vec2(2.75, 1.25);
-    let cell = |i: usize| {
-        let face = cells[i].0;
-        if document.is_some() && optical {
-            face.shrink2(inset.min(face.size() * 0.45))
-        } else {
-            face
-        }
-    };
+    // The adapters supply the final face. Never shrink the end stops a
+    // second time when clamping the magnified, moving lens.
+    let cell = |i: usize| cells[i].0;
     let last = cells.len() - 1;
     let bounds = cell(0).union(cell(last)).expand(9.);
     let held = cells.iter().any(|(_, hit)| hit.is_pointer_button_down_on());
@@ -555,10 +551,7 @@ fn selector_track(
         let growth = pressure_size(first.width(), lift, stretch, drag.is_some() || held);
         let free =
             (ui.clip_rect().bottom() - first.bottom()).min(first.top() - ui.clip_rect().top());
-        (
-            inset.x + growth.x,
-            inset.y + growth.y.min((free - inset.y - 0.75).max(0.)),
-        )
+        (growth.x, growth.y.min((free - 0.75).max(0.)))
     } else {
         (
             (first.width() * (0.108 + stretch * 0.117)).min(17.) * lift,
@@ -568,11 +561,6 @@ fn selector_track(
     let r = first
         .translate(vec2(deflection, 0.))
         .expand2(vec2(extra, rise));
-    let guard = if optical { 9.5 } else { 4. };
-    let r = r.translate(vec2(
-        (bounds.left() + guard - r.left()).max(0.) - (r.right() - bounds.right() + guard).max(0.),
-        0.,
-    ));
     // The optical mass trails a fast drag by less than a frame. Dampen
     // only the visual centre. Hit-testing and the released detent stay exact.
     let r = if drag.is_some() && optical && animated {
@@ -583,6 +571,20 @@ fn selector_track(
         r.translate(vec2(-lag, 0.))
     } else {
         r
+    };
+    let r = if optical {
+        // Clamp after pointer lag, including a single tab where neither
+        // end has spare room. Motion must never push a cap through the rail.
+        let start = cell(0).left();
+        let end = cell(last).right();
+        let width = r.width().min(end - start);
+        let x = r.left().clamp(start, (end - width).max(start));
+        Rect::from_min_size(pos2(x, r.top()), vec2(width, r.height()))
+    } else {
+        r.translate(vec2(
+            (bounds.left() + 4. - r.left()).max(0.) - (r.right() - bounds.right() + 4.).max(0.),
+            0.,
+        ))
     };
     let (shadow, face) = selector(ui, r, lift);
     let moving = at != target || held || lift > 0.01;
@@ -625,7 +627,7 @@ fn selector(ui: &Ui, r: Rect, lift: f32) -> (egui::Shape, egui::Shape) {
     } else {
         p.glass
     };
-    let surface = super::glass::segment_face(ui, r, r.height() * 0.5, fill, lift * 0.80);
+    let surface = super::glass::segment_face(ui, r, super::choice_radius(r), fill, lift * 0.80);
     (contact(ui, r, lift, Support::Track), surface)
 }
 

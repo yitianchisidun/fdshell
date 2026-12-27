@@ -150,7 +150,7 @@ async fn request(expected: Option<(String, String)>) -> Answer {
     } else {
         ("check", 18)
     };
-    let (version, digest) = expected.unwrap_or_default();
+    let (version, digest) = expected.unwrap_or_else(|| (VERSION.to_owned(), String::new()));
     let body = serde_json::json!({"Driver":"release","Op":op,"Target":version,"Key":digest});
     let reply = tokio::time::timeout(
         Duration::from_secs(seconds),

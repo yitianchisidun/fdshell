@@ -2231,30 +2231,27 @@ pub(super) fn paint(
         );
     }
     if plain {
-        // Keep continuation rows and empty lines in one steady rhythm.
-        // Stop at the last occupied row, leaving unused screen space unpainted.
-        let last = lines
-            .chunks_exact(cols)
-            .rposition(|line| line.iter().any(|&b| b != b' '))
-            .unwrap_or(0)
-            .max(cursor.map_or(0, |(row, _)| row as usize));
+        // Stripe the viewport, not just the output. A clear screen keeps the
+        // same rhythm. Wrapped rows share one band, prompts draw their own.
+        let shade = super::theme::colors(ui)
+            .focus
+            .gamma_multiply(if dark { 0.075 } else { 0.045 });
         let mut stripe = false;
-        for row in 0..=last.min(rows.saturating_sub(1)) {
-            if row > 0 && !wrapped[row - 1] {
-                stripe = !stripe;
+        let clip = painter.clip_rect();
+        for (row, (&continues, &prompt)) in wrapped.iter().zip(&prompts).enumerate() {
+            let top = pos(row as u16, 0).y;
+            if top >= clip.bottom() {
+                break;
             }
-            if stripe && !prompts[row] {
+            if stripe && !prompt && top + line_height > clip.top() {
                 let band = egui::Rect::from_min_size(
-                    egui::pos2(r.left() + 5., pos(row as u16, 0).y),
+                    egui::pos2(r.left() + 5., top),
                     vec2((r.width() - 7.).max(1.), line_height),
                 );
-                painter.rect_filled(
-                    band,
-                    0.,
-                    super::theme::colors(ui)
-                        .focus
-                        .gamma_multiply(if dark { 0.075 } else { 0.045 }),
-                );
+                painter.rect_filled(band, 0., shade);
+            }
+            if !continues {
+                stripe = !stripe;
             }
         }
         for (row, &prompt) in prompts.iter().enumerate() {
@@ -2736,6 +2733,14 @@ fn frame_probe_shell_and_files() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     super::frame_tests::measure("terminal-132x36", |ui, _| {
+        let available = ui.available_size();
+        assert!(paint(ui, &mut t, 11, false, available));
+    });
+    {
+        let mut parser = t.screen.lock().map_err(|_| "parser")?;
+        parser.process(b"\x1b[2J\x1b[Huser@demo:~$ ");
+    }
+    super::frame_tests::measure("terminal-clear", |ui, _| {
         let available = ui.available_size();
         assert!(paint(ui, &mut t, 11, false, available));
     });
