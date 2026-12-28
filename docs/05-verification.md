@@ -10,6 +10,32 @@
 4. 保持同一缩放与设备，先创建普通控件输出目录，并将 `FDSHELL_MQTT_PREVIEW` 和 `FDSHELL_GLASS_PATH` 指向它。生成 filewindow_capture、endcap_capture、document_list_capture、contact_capture、artwork_capture、reverse_lens_capture、navigation_lens_capture、transmission_capture、incident_colour_capture、audit_filter_capture 和 MQTT 预览帧。运行 `python scripts/check_lens.py <图片目录> <输出.json>` 验证首尾边距、四边接触、撤去细线后的残留、回程、文字锐度和邻项稳定性。
 5. 在安装版操作设置、速查、审计、工作标签与二级菜单。检查无玻璃、开玻璃、减弱动态效果三类状态。分别测量首次启用、快速操作、连续运行和静置资源。记录总工作集、专用工作集、峰值与单核 CPU 时间，以及图形后端和驱动。禁止强制清空工作集以改善结果。
 
+### 遮挡与输入对齐
+
+指定独立目录给 `FDSHELL_PICKER_PREVIEW`。运行 `covered_glyph_frames` 比较下层控件出现、隐藏时的展开菜单，在两种外观和两种材质状态下检查重叠区域。运行 `replay_editor_frames` 核对宽、中、窄三种布局的键和正文首行，文字起点与标签中线偏差上限为 1 个逻辑点。勾选后单独点复制，检查剪贴板与勾选结果。使用隔离测试主题执行 `kafka_draft_roundtrip`，按消息头搜索后对比打开、取消和明确发布时的位点。
+
+### 同名标签与键盘导航
+
+使用 `cargo test --locked -p fdshell-app ui::tabs::` 验证两个连接的同名查询、隐藏架构的同名表、重新绑定的库名、无结果取消和 20 个标签的跨屏选择。多项匹配且未用方向键指定目标时，按 Enter 保持列表打开。复测点击关闭、拖经关闭区和输入法选词。
+
+设置 `FDSHELL_PICKER_PREVIEW` 为本次图片目录后重跑，检查浅深主题、开关材质、窄窗、长连接名、100% 至 200% 缩放下的来源和关闭区。样例只用内存中的模拟连接与表，不能替代真实服务验证。
+
+### 多标签切换、结果和内存
+
+执行 `cargo test --locked --release -p fdshell-app --bin fdshell-app --no-run`，将输出的测试可执行文件绝对路径赋给 `$fixture`。在 PowerShell 运行 `./scripts/bench_tabs.ps1 -Fixture $fixture -Runs 3`，再加 `-Render` 单独跑一轮图形提交。前者测试 256 个百行、24 列的独立查询结果以及混合连接标签，记录顶栏重绘、跨页跳转、双页往返、筛选和反复关闭的开销。后者在查询、审计和含 500 条样例消息的 MQTT 页面间跳转，等待每次 GPU 提交完成。每种材质模式使用新进程。计时为微秒，工作集、进程峰值与私有提交量以字节记录。cpu_ms 是该进程从启动到采样点累计的用户态与内核态 CPU 毫秒，相邻点相减得到区间开销。对比时固定编译配置、显卡、分辨率和电源模式，勿与编译任务争抢资源。
+
+检查后台返回结果、筛选、NULL、排序、非 ASCII 文本、确认关闭和断开清理。应只显示本次选中的目标，不能恢复已失效数据。连续开关后比较私有提交量与句柄是否持续攀升。取样不能用于推断任意并发连接数下的内存上限、实际网络延迟或长时间运行无泄漏。
+
+补测 100 行、8 列的窄表以及 63、64 个单元格的边界。后台表格与查询结果共用内存快照。切页后核验 125、126、4,095、4,096 字节的文本、长值、中文、NULL 标记缺失或不规则的结果。按列排序前后切换标签，筛选应继续指向同一内容，取消排序后恢复初始行序。切换只临时移交网格缓冲区，不能持久化结果或丢弃草稿。
+
+桌面基准用 `./scripts/bench_idle.ps1 -Exe $exe -Fixture $fixture -Runs 2`，以相同的临时配置交替测量开关材质。分别报告稳定工作集、私有工作集、私有提交量和从进程启动开始的峰值。再加 `-Maximized` 验证最大化时的窗口缓冲开销。大图解码另用独立进程测量 RGB、RGBA 的峰值，核对预乘透明度和高位深转换。保留单边 4,096 像素、总计 4,194,304 像素和解码器内存限制，测试截断及超限输入。
+
+### 字形与玻璃的性能回归
+
+在两份同配置的发布测试程序上设置独立的空目录作为 `FDSHELL_GLASS_PATH`，分别运行 `& $fixture --ignored --test-threads=1 --nocapture ui::theme::material::gallery:: ui::theme::material::strips::`。核对文件名、尺寸与解码后的 RGBA，重点看第一帧、下拉菜单与文字交叉、双向拖动、图标、释放与关闭。另运行 `& $fixture --ignored atlas_density_capture`，在同一设备上对照原生图集和紧凑图集，包含连续缩放和单边 4,096 像素的预览。不同 GPU 后端应分开核验。
+
+单独交替运行 `& $fixture --ignored --nocapture rapid_switch_probe` 至少五轮。记录开关两种模式的点击提交数、每轮 P95、超过 16.67 毫秒的帧数、工作集峰值。用 `p95=` 前的空格区分整帧与 `prep95=`，后者只包含界面准备。与多标签基准一起检查，排除以卡顿换取内存降低的改动。
+
 ## 数据、连接与权限
 
 只可在隔离环境创建测试对象。对三种数据库逐一覆盖日期时间、时区、整数上下界、小数精度、NULL、空字符串、引号和二进制。保存后重新读取，按目标方言验证复制、导入导出和六个跨库方向。记录不可逆映射及驱动依赖。不要让时间选择器自动替换未修改的有效值。
@@ -27,6 +53,19 @@
 1. 先生成锁定的运行时镜像。在 queuebridge 运行 `go test -count=1 -run DMRuntime ./...`。检查实际归档、模拟下载、缓存复用、损坏修复、路径越界及超限截断。镜像用例跳过时不能视为离线包验收通过。
 2. 用系统 Java 和无 Java 的独立用户目录分别连接隔离 DM8。离线场景把运行时 ZIP 放在可执行文件旁。验证普通连接、双向 TLS、错误证书、读写冲突、迁移、导入导出、元数据、MCP 授权边界和会话退出。用 `scripts/TestDmTransport.java` 核对预登录协议。用 `dm_loopback_session_only` 验证仅授予 CREATE SESSION 的隔离账号能列出自己的空模式，读取自增字段和混合大小写列名。另在桌面从“创建并打开”进入普通账号的模式，查看表数据、主键和原生 DDL。
 3. 运行 `python scripts/test_installer.py`。核对两种 MSI 及便携包中的程序、许可和可选运行时。公开后复验匿名获取运行时、重新打开及更新检查。
+
+## 冲突、复现与日志回看
+
+- SFTP 回环覆盖旧版本提交失败、只读取得远端新版本、保留本地草稿、采用 CRLF 基准和第三次变动拒绝覆盖。核对另存阶段的来源标记、同名拒绝与写入完整性。用 comparison_controls_preserve_the_document 验证两种主题下的窗口操作。
+- 在隔离 Kafka 运行 kafka_draft_roundtrip。专用主题 fdshell-replay-lab 仅用于合成消息。比较建草稿、取消、主动发布前后的分区末位点，核对空值、空字节、同名消息头、二进制 Key 和正文，确认未选择的追踪字段未发送。
+- 在隔离 Docker 准备名为 fd-review-scroll 的容器，先输出超过 200 行再每秒输出一行递增编号。运行 docker_review_scrolling，启用自动刷新后向上滚动，跨三个轮询间隔验证快照不变，点击「回到最新」验证已读到更新编号。
+- 服务用例默认跳过，单独在对应测试环境运行。设置 FDSHELL_PICKER_PREVIEW 为已存在的输出目录可留存原生界面截图，截图仅使用合成数据。
+
+## 宽表与单条消息
+
+- `find_column_frames` 和 `message_find_frames` 覆盖明暗、窄窗、玻璃开关和方向切换。测试前把 FDSHELL_PICKER_PREVIEW 设为已存在的空目录，可输出原生截图。需要核对表头、第一行、固定边界、完整数值、中文跨行及命中滚动位置。
+- `postgres_column_navigation` 只连接回环地址。使用临时测试实例，FDSHELL_COLUMN_PORT 指定端口，数据库 postgres，角色 demo。准备 public.fdshell_columns，50 行、24 个整数列，从 field_0 到 field_23，其中第 19 和 24 列分别改名为 warehouse_id、warehouse_name，主键 field_0 从 1 开始。测试本身只查询。
+- 临时消息服务单独运行 `local_broker_pointer_roundtrip` 与 `kafka_draft_roundtrip`。检查查找前后的发布草稿、过滤范围和收发记录，只有明确发布时才新增消息。
 
 ## 发布检查
 

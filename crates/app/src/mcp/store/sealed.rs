@@ -23,6 +23,10 @@ pub(super) const KEYS: &str = "CREATE TABLE protection (
     idx BLOB NOT NULL CHECK(length(idx) BETWEEN 1 AND 4096),
     proof BLOB NOT NULL CHECK(length(proof)=44)
 ) STRICT";
+pub(super) const DETAILS: &str = "CREATE TABLE details (
+    event INTEGER PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE,
+    body BLOB NOT NULL CHECK(length(body) BETWEEN 29 AND 8220)
+) STRICT";
 const BAD: Error = Error::InvalidQuery;
 type Fields = [i64; 8];
 
@@ -98,6 +102,10 @@ impl Keys {
         for (out, n) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(fields) {
             out.copy_from_slice(&n.to_le_bytes());
         }
+        // Authenticate the presence bit separately from the searchable outcome.
+        if event.detail.is_some() {
+            bytes[56] |= 2;
+        }
         let payload = self
             .body
             .seal(&*bytes, &id.to_le_bytes())
@@ -108,7 +116,35 @@ impl Keys {
         }
         db.prepare_cached("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?)")?
             .execute(rusqlite::params_from_iter(args))?;
+        if let Some(detail) = &event.detail {
+            if detail.is_empty() || detail.len() > super::super::detail::LIMIT {
+                return Err(BAD);
+            }
+            let body = self
+                .body
+                .seal(detail.as_bytes(), &Self::binding(id as u64))
+                .map_err(|_| BAD)?;
+            db.prepare_cached("INSERT INTO details VALUES(?,?)")?
+                .execute(params![id, body])?;
+        }
         Ok(())
+    }
+    fn binding(id: u64) -> [u8; 9] {
+        let mut aad = [1; 9];
+        aad[1..].copy_from_slice(&id.to_le_bytes());
+        aad
+    }
+    pub(super) fn detail(&self, r: &Row<'_>) -> Result<Option<String>> {
+        let (id, event) = self.decode(r)?;
+        let Some(_) = event.detail else {
+            return Ok(None);
+        };
+        let blob = r.get_ref(9)?.as_blob()?;
+        if blob.len() > super::super::detail::LIMIT + 28 {
+            return Err(BAD);
+        }
+        let raw = self.body.open(blob, &Self::binding(id)).map_err(|_| BAD)?;
+        Ok(Some(std::str::from_utf8(&raw).map_err(|_| BAD)?.to_owned()))
     }
     pub(super) fn decode(&self, r: &Row<'_>) -> Result<(u64, Entry)> {
         let id: u64 = r.get(0)?;
@@ -123,6 +159,11 @@ impl Keys {
         for (n, part) in fields.iter_mut().zip(bytes.as_chunks::<8>().0) {
             *n = i64::from_le_bytes(*part);
         }
+        if !(0..=3).contains(&fields[7]) {
+            return Err(BAD);
+        }
+        let detailed = fields[7] & 2 != 0;
+        fields[7] &= 1;
         for (i, n) in fields[1..].iter().enumerate() {
             if r.get_ref(i + 2)?.as_blob()?
                 != self.index.search_tag(i as u8, *n).map_err(|_| BAD)?
@@ -149,6 +190,7 @@ impl Keys {
                 command: (command >= 0)
                     .then(|| label(COMMANDS, command as usize))
                     .transpose()?,
+                detail: detailed.then(String::new),
                 ok: ok == 1,
             },
         ))

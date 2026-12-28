@@ -193,6 +193,16 @@ impl Positions {
     }
 }
 impl Hits {
+    /// Compact offsets for a literal in an already decoded, bounded message.
+    pub(crate) fn literal(text: &str, needle: &str) -> Self {
+        let mut hits = Self::default();
+        if !needle.is_empty() {
+            for (byte, _) in text.match_indices(needle) {
+                hits.record(byte as u64);
+            }
+        }
+        hits
+    }
     fn record(&mut self, byte: u64) {
         let base = byte & !0xffff;
         let pos = byte as u16;

@@ -185,6 +185,19 @@ impl Stage {
         })
     }
 }
+// Exported drafts have the same origin and no-clobber rules as downloads.
+pub(super) fn save_draft(dest: &Path, data: &[u8]) -> Result<()> {
+    let folder = dest.parent().filter(|dir| dir.is_absolute()).ok_or(LOCAL)?;
+    let name = dest.file_name().and_then(|v| v.to_str()).ok_or(LOCAL)?;
+    let mut stage = Stage::create(folder, name)?;
+    stage
+        .file
+        .as_mut()
+        .ok_or(LOCAL)?
+        .write_all(data)
+        .map_err(|_| LOCAL)?;
+    stage.publish_checked(data.len() as u64, &AtomicBool::new(false), true)
+}
 struct Part {
     seq: u32,
     range: std::ops::Range<usize>,
@@ -469,6 +482,18 @@ async fn file(
 }
 #[cfg(all(windows, test))]
 pub(super) fn check_staging(folder: &Path) -> Result<()> {
+    let copy = folder.join("retained-draft.txt");
+    save_draft(&copy, b"draft\r\n")?;
+    assert_eq!(save_draft(&copy, b"lost"), Err(EXISTS));
+    assert_eq!(fs::read(&copy).map_err(|_| LOCAL)?, b"draft\r\n");
+    let mut zone = copy.as_os_str().to_owned();
+    zone.push(":Zone.Identifier");
+    assert!(
+        fs::read_to_string(zone)
+            .map_err(|_| LOCAL)?
+            .contains("ZoneId=3")
+    );
+    fs::remove_file(&copy).map_err(|_| LOCAL)?;
     let gate = AtomicBool::new(true);
     let stage = Stage::create(folder, "never.txt")?;
     let tmp = stage.temp.clone();

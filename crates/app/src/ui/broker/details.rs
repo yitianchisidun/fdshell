@@ -43,80 +43,79 @@ impl Record {
         let max_height =
             (screen.bottom() - anchor.rect.bottom()).max(anchor.rect.top() - screen.top()) - 48.;
         let mut action = None;
-        egui::Popup::from_toggle_button_response(anchor)
-            .layout(Layout::top_down(Align::Min))
-            .id(id)
-            .width(width + 28.)
-            .gap(6.)
-            .frame(theme::popup(ui).inner_margin(14))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(6., 6.);
-                ScrollArea::vertical()
-                    .id_salt(id)
-                    .min_scrolled_height(max_height.max(95.))
-                    .max_height(max_height.max(95.))
-                    .show(ui, |ui| {
-                        let m = &self.msg;
-                        ui.horizontal(|ui| {
-                            self.direction(ui);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.caption(crate::ui::local_time::format(self.time, true, true));
-                            });
+        theme::anchored_panel(
+            ui,
+            egui::Popup::from_toggle_button_response(anchor).id(id),
+            anchor.rect,
+            width,
+        )
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(6., 6.);
+            ScrollArea::vertical()
+                .id_salt(id)
+                .min_scrolled_height(max_height.max(95.))
+                .max_height(max_height.max(95.))
+                .show(ui, |ui| {
+                    let m = &self.msg;
+                    ui.horizontal(|ui| {
+                        self.direction(ui);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.caption(crate::ui::local_time::format(self.time, true, true));
                         });
-                        value(ui, l("主题"), &m.topic);
-                        ui.separator();
-                        ui.columns(3, |c| {
-                            c[0].caption(l("服务质量"));
-                            c[0].strong(format!("QoS {}", m.qos));
-                            c[1].caption(l("大小"));
-                            c[1].strong(format!("{} B", m.body.len()));
-                            c[2].caption(l("保留消息")).on_hover_text("RETAIN");
-                            c[2].strong(l(if m.retain { "是" } else { "否" }));
-                        });
-                        if m.expiry.is_some()
-                            || !m.content_type.is_empty()
-                            || !m.response.is_empty()
-                            || !m.correlation.is_empty()
-                        {
-                            ui.separator();
-                            if let Some(n) = m.expiry {
-                                value(ui, l("消息过期"), &format!("{n} s"));
-                            }
-                            if !m.content_type.is_empty() {
-                                value(ui, "Content-Type", &m.content_type);
-                            }
-                            if !m.response.is_empty() {
-                                value(ui, l("响应主题"), &m.response);
-                            }
-                            if !m.correlation.is_empty() {
-                                value(ui, l("关联数据"), &STANDARD.encode(&m.correlation));
-                            }
-                        }
-                        if !m.properties.is_empty() {
-                            ui.separator();
-                            ui.strong(l("用户属性"));
-                            for (k, v) in &m.properties {
-                                value(ui, k, v);
-                            }
-                        }
-                        let reply = v5 && mqtt::topic(&m.response, false);
-                        if editable && (reply || m.retain) {
-                            ui.separator();
-                            ui.horizontal_wrapped(|ui| {
-                                if reply && secondary(ui, l("回复")) {
-                                    action = Some(DetailAction::Reply);
-                                    ui.close();
-                                }
-                                if m.retain && danger(ui, l("清除保留消息")) {
-                                    action = Some(DetailAction::Clear);
-                                    ui.close();
-                                }
-                            });
-                        }
                     });
-            });
+                    value(ui, l("主题"), &m.topic);
+                    ui.separator();
+                    ui.columns(3, |c| {
+                        c[0].caption(l("服务质量"));
+                        c[0].strong(format!("QoS {}", m.qos));
+                        c[1].caption(l("大小"));
+                        c[1].strong(format!("{} B", m.body.len()));
+                        c[2].caption(l("保留消息")).on_hover_text("RETAIN");
+                        c[2].strong(l(if m.retain { "是" } else { "否" }));
+                    });
+                    if m.expiry.is_some()
+                        || !m.content_type.is_empty()
+                        || !m.response.is_empty()
+                        || !m.correlation.is_empty()
+                    {
+                        ui.separator();
+                        if let Some(n) = m.expiry {
+                            value(ui, l("消息过期"), &format!("{n} s"));
+                        }
+                        if !m.content_type.is_empty() {
+                            value(ui, "Content-Type", &m.content_type);
+                        }
+                        if !m.response.is_empty() {
+                            value(ui, l("响应主题"), &m.response);
+                        }
+                        if !m.correlation.is_empty() {
+                            value(ui, l("关联数据"), &STANDARD.encode(&m.correlation));
+                        }
+                    }
+                    if !m.properties.is_empty() {
+                        ui.separator();
+                        ui.strong(l("用户属性"));
+                        for (k, v) in &m.properties {
+                            value(ui, k, v);
+                        }
+                    }
+                    let reply = v5 && mqtt::topic(&m.response, false);
+                    if editable && (reply || m.retain) {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            if reply && secondary(ui, l("回复")) {
+                                action = Some(DetailAction::Reply);
+                                ui.close();
+                            }
+                            if m.retain && danger(ui, l("清除保留消息")) {
+                                action = Some(DetailAction::Clear);
+                                ui.close();
+                            }
+                        });
+                    }
+                });
+        });
         action
     }
 }

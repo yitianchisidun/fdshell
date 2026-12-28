@@ -179,7 +179,12 @@ impl Workspace {
             self.initialized = true;
             self.refresh();
         }
-        if self.follow && self.pending.is_none() && self.next.is_none() && self.draft.is_none() {
+        if self.follow
+            && !self.logs.held
+            && self.pending.is_none()
+            && self.next.is_none()
+            && self.draft.is_none()
+        {
             if let Some(due) = self.due
                 && due > std::time::Instant::now()
             {
@@ -204,6 +209,9 @@ impl Workspace {
         }
     }
     fn record_detail(&mut self, op: &str, content: String) {
+        if op == "logs" && self.logs.held {
+            return;
+        }
         // A new response can change every line while keeping the same length.
         self.logs.invalidate();
         if op == "inspect" {
@@ -807,6 +815,7 @@ impl Workspace {
                     self.next = Some(self.detail());
                     self.content.clear();
                     self.command_output = false;
+                    self.logs.resume();
                     self.follow = DETAILS[self.tab][self.mode] == "stats" && state == "running";
                     self.feedback = "";
                 }
@@ -817,7 +826,21 @@ impl Workspace {
                     theme::checkbox(ui, &mut self.show_json, "JSON");
                 }
                 if matches!(op, "logs" | "stats" | "events") && !self.command_output {
-                    theme::checkbox(ui, &mut self.follow, l("自动刷新")).on_hover_text("3 s");
+                    if op == "logs" && self.logs.held {
+                        if secondary(ui, l("回到最新")) {
+                            self.logs.resume();
+                            self.next = Some(self.detail());
+                        }
+                        ui.caption(l("已暂停"));
+                    } else if theme::checkbox(ui, &mut self.follow, l("自动刷新"))
+                        .on_hover_text("3 s")
+                        .changed()
+                        && op == "logs"
+                        && self.follow
+                    {
+                        self.logs.resume();
+                        self.next = Some(self.detail());
+                    }
                 }
                 if op == "events" {
                     ui.caption("1 h");
@@ -828,7 +851,7 @@ impl Workspace {
                         self.next = Some(self.detail());
                         self.feedback = "";
                     }
-                } else if op == "logs" {
+                } else if op == "logs" && !self.logs.held {
                     ui.caption("tail 200");
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -836,6 +859,9 @@ impl Workspace {
                         ui.ctx().copy_text(self.content.clone());
                     }
                     if icon_button(ui, "reload", l("刷新"), vec2(26., 26.)).clicked() {
+                        if op == "logs" {
+                            self.logs.resume();
+                        }
                         self.next = Some(self.detail());
                         self.feedback = "";
                     }
@@ -855,7 +881,18 @@ impl Workspace {
                 crate::ui::theme::disclosure(l("原始指标"))
                     .show(ui, |ui| details::render(ui, op, &self.content, wide));
             } else if op == "logs" && !self.command_output {
-                self.logs.show(ui, &self.content);
+                let held = self.logs.held;
+                self.logs.show(ui, &self.content, self.follow);
+                if !held && self.logs.held {
+                    if self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(cmd, _)| cmd.op == "logs")
+                    {
+                        self.pending = None;
+                    }
+                    ui.ctx().request_repaint();
+                }
             } else {
                 details::render(ui, op, &self.content, wide);
             }

@@ -3,9 +3,11 @@ mod clock;
 pub(crate) use clock::time_columns;
 mod fields;
 pub(crate) mod glass;
+#[cfg(test)]
+mod overlay_tests;
 pub(crate) use fields::{
-    disclosure, drag_open, entry, field_face, field_frame, key_recorder, number, picker_face,
-    search_face, seconds,
+    disclosure, drag_open, entry, field_face, field_frame, key_recorder, line_edit, number,
+    picker_face, search_face, seconds,
 };
 mod material;
 pub(super) use material::{SWITCH_TRAVEL, paint_switch, track_pointer};
@@ -711,6 +713,15 @@ pub fn presets<const N: usize>(
 pub fn popup(ui: &Ui) -> egui::Frame {
     popup_frame(ui.style())
 }
+/// Find tools share one elevated surface. Keep the list or document underneath flat.
+pub(super) fn find_panel(ui: &Ui) -> egui::Frame {
+    popup(ui).inner_margin(5).shadow(egui::epaint::Shadow {
+        blur: 12,
+        offset: [0, 2],
+        color: Color32::from_black_alpha(if ui.visuals().dark_mode { 58 } else { 27 }),
+        spread: 0,
+    })
+}
 pub fn popup_frame(style: &egui::Style) -> egui::Frame {
     egui::Frame::popup(style)
 }
@@ -837,7 +848,14 @@ pub(crate) fn popup_row(
     }
     let focus = hit.has_focus() && keyboard_focus(ui);
     let down = ui.input(|i| i.pointer.primary_down());
-    if hit.enabled() && (sweeping || (!down && (hit.hovered() || focus || cursor))) {
+    // Half of the gutter belongs to each neighbour, including when the
+    // pointer is only hovering. Otherwise crossing a gap resets the lens.
+    let hover = !down
+        && (hit.hovered()
+            || ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+                fields::row_contains(ui, hit, p) && ui.ctx().layer_id_at(p) == Some(hit.layer_id)
+            }));
+    if hit.enabled() && (sweeping || hover || (!down && (focus || cursor))) {
         slide.option(ui, r, sweeping || hit.is_pointer_button_down_on(), sweeping);
         return true;
     }
@@ -860,15 +878,22 @@ pub(crate) fn popup_option(
     }
     let focus = hit.has_focus() && keyboard_focus(ui);
     if selected {
-        let c = r.left_center() + vec2(13., 0.);
-        ui.painter().add(egui::Shape::line(
-            vec![c + vec2(-4., 0.), c + vec2(-1.3, 2.9), c + vec2(4.6, -3.3)],
-            Stroke::new(1.65_f32, colors(ui).ink),
-        ));
+        popup_check(ui, r);
     }
     if focus {
         self::focus(ui, r, choice_radius(r));
     }
+}
+
+pub(crate) fn popup_check(ui: &Ui, r: Rect) {
+    checkmark(ui, r.left_center() + vec2(13., 0.), colors(ui).ink);
+}
+
+fn checkmark(ui: &Ui, c: egui::Pos2, ink: Color32) {
+    ui.painter().add(egui::Shape::line(
+        vec![c + vec2(-4., 0.), c + vec2(-1.3, 2.9), c + vec2(4.6, -3.3)],
+        Stroke::new(1.65_f32, ink),
+    ));
 }
 
 pub fn choice<T: PartialEq>(
@@ -885,6 +910,33 @@ pub fn choice<T: PartialEq>(
     hit
 }
 
+/// Place the padded frame inside the viewport and choose the vertical
+/// side independently. A narrow window must not push it over the trigger.
+pub(crate) fn anchored_panel<'a>(
+    ui: &Ui,
+    base: egui::Popup<'a>,
+    trigger: Rect,
+    width: f32,
+) -> egui::Popup<'a> {
+    let screen = ui.ctx().content_rect();
+    let outer = width + 28.;
+    let left = screen.left() + 10.;
+    let x = trigger
+        .left()
+        .clamp(left, (screen.right() - 10. - outer).max(left));
+    base.anchor(Rect::from_min_size(
+        egui::pos2(x, trigger.top()),
+        vec2(outer, trigger.height()),
+    ))
+    .align(egui::RectAlign::BOTTOM_START)
+    .align_alternatives(&[egui::RectAlign::TOP_START])
+    .layout(egui::Layout::top_down(egui::Align::Min))
+    .frame(popup(ui).inner_margin(14))
+    .gap(6.)
+    .width(outer)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
 pub fn combo(id: impl std::hash::Hash) -> fields::Picker {
     let key = egui::Id::new(&id);
     fields::Picker(
@@ -895,24 +947,102 @@ pub fn combo(id: impl std::hash::Hash) -> fields::Picker {
 }
 
 pub fn checkbox(ui: &mut Ui, checked: &mut bool, label: &str) -> Response {
-    ui.scope(|ui| {
-        let p = colors(ui);
-        let widgets = &mut ui.visuals_mut().widgets;
-        for style in [
-            &mut widgets.inactive,
-            &mut widgets.hovered,
-            &mut widgets.active,
-        ] {
-            style.corner_radius = egui::CornerRadius::same(3);
-            style.bg_stroke = Stroke::new(1_f32, if *checked { p.primary } else { p.placeholder });
-            if *checked {
-                style.bg_fill = p.primary;
-                style.fg_stroke = Stroke::new(1.6_f32, p.on_primary);
-            }
+    let gap = GUTTER * 0.75;
+    let text = (!label.is_empty()).then(|| {
+        egui::WidgetText::from(label).into_galley(
+            ui,
+            None,
+            (ui.available_width() - CHECK_SIZE - gap).max(0.),
+            TextStyle::Button,
+        )
+    });
+    let height = ui.spacing().interact_size.y.max(20.);
+    let size = text.as_ref().map_or(vec2(height, height), |g| {
+        vec2(
+            (CHECK_SIZE + gap + g.size().x).max(height),
+            height.max(g.size().y),
+        )
+    });
+    let hit = check_slot(ui, checked, label, size);
+    if let Some(galley) = text
+        && ui.is_rect_visible(hit.rect)
+    {
+        let pos = hit.rect.left_center() + vec2(CHECK_SIZE + gap, -galley.size().y * 0.5);
+        ui.painter().galley(pos, galley, colors(ui).ink);
+    }
+    hit
+}
+
+const CHECK_SIZE: f32 = 16.;
+
+/// The row's text is part of the hit target. A separate copy button can
+/// follow it without also changing selection.
+pub(crate) fn check_slot(
+    ui: &mut Ui,
+    checked: &mut bool,
+    name: &str,
+    size: egui::Vec2,
+) -> Response {
+    let (rect, mut hit) = ui.allocate_exact_size(size, egui::Sense::click());
+    if hit.clicked() {
+        *checked = !*checked;
+        hit.mark_changed();
+    }
+    hit.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *checked, name)
+    });
+    if !ui.is_rect_visible(rect) {
+        return hit;
+    }
+    let p = colors(ui);
+    let hot = hit.hovered() && ui.is_enabled();
+    let down = hit.is_pointer_button_down_on();
+    let hover = feedback(ui, &hit, hot);
+    let center = if rect.width() == rect.height() {
+        rect.center()
+    } else {
+        rect.left_center() + vec2(CHECK_SIZE * 0.5, 0.)
+    };
+    let square = Rect::from_center_size(center, egui::Vec2::splat(CHECK_SIZE)).shrink(if down {
+        0.5
+    } else {
+        0.
+    });
+    let radius = 4.;
+    if hit.has_focus() {
+        focus(ui, square.expand(2.5), radius + 2.5);
+    }
+    let tone = if down {
+        p.primary_pressed
+    } else if hot {
+        p.primary_hover
+    } else {
+        p.primary
+    };
+    if *checked {
+        let alpha = if glass::enabled(ui.ctx()) { 0.94 } else { 1. };
+        ui.painter()
+            .rect_filled(square, radius, tone.gamma_multiply(alpha));
+        checkmark(ui, square.center(), p.on_primary);
+    } else {
+        let fill = if glass::enabled(ui.ctx()) {
+            glass::inset(ui)
+        } else {
+            p.glass
+        };
+        ui.painter().rect_filled(square, radius, fill);
+        if hover > 0. {
+            ui.painter()
+                .rect_filled(square, radius, tone.gamma_multiply(0.10 * hover));
         }
-        ui.checkbox(checked, label)
-    })
-    .inner
+        ui.painter().rect_stroke(
+            square,
+            radius,
+            Stroke::new(1. + 0.4 * hover, if hot { tone } else { p.edge }),
+            egui::StrokeKind::Inside,
+        );
+    }
+    hit
 }
 
 #[cfg(test)]

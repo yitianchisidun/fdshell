@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 pub(super) mod archive;
 mod details;
 mod feed;
+mod find;
 mod options;
 mod panes;
 pub(crate) mod queues;
@@ -124,13 +125,43 @@ impl Composer {
         }
     }
 }
+struct Packet {
+    target: String,
+    partition: i32,
+    offset: i64,
+    null_body: bool,
+    fields: crate::queue::KafkaFields,
+}
+impl Packet {
+    fn size(&self) -> usize {
+        self.target.len()
+            + self.fields.key.as_ref().map_or(0, String::len)
+            + self
+                .fields
+                .headers
+                .iter()
+                .map(|h| {
+                    std::mem::size_of_val(h)
+                        + h.name.len()
+                        + h.value.as_ref().map_or(0, String::len)
+                })
+                .sum::<usize>()
+    }
+}
 struct Record {
+    packet: Option<Box<Packet>>,
     seq: u64,
     time: u64,
     msg: Message,
     out: bool,
     preview: feed::Preview,
 }
+impl Record {
+    fn size(&self) -> usize {
+        self.msg.size() + self.packet.as_deref().map_or(0, Packet::size)
+    }
+}
+
 #[derive(Default)]
 struct History {
     rows: VecDeque<Record>,
@@ -140,10 +171,14 @@ struct History {
     paused: Option<u64>,
     direction: Option<bool>,
     search: String,
+    find: Option<Box<find::BodyFind>>,
+    search_field: scope::SearchField,
     search_cache: std::cell::RefCell<scope::SearchCache>,
     scope: Topic,
     reveal_latest: bool,
     position: feed::Position,
+    layout: feed::Layout,
+    topic_counts: topics::TopicCounts,
     folded: std::collections::BTreeSet<String>,
     mode: usize,
     rendered: String,
@@ -151,30 +186,39 @@ struct History {
 }
 impl History {
     fn push(&mut self, msg: Message, out: bool) {
+        self.push_with_packet(msg, out, None);
+    }
+    fn push_with_packet(&mut self, msg: Message, out: bool, packet: Option<Box<Packet>>) {
         let time = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
         self.seq += 1;
         let preview = feed::Preview::new(&msg.body);
-        self.size += msg.size();
-        self.rows.push_back(Record {
+        let record = Record {
             seq: self.seq,
+            packet,
             time,
             msg,
             out,
             preview,
-        });
+        };
+        self.size += record.size();
+        self.rows.push_back(record);
         while (self.size > 16 * 1024 * 1024 || self.rows.len() > 5000)
             && let Some(old) = self.rows.pop_front()
         {
-            self.size -= old.msg.size();
+            self.size -= old.size();
             self.search_cache.get_mut().evict(old.seq);
             if self.selected == Some(old.seq) {
-                self.selected = None;
-                self.rendered.clear();
+                self.deselect();
             }
         }
+    }
+    fn deselect(&mut self) {
+        self.selected = None;
+        self.find = None;
+        self.rendered = String::new();
     }
     fn current(&self) -> Option<&Record> {
         let seq = self.selected?;

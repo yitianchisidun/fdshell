@@ -750,17 +750,17 @@ mod tests {
             let ctx = egui::Context::default();
             // Exercise parsing and full-screen resize while the tab is hidden.
             let visible = std::sync::atomic::AtomicBool::new(false);
+            let prompt = async {
+                while !screen
+                    .lock()
+                    .is_ok_and(|s| s.screen().contents().contains("fixture$"))
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
             if disconnect {
                 // Dropping the running future mirrors Terminal::drop aborting its task.
                 // The fixture must observe EOF without an injected shell command.
-                let prompt = async {
-                    while !screen
-                        .lock()
-                        .is_ok_and(|s| s.screen().contents().contains("fixture$"))
-                    {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                };
                 tokio::select! {
                     result = run(cmd, rx, sizes, screen.clone(), &state, &ctx, &visible) => {
                         return Err(result.err().unwrap_or(FAILURE).into());
@@ -779,6 +779,15 @@ mod tests {
                         .is_ok()
                 {
                     assert!(*status.borrow() == Status::Interactive);
+                    // Interactive signals a running client. The first remote
+                    // screen can still be in flight when compilation is busy.
+                    resize.send_replace((40, 105));
+                    assert!(
+                        tokio::time::timeout(Duration::from_secs(3), prompt)
+                            .await
+                            .is_ok(),
+                        "missing initial terminal output"
+                    );
                     for size in [(40, 105), (15, 66), (40, 105)] {
                         resize.send_replace(size);
                         tokio::time::sleep(Duration::from_millis(300)).await;

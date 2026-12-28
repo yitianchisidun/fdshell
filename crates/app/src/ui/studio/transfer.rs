@@ -61,9 +61,8 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str) -> egui::Response {
     ui.add_sized(
         [ui.available_width(), ROW],
         crate::ui::theme::entry(
-            egui::TextEdit::singleline(text)
+            crate::ui::theme::line_edit(text)
                 .margin(egui::Margin::symmetric(9, 0))
-                .vertical_align(egui::Align::Center)
                 .hint_text(hint),
         ),
     )

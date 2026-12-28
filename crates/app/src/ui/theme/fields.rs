@@ -111,6 +111,11 @@ fn surface(ui: &Ui, rect: Rect, kind: Kind, focus: bool, hot: bool) -> Shape {
     if live {
         glass::field(Shape::rect_filled(face, radius, fill), Shape::Vec(layers))
     } else {
+        // Mark tall editors too. Their recessed background is control ink,
+        // never the substrate of a popup above the form.
+        if face.height() > super::CONTROL * 2. {
+            layers.push(Shape::Noop);
+        }
         Shape::Vec(layers)
     }
 }
@@ -266,6 +271,14 @@ pub(crate) fn field_frame(ui: &Ui) -> egui::Frame {
         .corner_radius(RADIUS)
 }
 
+/// Give text, hints and the caret the same centreline, including in
+/// dense grids. Callers may reserve a different inset for inline icons.
+pub(crate) fn line_edit(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text)
+        .vertical_align(egui::Align::Center)
+        .margin(egui::Margin::symmetric(9, 2))
+}
+
 pub(crate) struct Entry<'a>(egui::TextEdit<'a>);
 
 pub(crate) fn entry(edit: egui::TextEdit<'_>) -> Entry<'_> {
@@ -392,6 +405,17 @@ impl Picker {
         let slot = ui.painter().add(Shape::Noop);
         let style = ui.style().clone();
         quiet(ui);
+        // A combo measures its child inside the button margin, then adds
+        // the margin back. Match the actual toolbar height before centering
+        // the label so the face and the hit box do not sink below siblings.
+        let row = ui.available_rect_before_wrap().height();
+        if ui.layout().main_dir().is_horizontal() && (row - super::CONTROL).abs() <= 1. {
+            let line = ui
+                .text_style_height(&egui::TextStyle::Button)
+                .max(style.spacing.icon_width);
+            ui.spacing_mut().interact_size.y = row;
+            ui.spacing_mut().button_padding.y = ((row - line) * 0.5).max(0.);
+        }
         // Fit the list to the larger side of its anchor. egui otherwise
         // clips long menus in short windows before the scroll area ends.
         let viewport = ui.ctx().content_rect();
@@ -400,6 +424,8 @@ impl Picker {
             (top - viewport.top()).max(viewport.bottom() - top - ui.spacing().interact_size.y);
         let height = ui.spacing().combo_height.min((room - 20.).max(56.));
         let out = self.0.height(height).show_ui(ui, |popup| {
+            popup.spacing_mut().button_padding = style.spacing.button_padding;
+            popup.spacing_mut().interact_size.y = style.spacing.interact_size.y;
             popup.visuals_mut().widgets = style.visuals.widgets.clone();
             popup.visuals_mut().text_edit_bg_color = style.visuals.text_edit_bg_color;
             let release = popup.layer_id().id.with("picker-release");
@@ -516,7 +542,7 @@ fn arm(ui: &Ui, layer: egui::Id) {
 // egui reserves item_spacing between painted pills. Split the gutter at
 // its midpoint (half-open), without extending into a scrollbar or another
 // popup. resolve from the button event, not the final cursor of the frame.
-fn row_contains(ui: &Ui, hit: &Response, p: egui::Pos2) -> bool {
+pub(super) fn row_contains(ui: &Ui, hit: &Response, p: egui::Pos2) -> bool {
     let band = hit
         .rect
         .expand2(vec2(0., ui.spacing().item_spacing.y.max(0.) * 0.5))

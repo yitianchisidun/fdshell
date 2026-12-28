@@ -15,6 +15,8 @@ import (
 )
 
 type request struct {
+	Kafka                                            *kafkaFields
+	Binary                                           bool
 	Proxy                                            bool
 	Local, Tools                                     string
 	Network, Volume, Mount, Restart                  string
@@ -32,7 +34,8 @@ type metrics struct {
 	Ready, Unacked, Consumers *int64
 }
 type item struct {
-	Metrics               *metrics `json:",omitempty"`
+	Kafka                 *kafkaFields `json:",omitempty"`
+	Metrics               *metrics     `json:",omitempty"`
 	Name, Info, Kind, Key string
 	Partition             int
 	Offset                int64
@@ -52,7 +55,7 @@ func (q request) config() *tls.Config {
 	return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
 }
 func (q request) valid() bool {
-	if q.Limit < 1 || q.Limit > 100 || q.Timestamp < 0 || q.Partition > 2147483647 || q.Partition < 0 || q.Offset < -1 || len(q.Payload) > 1<<20 {
+	if q.Limit < 1 || q.Limit > 100 || q.Timestamp < 0 || q.Partition > 2147483647 || q.Partition < 0 || q.Offset < -1 || !q.validRecord() {
 		return false
 	}
 	for _, s := range []string{q.Target, q.Broker, q.Key, q.Tags, q.Exchange} {
@@ -196,7 +199,7 @@ func execute(in io.Reader) (out result) {
 		if !utf8.ValidString(v.Name) {
 			return result{Error: "encoding"}
 		}
-		n += len(v.Body) + len(v.Name) + len(v.Key) + len(v.Info)
+		n += v.Kafka.size() + len(v.Body) + len(v.Name) + len(v.Key) + len(v.Info)
 		if n > 4<<20 {
 			return result{Error: "size"}
 		}

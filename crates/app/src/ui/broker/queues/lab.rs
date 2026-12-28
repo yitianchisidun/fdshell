@@ -44,7 +44,26 @@ fn queue_lab_navigation() -> TestResult {
             click(&ctx, l("连接"), |ui| w.show(ui, &p, &rt))?;
         }
         settle(&ctx, &mut w, &p, &rt)?;
-        w.filter = "fdshell-demo".into();
+        // A listening name server may still be waiting for broker registration.
+        // Retry only the read-only listing, never the action under test.
+        let deadline = std::time::Instant::now() + Duration::from_secs(45);
+        let mut refreshes = 0;
+        while driver == "rocketmq"
+            && !w.resources.iter().any(|item| item.name == "fdshell-demo")
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(800));
+            frame(&ctx, vec![], |ui| w.start(ui, &p, &rt, "list"));
+            settle(&ctx, &mut w, &p, &rt)?;
+            refreshes += 1;
+        }
+        assert!(
+            w.resources.iter().any(|item| item.name == "fdshell-demo"),
+            "{driver} is missing the test resource after {refreshes} refreshes"
+        );
+        eprintln!("{driver} resource ready after {refreshes} refreshes");
+        // The filter text itself must never be a candidate for the row click.
+        w.filter = "shell-demo".into();
         click(&ctx, "fdshell-demo", |ui| w.show(ui, &p, &rt))?;
         settle(&ctx, &mut w, &p, &rt)?;
         assert_eq!(w.request.target, "fdshell-demo");
@@ -122,6 +141,34 @@ fn local_broker_pointer_roundtrip() -> TestResult {
                 _ => mqtt.session.is_none(),
             };
             if done {
+                if label == "发布" {
+                    mqtt.history.select(mqtt.history.seq, 1);
+                    let draft = mqtt.draft.body.clone();
+                    let key = |key, modifiers| egui::Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        repeat: false,
+                        physical_key: None,
+                    };
+                    for events in [
+                        vec![key(egui::Key::F, egui::Modifiers::COMMAND)],
+                        vec![],
+                        vec![egui::Event::Text("hello".into())],
+                        vec![],
+                    ] {
+                        frame(&ctx, events, |ui| mqtt.show(ui, &p, &rt));
+                    }
+                    assert_eq!(mqtt.history.find.as_ref().map(|f| f.hits.len), Some(1));
+                    frame(
+                        &ctx,
+                        vec![key(egui::Key::Escape, egui::Modifiers::NONE)],
+                        |ui| mqtt.show(ui, &p, &rt),
+                    );
+                    assert!(mqtt.history.find.is_none());
+                    assert_eq!(mqtt.draft.body, draft);
+                    assert_eq!(mqtt.history.counts(), [1, 1]);
+                }
                 break;
             }
             assert!(start.elapsed() < Duration::from_secs(6), "{label}");

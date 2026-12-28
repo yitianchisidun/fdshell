@@ -24,29 +24,36 @@ pub(crate) struct Document {
     pub source: Option<(String, String)>,
     pub text: String,
 }
-fn binding(p: &Profile) -> String {
+fn server_prefix(p: &Profile) -> String {
     format!(
-        "{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:",
         p.driver,
         p.host,
         p.port,
         p.user.len(),
-        p.user,
-        p.database
+        p.user
     )
 }
+fn binding(p: &Profile) -> String {
+    let mut value = server_prefix(p);
+    value.push_str(&p.database);
+    value
+}
 impl Document {
+    /// Tabs can retain a different database than the current browser. Never
+    /// expose the private connection prefix, even if a binding is stale.
+    pub fn database_for(&self, p: &Profile) -> Option<&str> {
+        if self.owner != p.id || !matches!(p.driver.as_str(), "postgres" | "mysql" | "dm") {
+            return None;
+        }
+        self.binding.strip_prefix(&server_prefix(p))
+    }
     // Persist the database on the document. Execution still requires the exact target.
     pub fn belongs(&self, p: &Profile) -> bool {
-        if self.owner != p.id || !matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
-            return false;
-        }
-        let mut server = p.clone();
-        server.database.clear();
-        let prefix = binding(&server);
-        let Some(name) = self.binding.strip_prefix(&prefix) else {
+        let Some(name) = self.database_for(p) else {
             return false;
         };
+        let mut server = p.clone();
         server.database = name.to_owned();
         server.valid()
     }
@@ -135,6 +142,9 @@ pub(crate) fn valid(book: &Book) -> bool {
     })
 }
 pub(crate) struct Results {
+    // Store the complete snapshot together. A parked result must never be
+    // interpreted as an empty result by a copy or export action.
+    parked: Option<Box<(Preview, crate::catalog::PackedRows)>>,
     pub selection: crate::catalog::edit::Actions,
     pub size: usize,
     pub page: usize,
@@ -149,12 +159,14 @@ pub(crate) struct Results {
 impl Results {
     pub fn new(v: &Preview) -> Self {
         Self {
+            parked: None,
             selection: Default::default(),
             size: crate::catalog::paging::DEFAULT,
             page: 0,
             bytes: v.rows.iter().flatten().map(|s| s.len() as u64).sum(),
             rows: (0..v.rows.len()).collect(),
-            original: (0..v.rows.len()).collect(),
+            // The initial order is implicit until the first local sort.
+            original: Vec::new(),
             term: String::new(),
             field: None,
             version: 0,
@@ -162,6 +174,17 @@ impl Results {
         }
     }
     pub fn sort(&mut self, v: &mut Preview, (j, direction): (usize, Option<bool>)) {
+        // Reject inconsistent metadata before draining anything. A short null
+        // mask must never truncate a result through iterator zip.
+        if j >= v.columns.len()
+            || v.nulls.len() != v.rows.len()
+            || v.rows
+                .iter()
+                .zip(&v.nulls)
+                .any(|(r, flags)| j >= r.len() || j >= flags.len())
+        {
+            return;
+        }
         let order = crate::catalog::paging::Order::by(v, j, direction);
         let numeric = matches!(
             v.columns[j].1.as_str(),
@@ -180,10 +203,12 @@ impl Results {
                 | "float"
                 | "double"
         );
-        let mut items = std::mem::take(&mut v.rows)
-            .into_iter()
-            .zip(std::mem::take(&mut v.nulls))
-            .zip(std::mem::take(&mut self.original))
+        let mut items = v
+            .rows
+            .drain(..)
+            .zip(v.nulls.drain(..))
+            .enumerate()
+            .map(|(i, values)| (values, self.original.get(i).copied().unwrap_or(i)))
             .collect::<Vec<_>>();
         items.sort_by(|((a, x), i), ((b, y), k)| {
             let Some(o) = &order else {
@@ -202,10 +227,24 @@ impl Results {
             });
             (if o.descending { cmp.reverse() } else { cmp }).then(i.cmp(k))
         });
+        self.original.clear();
+        if order.is_some() {
+            self.original.reserve(items.len());
+        } else {
+            self.original = Vec::new();
+        }
         for ((row, nulls), idx) in items {
             v.rows.push(row);
             v.nulls.push(nulls);
-            self.original.push(idx);
+            if order.is_some() {
+                self.original.push(idx);
+            }
+        }
+        if !self.term.is_empty() {
+            self.rows.clear();
+            self.rows.extend(crate::search::matching_rows(
+                &v.rows, &self.term, self.field,
+            ));
         }
         self.selection = Default::default();
         v.order = order;
@@ -261,6 +300,22 @@ pub(crate) struct Draft {
     pub risk: Option<&'static str>,
 }
 impl Draft {
+    pub(crate) fn park_result(&mut self, reuse: &mut crate::catalog::RowBuffers) {
+        if let (Some(view), Some(preview)) = (&mut self.view, &mut self.result)
+            && let Some(packed) = crate::catalog::PackedRows::pack(preview, reuse)
+            && let Some(snapshot) = self.result.take()
+        {
+            view.parked = Some(Box::new((snapshot, packed)));
+        }
+    }
+    fn restore_result(&mut self, reuse: crate::catalog::RowBuffers) {
+        if let Some(saved) = self.view.as_mut().and_then(|v| v.parked.take()) {
+            let (mut preview, packed) = *saved;
+            packed.restore(&mut preview, reuse);
+            self.result = Some(preview);
+        }
+    }
+
     // Switching is explicit and never edits SQL or rebinds a saved document in place.
     pub fn retarget(&mut self, p: &Profile) {
         if !self.doc.matches(p) {
@@ -314,7 +369,11 @@ impl Draft {
 }
 #[derive(Default)]
 pub(crate) struct Workspace {
+    // Keep the most recent pair ready for back-and-forth comparisons.
+    recent: [Option<u64>; 2],
     pub open: BTreeMap<u64, Draft>,
+    // Task completions request a repaint. Idle drafts need no per-frame polling.
+    pub pending_tasks: std::collections::BTreeSet<u64>,
     pub alternate: BTreeMap<u64, Box<crate::catalog::Browser>>,
     pub active: Option<u64>,
     pub closing: Option<u64>,
@@ -325,6 +384,25 @@ pub(crate) struct Workspace {
     serial: u64,
 }
 impl Workspace {
+    pub(crate) fn visit(&mut self, key: u64) -> Option<&mut Draft> {
+        if !self.open.contains_key(&key) {
+            return None;
+        }
+        let mut reuse = crate::catalog::RowBuffers::default();
+        if self.recent[0] != Some(key) {
+            if let Some(old) = self.recent[1]
+                && old != key
+                && let Some(draft) = self.open.get_mut(&old)
+            {
+                draft.park_result(&mut reuse);
+            }
+            self.recent = [Some(key), self.recent[0]];
+        }
+        let draft = self.open.get_mut(&key)?;
+        draft.restore_result(reuse);
+        Some(draft)
+    }
+
     pub fn protected(&self, id: u64) -> bool {
         self.open
             .values()

@@ -41,6 +41,8 @@ pub(super) fn ceiling(p: &Profile) -> &'static str {
     l(match (p.driver.as_str(), p.tls, p.protect) {
         ("ssh", _, true) => "预设诊断",
         ("ssh", _, false) => "允许执行命令",
+        ("mysql" | "postgres" | "dm", false, _) => "本地库列表与摘要",
+        ("redis", false, _) => "桌面摘要",
         (_, false, _) => "需要 TLS",
         ("mysql" | "postgres" | "dm", true, _) if p.database.trim().is_empty() => "元数据",
         (_, _, true) => "只读",
@@ -62,7 +64,7 @@ fn dm_access_ceiling_follows_tls_and_selected_schema() {
     p.protect = false;
     assert_eq!(ceiling(&p), l("条件更新单个字段"));
     p.tls = false;
-    assert_eq!(ceiling(&p), l("需要 TLS"));
+    assert_eq!(ceiling(&p), l("本地库列表与摘要"));
 }
 #[test]
 fn all_desktop_prompts_require_a_scoped_choice() -> Result<(), Box<dyn std::error::Error>> {
@@ -357,6 +359,7 @@ pub(super) fn live_access(
                         && session.revoke(grant.target, grant.id, grant.blocked)
                     {
                         events.push_back(Entry {
+                            detail: None,
                             client: client.clone(),
                             target: Some(grant.target),
                             service: target.label(),

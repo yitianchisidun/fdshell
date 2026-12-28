@@ -530,46 +530,8 @@ impl Drop for Pending {
     }
 }
 type Boundaries = Option<[Option<Window>; 2]>;
-// Keep headers searchable without retaining a heap allocation per cell on inactive tabs.
-struct PackedRows {
-    text: String,
-    lengths: Vec<u32>,
-    width: usize,
-}
-impl PackedRows {
-    fn pack(v: &mut Preview) -> Option<Self> {
-        let width = v.rows.first()?.len();
-        if width * v.rows.len() < 1024 || v.rows.iter().any(|r| r.len() != width) {
-            return None;
-        }
-        let mut lengths = Vec::with_capacity(width * v.rows.len());
-        let mut text = String::with_capacity(v.rows.iter().flatten().map(String::len).sum());
-        for value in std::mem::take(&mut v.rows).into_iter().flatten() {
-            lengths.push(value.len() as u32);
-            text.push_str(&value);
-        }
-        Some(Self {
-            text,
-            lengths,
-            width,
-        })
-    }
-    fn unpack(self) -> Vec<Vec<String>> {
-        let mut offset = 0;
-        self.lengths
-            .chunks(self.width)
-            .map(|r| {
-                r.iter()
-                    .map(|&len| {
-                        let start = offset;
-                        offset += len as usize;
-                        self.text[start..offset].to_owned()
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-}
+mod packed;
+pub(crate) use packed::{PackedRows, RowBuffers};
 struct Snapshot {
     packed: Option<PackedRows>,
     editor: Option<edit::Editor>,
@@ -754,11 +716,12 @@ impl Browser {
         }
         self.actions = Default::default();
         self.matches = Default::default();
+        let mut reuse = RowBuffers::default();
         if let (Some(id), Some(mut preview)) = (self.current_slot.take(), self.preview.take()) {
             self.parked.insert(
                 id,
                 Snapshot {
-                    packed: PackedRows::pack(&mut preview),
+                    packed: PackedRows::pack(&mut preview, &mut reuse),
                     editor: self.editor.take().filter(edit::Editor::dirty),
                     bounds: self.bounds.take(),
                     preview,
@@ -773,7 +736,7 @@ impl Browser {
             && let Some(mut view) = self.parked.remove(&id)
         {
             if let Some(packed) = view.packed {
-                view.preview.rows = packed.unpack();
+                packed.restore(&mut view.preview, reuse);
             }
             self.editor = view.editor;
             self.bounds = view.bounds;
@@ -821,6 +784,10 @@ impl Browser {
             self.focus(None);
         }
         self.parked.remove(&id);
+    }
+    #[cfg(test)]
+    pub(crate) fn display_fixture(&mut self, data: Preview) {
+        self.display(data);
     }
     fn display(&mut self, data: Preview) {
         if let Some(id) = self.slot_for(&data.table) {
@@ -1420,7 +1387,16 @@ fn plan(table: &Table, columns: Vec<Meta>, pg: bool) -> Result<(String, Preview)
 }
 fn cell(value: Option<String>) -> String {
     match value {
-        Some(s) if s.chars().count() > 256 => s.chars().take(256).chain(['…']).collect(),
+        Some(mut s) if s.len() > 256 => {
+            if let Some((end, _)) = s.char_indices().nth(256) {
+                s.truncate(end);
+                s.push('…');
+                if s.capacity() > 2048 {
+                    s.shrink_to_fit();
+                }
+            }
+            s
+        }
         Some(s) => s,
         None => "NULL".into(),
     }
@@ -1472,7 +1448,10 @@ macro_rules! rows {
                 q = q.bind(value);
             }
         }
-        let records = q.fetch_all(&mut **$tx).await.map_err(|e| read_error(&e))?;
+        // Decode while the driver row is live. A wide page must not retain
+        // both a complete set of wire rows and a second editable copy.
+        use futures_util::TryStreamExt as _;
+        let mut records = q.fetch(&mut **$tx);
         let explain = $explain;
         if explain {
             $data.insert_names.clear();
@@ -1480,10 +1459,17 @@ macro_rules! rows {
             $data.excluded = vec![false];
             $data.size = 512;
         }
-        $data.more = records.len() > $data.size;
-        for record in records.into_iter().take($data.size) {
-            let mut row = Vec::new();
-            let mut nulls = Vec::new();
+        let width = $data.columns.len();
+        $data.more = false;
+        while let Some(record) = records.try_next().await.map_err(|e| read_error(&e))? {
+            if $data.rows.len() >= $data.size {
+                // Drain the bounded lookahead, including any terminal error,
+                // before reusing the connection or committing the preview.
+                $data.more = true;
+                continue;
+            }
+            let mut row = Vec::with_capacity(width);
+            let mut nulls = Vec::with_capacity(width);
             for i in 0..$data.columns.len() {
                 let value = record
                     .try_get::<Option<String>, _>(i)
@@ -2408,6 +2394,9 @@ mod tests {
         assert_eq!(list.stats[0].fields, Some(4));
         assert!(list.more && list.tables[0].comment.len() == 256 && !list.tables[0].base);
         assert_eq!(cell(Some("文".repeat(300))).chars().count(), 257);
+        assert_eq!(cell(Some("🙂".repeat(256))), "🙂".repeat(256));
+        assert_eq!(cell(Some("🙂".repeat(257))), "🙂".repeat(256) + "…");
+        assert_eq!(cell(Some("a".repeat(257))), "a".repeat(256) + "…");
         Ok(())
     }
     #[test]

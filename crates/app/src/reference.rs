@@ -1044,7 +1044,7 @@ impl Editor {
             let w = ui.available_width();
             let module = (w * 0.27).clamp(108., 148.);
             let r = ui.add(crate::ui::theme::entry(
-                TextEdit::singleline(&mut self.note.title)
+                crate::ui::theme::line_edit(&mut self.note.title)
                     .hint_text(crate::ui::placeholder(ui, localize("标题")))
                     .margin(egui::Margin::symmetric(10, 7))
                     .char_limit(80)

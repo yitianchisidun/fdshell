@@ -124,9 +124,7 @@ impl Studio {
                             ui.add_sized(
                                 vec2(86., theme::CONTROL),
                                 crate::ui::theme::entry(
-                                    TextEdit::singleline(forwarded)
-                                        .hint_text("1–65535")
-                                        .vertical_align(Align::Center),
+                                    crate::ui::theme::line_edit(forwarded).hint_text("1–65535"),
                                 ),
                             );
                         }

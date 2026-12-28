@@ -24,8 +24,24 @@ pub(crate) fn glyph(ui: &mut Ui, id: &str, size: f32) {
 // Protocol trademarks are kept in their original colors. All other marks
 // share the same stroke geometry with the offline preview.
 const PROTOCOLS: [&str; 4] = ["mysql", "postgres", "redis", "docker"];
-const SIZES: [usize; 6] = [16, 18, 24, 32, 40, 48];
-const COLUMNS: usize = 10;
+#[path = "../symbol_sizes.rs"]
+mod symbol_sizes;
+use symbol_sizes::{BANDS, COLUMNS};
+
+const SHEETS: [(&str, &[u8]); BANDS.len()] = [
+    (
+        "symbols-16",
+        include_bytes!(concat!(env!("OUT_DIR"), "/symbols-16.png")),
+    ),
+    (
+        "symbols-24",
+        include_bytes!(concat!(env!("OUT_DIR"), "/symbols-24.png")),
+    ),
+    (
+        "symbols-40",
+        include_bytes!(concat!(env!("OUT_DIR"), "/symbols-40.png")),
+    ),
+];
 
 fn indices() -> &'static std::collections::HashMap<&'static str, usize> {
     static SYMBOLS: std::sync::OnceLock<std::collections::HashMap<&str, usize>> =
@@ -40,7 +56,7 @@ fn indices() -> &'static std::collections::HashMap<&'static str, usize> {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct ProtocolMarks(pub Vec<(egui::TextureId, std::sync::Arc<egui::ColorImage>)>);
+pub(crate) struct ProtocolMarks(pub Vec<egui::TextureId>);
 
 fn texture(
     ctx: &egui::Context,
@@ -51,15 +67,15 @@ fn texture(
     if let Some(handle) = ctx.data(|d| d.get_temp(id)) {
         return Some(handle);
     }
-    let image = std::sync::Arc::new(make()?);
-    let handle = ctx.load_texture(name, image.clone(), egui::TextureOptions::LINEAR);
+    let image = make()?;
+    let handle = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
     // Only the three bundled protocol sheets are eligible to illuminate
     // a moving tab. Never forward user textures or the full symbol atlas.
     if matches!(name, "protocols" | "dm-official" | "mqtt-official") {
         ctx.data_mut(|d| {
             d.get_temp_mut_or_default::<ProtocolMarks>(egui::Id::new("fdshell.protocol-marks"))
                 .0
-                .push((handle.id(), image))
+                .push(handle.id())
         });
     }
     ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
@@ -67,11 +83,7 @@ fn texture(
 }
 
 fn png(data: &[u8]) -> Option<egui::ColorImage> {
-    let raw = image::load_from_memory_with_format(data, image::ImageFormat::Png)
-        .ok()?
-        .into_rgba8();
-    let size = [raw.width() as usize, raw.height() as usize];
-    Some(egui::ColorImage::from_rgba_unmultiplied(size, &raw))
+    crate::raster::decode(data, image::ImageFormat::Png)
 }
 
 fn alias(id: &str) -> &str {
@@ -84,24 +96,28 @@ fn alias(id: &str) -> &str {
     }
 }
 
-fn symbol_uv(index: usize, pixels: f32) -> egui::Rect {
+fn symbol_uv(index: usize, pixels: f32) -> (usize, egui::Rect) {
     let rows = indices().len().div_ceil(COLUMNS);
-    let mut top = 0;
-    let mut side = SIZES[0];
-    for next in &SIZES[1..] {
-        if 2. * pixels <= (side + next) as f32 {
-            break;
-        }
-        top += rows * side;
-        side = *next;
-    }
-    let w = COLUMNS * SIZES[SIZES.len() - 1];
-    let h = rows * SIZES.iter().sum::<usize>();
+    let band = BANDS
+        .windows(2)
+        .position(|b| 2. * pixels <= (b[0][1] + b[1][0]) as f32)
+        .unwrap_or(BANDS.len() - 1);
+    let [lo, hi] = BANDS[band];
+    let (side, top) = if 2. * pixels <= (lo + hi) as f32 {
+        (lo, 0)
+    } else {
+        (hi, rows * lo)
+    };
+    let w = COLUMNS * hi;
+    let h = rows * (lo + hi);
     let x = index % COLUMNS * side;
     let y = top + index / COLUMNS * side;
-    egui::Rect::from_min_size(
-        egui::pos2(x as f32 / w as f32, y as f32 / h as f32),
-        vec2(side as f32 / w as f32, side as f32 / h as f32),
+    (
+        band,
+        egui::Rect::from_min_size(
+            egui::pos2(x as f32 / w as f32, y as f32 / h as f32),
+            vec2(side as f32 / w as f32, side as f32 / h as f32),
+        ),
     )
 }
 
@@ -141,18 +157,17 @@ pub(super) fn action_symbol(ui: &Ui, id: &str, rect: egui::Rect, ink: Color32) -
     if !ui.is_rect_visible(rect) {
         return true;
     }
-    let Some(atlas) = texture(ui.ctx(), "symbols", || {
-        png(include_bytes!("../../assets/symbols.png"))
-    }) else {
+    let pixels = rect.width().min(rect.height()) * ui.ctx().pixels_per_point();
+    let (band, uv) = symbol_uv(index, pixels);
+    let (key, data) = SHEETS[band];
+    let Some(atlas) = texture(ui.ctx(), key, || png(data)) else {
         return false;
     };
-    let pixels = rect.width().min(rect.height()) * ui.ctx().pixels_per_point();
     let square = egui::Rect::from_center_size(
         rect.center(),
         egui::Vec2::splat(rect.width().min(rect.height())),
     );
-    ui.painter()
-        .image(atlas.id(), square, symbol_uv(index, pixels), ink);
+    ui.painter().image(atlas.id(), square, uv, ink);
     true
 }
 
@@ -226,7 +241,7 @@ fn symbols_cover_menus_and_stay_in_the_atlas() -> Result<(), &'static str> {
     assert_eq!(w, COLUMNS * 48);
     assert_eq!(
         h,
-        indices().len().div_ceil(COLUMNS) * SIZES.iter().sum::<usize>()
+        indices().len().div_ceil(COLUMNS) * BANDS.iter().flatten().sum::<usize>()
     );
     for id in [
         "redis-db",
@@ -261,18 +276,31 @@ fn symbols_cover_menus_and_stay_in_the_atlas() -> Result<(), &'static str> {
     ] {
         assert!(indices().contains_key(alias(id)), "{id}");
     }
-    for (name, index) in indices() {
-        for size in SIZES {
-            let uv = symbol_uv(*index, size as f32);
-            let x = (uv.min.x * w as f32).round() as usize;
-            let y = (uv.min.y * h as f32).round() as usize;
-            assert!(x + size <= w && y + size <= h);
-            assert!(
-                (y..y + size).any(|row| atlas.pixels[row * w + x..row * w + x + size]
-                    .iter()
-                    .any(|p| p.a() > 128)),
-                "{name} {size}"
-            );
+    let mut top = 0;
+    let rows = indices().len().div_ceil(COLUMNS);
+    for (band, scales) in BANDS.into_iter().enumerate() {
+        let small = png(SHEETS[band].1).ok_or("sheet")?;
+        let [sw, sh] = small.size;
+        for size in scales {
+            for (name, index) in indices() {
+                let (actual, uv) = symbol_uv(*index, size as f32);
+                assert_eq!(actual, band);
+                let x = (uv.min.x * sw as f32).round() as usize;
+                let y = (uv.min.y * sh as f32).round() as usize;
+                assert!(x + size <= sw && y + size <= sh);
+                let original_x = index % COLUMNS * size;
+                let original_y = top + index / COLUMNS * size;
+                let mut visible = false;
+                for r in 0..size {
+                    let from = (original_y + r) * w + original_x;
+                    let to = (y + r) * sw + x;
+                    let pixels = &small.pixels[to..to + size];
+                    assert_eq!(pixels, &atlas.pixels[from..from + size], "{name} {size}");
+                    visible |= pixels.iter().any(|p| p.a() > 128);
+                }
+                assert!(visible, "{name} {size}");
+            }
+            top += rows * size;
         }
     }
     assert!(!indices().contains_key("logo"));

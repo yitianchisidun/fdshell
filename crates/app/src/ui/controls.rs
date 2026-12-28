@@ -434,6 +434,27 @@ pub(super) fn search_step(ui: &mut Ui, enabled: bool) -> Option<bool> {
     step
 }
 
+/// Consume navigation before the single-line editor can surrender focus.
+pub(super) fn picker_keys(ui: &Ui, id: egui::Id) -> (i8, bool) {
+    use egui::{Key, Modifiers};
+    if !ui.memory(|m| m.has_focus(id)) {
+        return (0, false);
+    }
+    ui.input_mut(|i| {
+        if i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))) {
+            return (0, false);
+        }
+        let direction = if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+            -1
+        } else if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+            1
+        } else {
+            0
+        };
+        (direction, i.consume_key(Modifiers::NONE, Key::Enter))
+    })
+}
+
 pub(super) fn search_input(
     ui: &mut Ui,
     id: egui::Id,
@@ -582,6 +603,7 @@ fn search_editor(
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
             |ui| {
                 TextEdit::singleline(value)
+                    .vertical_align(egui::Align::Center)
                     .id(id)
                     .char_limit(limit)
                     .frame(false)
@@ -674,6 +696,27 @@ pub(super) enum Role {
 pub(crate) fn add_note(ui: &mut Ui) -> egui::Response {
     action(ui, localize("新增"), Role::SubtleIcon("add"))
 }
+fn action_padding(role: Role) -> f32 {
+    match role {
+        Role::Create => 46.,
+        Role::SubtleIcon(_) => 38.,
+        Role::Secondary => 22.,
+        _ => 32.,
+    }
+}
+
+pub(super) fn action_width(ui: &Ui, text: &str, role: Role) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.into(),
+            egui::FontId::proportional(theme::BODY),
+            ui.visuals().text_color(),
+        )
+        .size()
+        .x
+        + action_padding(role)
+}
+
 pub(super) fn action(ui: &mut Ui, text: &str, role: Role) -> egui::Response {
     let p = theme::colors(ui);
     let fg = match role {
@@ -684,12 +727,7 @@ pub(super) fn action(ui: &mut Ui, text: &str, role: Role) -> egui::Response {
     let label =
         ui.painter()
             .layout_no_wrap(text.into(), egui::FontId::proportional(theme::BODY), fg);
-    let pad = match role {
-        Role::Create => 46.,
-        Role::SubtleIcon(_) => 38.,
-        Role::Secondary => 22.,
-        _ => 32.,
-    };
+    let pad = action_padding(role);
     let (rect, hit) = ui.allocate_exact_size(
         vec2(label.size().x + pad, ACTION_HEIGHT),
         egui::Sense::click(),

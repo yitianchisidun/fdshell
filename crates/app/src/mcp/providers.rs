@@ -32,6 +32,16 @@ pub struct Tool {
     commands: Commands,
     handler: Handler,
 }
+/// Only summary providers backed by desktop memory belong here. Never
+/// infer a permission from a display label or an otherwise unknown driver.
+pub(super) fn snapshot_tool(driver: &str) -> Option<&'static str> {
+    match driver {
+        "ssh" => Some("fdshell_ssh_metrics"),
+        "mysql" | "postgres" | "dm" => Some("fdshell_sql_summary"),
+        "redis" => Some("fdshell_redis_summary"),
+        _ => None,
+    }
+}
 pub static TOOLS: &[Tool] = &[
     Tool {
         name: EXEC,
@@ -56,7 +66,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: SQL,
         drivers: &["mysql", "postgres", "dm"],
-        description: "Read metadata from a TLS MySQL, PostgreSQL or DM8 connection listed by fdshell_connections. On DM8, databases lists visible schemas.",
+        description: "List databases or read server time over verified TLS. Without TLS, databases returns only the approved, currently loaded desktop directory page. DM8 lists schemas.",
         tls: true,
         read_only: true,
         commands: Commands::Closed(&[
@@ -162,16 +172,18 @@ impl Tool {
             .filter(|t| t.eligible(p) && (!p.protect || t.read_only || t.name == EXEC))
             .map(|t| t.name)
             .collect::<Vec<_>>();
-        match p.driver.as_str() {
-            "mysql" | "postgres" | "dm" => tools.push("fdshell_sql_summary"),
-            "redis" => tools.push("fdshell_redis_summary"),
-            "ssh" => tools.push("fdshell_ssh_metrics"),
-            _ => {}
-        }
+        tools.extend(snapshot_tool(&p.driver));
         let read_only = p.protect
             || (matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
                 && !tools.contains(&"fdshell_sql_update"));
-        json!({"approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,"driver":p.driver,"readOnly":read_only,"tool":self.name,"commands":commands,"tools":tools})
+        let mut item = json!({"approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,"driver":p.driver,"readOnly":read_only,"tool":self.name,"commands":commands,"tools":tools});
+        if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") && p.database.trim().is_empty()
+        {
+            item["restriction"] = json!(
+                "MCP_SCOPE_UNSET: select a database or schema in the desktop connection settings to enable table access."
+            );
+        }
+        item
     }
     pub fn arguments(&self, v: &Value) -> Option<String> {
         if matches!(self.commands, Commands::Data(_)) {
@@ -229,7 +241,14 @@ impl Tool {
         .map_err(|_| FAILED)?;
         let password = password.map_err(|_| "CREDENTIAL_UNAVAILABLE: update the saved connection in fdshell and call fdshell_connections again.")?;
         let output = zeroize::Zeroizing::new((self.handler)(&mut p, &password, command).await?);
-        Ok(filtered(&output, &password, &p.user))
+        // The role and a database are frequently both called "postgres".
+        // This typed projection has no user field. Keep the secret filter.
+        let redact_user = if self.name == SQL && command == "databases" {
+            ""
+        } else {
+            &p.user
+        };
+        Ok(filtered(&output, &password, redact_user))
     }
 }
 fn filtered(output: &str, password: &str, user: &str) -> String {
@@ -295,13 +314,16 @@ async fn ssh(p: &mut Profile, password: &str, line: &str) -> Result<String, &'st
 async fn sql(p: &mut Profile, password: &str, command: &str) -> Result<String, &'static str> {
     match command {
         "databases" => {
-            p.database.clear();
-            let adapter::Report::Databases(page) = adapter::run(p, password, false, String::new())
+            // PostgreSQL authenticates against an actual database. The role may
+            // have CONNECT on the configured one but no access to postgres.
+            if p.driver != "postgres" {
+                p.database.clear();
+            }
+            let link = adapter::sql_link(p, password).await.map_err(|_| FAILED)?;
+            let page = crate::catalog::directory::Cursor::default()
+                .fetch(link)
                 .await
-                .map_err(|_| FAILED)?
-            else {
-                return Err(FAILED);
-            };
+                .map_err(|_| FAILED)?;
             Ok(page
                 .rows
                 .into_iter()
@@ -343,6 +365,32 @@ async fn redis_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn large_command_output_stops_at_limit_and_next_call_works()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::windows::process::CommandExt;
+        let cmd = || {
+            let mut c = std::process::Command::new("cmd.exe");
+            c.args(["/D", "/Q"]).creation_flags(0x08000000);
+            c
+        };
+        let answer = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_command(
+                cmd(),
+                "for /L %i in (1,1,1000000) do @echo 1234567890123456789012345678901234567890",
+            ),
+        )
+        .await?;
+        assert!(answer.is_err_and(|s| s.contains("64 KiB")));
+        let next = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_command(cmd(), "echo completed"),
+        )
+        .await??;
+        assert!(next.contains("completed"));
+        Ok(())
+    }
     #[test]
     fn output_redacts_local_identity_and_controls() {
         assert_eq!(

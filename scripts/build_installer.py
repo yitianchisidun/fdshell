@@ -65,6 +65,7 @@ def managed_files(wxs, runtime):
 
 def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe", signing=None, test_rollback=False, offline=False):
     executable = executable.resolve(strict=True)
+    bridge = executable.with_name("fdshell-mcp.exe").resolve(strict=True)
     version = subprocess.check_output([wix, "--version"], text=True, timeout=15)
     if not version.startswith("5.0.2+"):
         raise ValueError("Use WiX 5.0.2")
@@ -82,6 +83,8 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
         if signing:
             executable = Path(shutil.copyfile(executable, stage / "fdshell.exe"))
             signing.apply(executable)
+            bridge = Path(shutil.copyfile(bridge, stage / bridge.name))
+            signing.apply(bridge)
         runtime = None
         if offline:
             lock = json.loads((ROOT / "queuebridge/dm_runtime.json").read_bytes())
@@ -97,7 +100,7 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
         if signing:
             signing.apply(upgrade)
         definitions = {
-            "UpgradeHelper": upgrade,
+            "UpgradeHelper": upgrade, "McpBridge": bridge,
             "Bin": ROOT / "bin", "Executable": executable, "Icon": icon, "Version": VERSION, "Name": name,
             "UpgradeCode": f"632253EC-4B9D-4AC0-BCE4-{family}",
             "AppGuid": f"EE1FFE10-3281-4758-B941-{family}",

@@ -528,9 +528,9 @@ impl Desktop {
                                     .filter(|page| !page.rows.is_empty());
                                 ui.horizontal(|ui| {
                                     ui.label(localize(if dm {
-                                        "MCP 模式"
+                                        "MCP 模式（可选）"
                                     } else {
-                                        "MCP 数据库"
+                                        "MCP 数据库（可选）"
                                     }));
                                     let width = (ui.available_width()
                                         - if page.is_some() { 52. } else { 0. })
@@ -539,11 +539,7 @@ impl Desktop {
                                         check::input(
                                             ui,
                                             &mut p.database,
-                                            localize(if dm {
-                                                "模式名称"
-                                            } else {
-                                                "数据库名称"
-                                            }),
+                                            localize("留空仅允许 MCP 查看元数据"),
                                             false,
                                         );
                                     });
@@ -596,10 +592,18 @@ impl Desktop {
                                     );
                                 }
                             } else if !p.tls {
-                                ui.colored_label(
-                                    ui.visuals().warn_fg_color,
-                                    tr(z, "MCP 查询需要启用 TLS。", "MCP queries require TLS."),
-                                );
+                                ui.caption(localize(
+                                    if crate::mcp::consent::options(p).is_empty() {
+                                        "MCP 访问此服务需开启 TLS，不影响手动连接。"
+                                    } else if matches!(
+                                        p.driver.as_str(),
+                                        "postgres" | "mysql" | "dm"
+                                    ) {
+                                        "可授权查看已加载的库列表和摘要。远程查询需开启 TLS。"
+                                    } else {
+                                        "MCP 仅可查看本地摘要。远程查询需开启 TLS，不影响手动连接。"
+                                    },
+                                ));
                             } else if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
                                 && p.database.trim().is_empty()
                             {

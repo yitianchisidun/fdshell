@@ -25,6 +25,46 @@ fn tools() -> Value {
     tools.extend(super::providers::TOOLS.iter().map(|tool| tool.schema()));
     json!({"tools":tools})
 }
+fn complete(method: &str, result: &mut Value) {
+    result["resultType"] = json!("complete");
+    if matches!(
+        method,
+        "server/discover"
+            | "tools/list"
+            | "resources/list"
+            | "resources/templates/list"
+            | "resources/read"
+    ) {
+        result["ttlMs"] = json!(0);
+        result["cacheScope"] = json!("private");
+    }
+    result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"fdshell","version":env!("CARGO_PKG_VERSION")}});
+}
+
+// Only static tool descriptors are shared. Never store a request ID, peer,
+// approvals, connection handles, or tool responses in a global cache. This
+// runs after the per-request session, protocol and client identity checks.
+fn discovery(id: &Value, modern: bool) -> Option<Vec<u8>> {
+    use std::sync::OnceLock;
+    static LEGACY: OnceLock<Vec<u8>> = OnceLock::new();
+    static MODERN: OnceLock<Vec<u8>> = OnceLock::new();
+    let slot = if modern { &MODERN } else { &LEGACY };
+    let result = slot.get_or_init(|| {
+        let mut result = tools();
+        if modern {
+            complete("tools/list", &mut result);
+        }
+        result.to_string().into_bytes()
+    });
+    let mut bytes = Vec::with_capacity(result.len() + 64 + id.as_str().map_or(0, str::len));
+    bytes.extend_from_slice(br#"{"jsonrpc":"2.0","id":"#);
+    serde_json::to_writer(&mut bytes, id).ok()?;
+    bytes.extend_from_slice(br#","result":"#);
+    bytes.extend_from_slice(result);
+    bytes.push(b'}');
+    Some(bytes)
+}
+
 fn client_label(value: &Value) -> String {
     // Self-reported display hint, never an identity or authority.
     let name = match value.as_str() {
@@ -178,7 +218,7 @@ impl Peer {
                 let data = self.summary();
                 json!({"contents":[{"uri":"fdshell://session/summary","mimeType":"application/json","text":data.to_string()}]})
             }
-            "tools/list" if self.ready => tools(),
+            "tools/list" if self.ready => return discovery(id, self.modern.is_some()),
             "tools/call" if self.ready => {
                 // Unknown tools are protocol errors. Never echo the supplied
                 // name, which may contain private input. Known tools report
@@ -200,19 +240,7 @@ impl Peer {
             }
         };
         if self.modern.is_some() {
-            result["resultType"] = json!("complete");
-            if matches!(
-                method,
-                "server/discover"
-                    | "tools/list"
-                    | "resources/list"
-                    | "resources/templates/list"
-                    | "resources/read"
-            ) {
-                result["ttlMs"] = json!(0);
-                result["cacheScope"] = json!("private");
-            }
-            result["_meta"] = json!({"io.modelcontextprotocol/serverInfo":{"name":"fdshell","version":env!("CARGO_PKG_VERSION")}});
+            complete(method, &mut result);
         }
         Some(
             json!({"jsonrpc":"2.0","id":id,"result":result})
@@ -225,6 +253,31 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_schema_is_protocol_specific_and_never_reuses_client_ids()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut peer = Peer::default();
+        let mut req = json!({"jsonrpc":"2.0","id":7,"method":"tools/list"});
+        let call = |p: &mut Peer, req: &Value| -> Result<Value, Box<dyn std::error::Error>> {
+            let bytes = p.handle(&serde_json::to_vec(req)?).ok_or("no reply")?;
+            Ok(serde_json::from_slice(&bytes)?)
+        };
+        let expected = tools();
+        let mut modern = expected.clone();
+        complete("tools/list", &mut modern);
+        let reply: Value = serde_json::from_slice(&discovery(&json!(88), true).ok_or("modern")?)?;
+        assert_eq!(reply["result"], modern);
+        assert_eq!(call(&mut peer, &req)?["error"]["code"], -32001);
+        peer.ready = true;
+        for id in [json!(u64::MAX), json!("a\n\"\\中"), json!(-2)] {
+            req["id"] = id.clone();
+            let reply = call(&mut peer, &req)?;
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["result"], expected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn discovery_fits_transport_with_long_request_id() -> Result<(), Box<dyn std::error::Error>> {
         let mut p = Peer::default();

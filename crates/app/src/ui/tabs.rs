@@ -6,6 +6,81 @@ use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
 const TAB_INSET: f32 = 9.;
 const CHOICE_HEIGHT: f32 = 32.;
 const VISIBLE_CHOICES: usize = 5;
+// Bounded by screen width. Do not retain whole connection names or query contents.
+#[derive(Default)]
+struct Caption {
+    key: Option<egui::Id>,
+    abbreviated: Option<String>,
+}
+impl Caption {
+    fn shorten(&mut self, ui: &Ui, title: &str, width: f32, strong: bool) -> Option<&str> {
+        let key = egui::Id::new((
+            title,
+            width.to_bits(),
+            ui.pixels_per_point().to_bits(),
+            strong,
+        ));
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.abbreviated = numbered_title(ui, title, width, strong);
+        }
+        self.abbreviated.as_deref()
+    }
+}
+// Keep the differentiating serial visible for crowded query, key and connection tabs.
+// Leave the full text intact for tooltips, accessibility and the searchable picker.
+fn numbered_title(ui: &Ui, name: &str, width: f32, strong: bool) -> Option<String> {
+    if !name.as_bytes().last()?.is_ascii_digit() || width < 24. {
+        return None;
+    }
+    let font = if strong {
+        egui::FontId::new(13., egui::FontFamily::Name("display".into()))
+    } else {
+        egui::FontId::proportional(13.)
+    };
+    ui.fonts_mut(|fonts| {
+        let mut remaining = width - 1.;
+        let mut split = 0;
+        for (i, c) in name.char_indices() {
+            remaining -= fonts.glyph_width(&font, c);
+            if remaining < 0. {
+                split = i;
+                break;
+            }
+        }
+        if split == 0 {
+            return None;
+        }
+        let mut budget = width - fonts.glyph_width(&font, '…') - 1.;
+        let mut tail = name.len();
+        for (i, c) in name.char_indices().rev().take(6) {
+            if !c.is_ascii_digit() {
+                break;
+            }
+            budget -= fonts.glyph_width(&font, c);
+            if budget < 0. {
+                break;
+            }
+            tail = i;
+        }
+        if tail == name.len() {
+            return None;
+        }
+        let mut end = 0;
+        for (i, c) in name[..tail].char_indices() {
+            budget -= fonts.glyph_width(&font, c);
+            if budget < 0. {
+                break;
+            }
+            end = i + c.len_utf8();
+        }
+        Some(format!(
+            "{}…{}",
+            name[..end].trim_end_matches([' ', '·', '-', '_', ':']),
+            &name[tail..]
+        ))
+    })
+}
 fn tab_close(ui: &Ui, hit: &egui::Response) {
     let hot = hit.hovered() || hit.has_focus();
     let t = super::theme::feedback(ui, hit, hot);
@@ -46,6 +121,8 @@ fn choice_row(
     name: &str,
     active: bool,
     env: Option<crate::model::Environment>,
+    source: &str,
+    cursor: Option<bool>,
 ) -> (egui::Response, egui::Response) {
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), CHOICE_HEIGHT),
@@ -69,8 +146,9 @@ fn choice_row(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(l("关闭标签"));
     let radius = super::theme::choice_radius(rect);
-    let tracking = super::theme::popup_row(ui, slide, rect, &mut select, false);
-    if !tracking {
+    let tracking = cursor != Some(false)
+        && super::theme::popup_row(ui, slide, rect, &mut select, cursor.unwrap_or(false));
+    if !tracking && (cursor.is_none() || active) {
         super::theme::surface(ui, rect, &select, Some(&close), active, radius);
     } else if select.has_focus() {
         super::theme::focus(ui, rect, radius);
@@ -78,7 +156,11 @@ fn choice_row(
     let paint = ui.painter_at(rect);
     let fg = ui.visuals().text_color();
     tab_close(ui, &close);
-    super::paint_glyph(ui, icon, tab_icon(rect));
+    if active {
+        super::theme::popup_check(ui, rect);
+    }
+    let content = rect.with_min_x(rect.left() + 16.);
+    super::paint_glyph(ui, icon, tab_icon(content));
     let text = if active {
         bold(name, 13.5)
     } else {
@@ -89,21 +171,58 @@ fn choice_row(
     } else {
         text
     };
-    let g = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (select.rect.width() - 42.).max(1.),
-        egui::TextStyle::Body,
-    );
-    let clipped = g.elided;
-    paint.galley(rect.left_center() + vec2(34., -g.size().y / 2.), g, fg);
+    let width = (split - content.left() - 42.).max(1.);
+    let title = |available: f32| {
+        egui::WidgetText::from(text.clone()).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            available.max(1.),
+            egui::TextStyle::Body,
+        )
+    };
+    let mut g = title(width);
+    let mut clipped = false;
+    if !source.is_empty() {
+        // Short titles leave more room for the last, often distinguishing, schema.
+        let detail = egui::WidgetText::from(RichText::new(source).size(12.)).into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            (width - g.size().x - 12.).max(width * 0.6),
+            egui::TextStyle::Body,
+        );
+        clipped = detail.elided;
+        let size = detail.size();
+        if g.size().x + size.x + 12. > width {
+            g = title(width - size.x - 12.);
+        }
+        paint.galley(
+            select.rect.right_center() - vec2(size.x + 4., size.y / 2.),
+            detail,
+            ui.visuals().weak_text_color(),
+        );
+    }
+    clipped |= g.elided;
+    paint.galley(content.left_center() + vec2(34., -g.size().y / 2.), g, fg);
+    let label = if source.is_empty() {
+        std::borrow::Cow::Borrowed(name)
+    } else {
+        std::borrow::Cow::Owned(format!("{name} · {source}"))
+    };
     select.widget_info(|| {
-        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, name)
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            true,
+            active,
+            label.as_ref(),
+        )
     });
     close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, l("关闭标签")));
     (
-        if clipped {
-            select.on_hover_text(name)
+        if clipped && cursor == Some(true) {
+            select.show_tooltip_text(label.as_ref());
+            select
+        } else if clipped {
+            select.on_hover_text(label.as_ref())
         } else {
             select
         },
@@ -132,7 +251,13 @@ pub(super) enum CloseTarget {
 pub(crate) struct Tabs {
     pub(super) pending: Option<CloseTarget>,
     opened: Vec<Tab>,
+    strip: Vec<Tab>,
+    captions: Vec<Caption>,
+    strip_limit: usize,
+    active_directory: Option<Tab>,
+    filtered: Option<(String, Vec<Tab>)>,
     filter: String,
+    cursor: Option<Tab>,
     // Keys identify UI sessions only. Secrets and grants always use the saved profile ID.
     sessions: std::collections::HashMap<u64, (u64, String)>,
     pub(crate) delete: Option<u64>,
@@ -156,56 +281,82 @@ impl Tabs {
         Some(key)
     }
 
+    pub(super) fn invalidate_filter(&mut self) {
+        self.filtered = None;
+    }
+    fn changed(&mut self) {
+        self.strip_limit = 0;
+        self.captions.clear();
+        self.invalidate_filter();
+    }
     pub(crate) fn forget_keys(&mut self, id: u64) {
         self.opened
             .retain(|t| !matches!(t,Tab::Key(owner,_) if *owner==id));
+        self.changed();
     }
     fn forget_tables(&mut self, id: u64) {
         self.opened
             .retain(|t| !matches!(t,Tab::Table(db,_) if *db==id));
+        self.changed();
     }
     pub(crate) fn open(&mut self, tab: Tab) {
-        if !self.opened.contains(&tab) {
+        if self.opened.last() != Some(&tab) && !self.opened.contains(&tab) {
             self.opened.push(tab);
+            self.changed();
         }
     }
     pub(crate) fn close(&mut self, tab: Tab) -> Option<Tab> {
         let i = self.opened.iter().position(|&v| v == tab)?;
         self.opened.remove(i);
+        self.changed();
         if let Tab::Connection(key) = tab {
             self.sessions.remove(&key);
         }
         self.opened.get(i).or_else(|| self.opened.last()).copied()
     }
-    fn visible(&self, limit: usize, active: Option<Tab>) -> Vec<Tab> {
-        // Keep the directory accessible in the list without a redundant
-        // connection tab beside the open keys.
-        let parents: Vec<_> = self
+    fn visible(&mut self, limit: usize, active: Option<Tab>) -> Vec<Tab> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        if self.strip_limit == limit
+            && active.is_none_or(|a| self.strip.contains(&a))
+            && (self.active_directory.is_none() || self.active_directory == active)
+        {
+            return self.strip.clone();
+        }
+        // Redis directories are accessible in the picker, and take a slot only when active.
+        let parents: std::collections::HashSet<_> = self
             .opened
             .iter()
-            .filter_map(|t| {
-                if let Tab::Key(id, _) = t {
-                    Some(*id)
-                } else {
-                    None
-                }
+            .filter_map(|t| match t {
+                Tab::Key(id, _) => Some(*id),
+                _ => None,
             })
             .collect();
+        self.active_directory =
+            active.filter(|t| matches!(t,Tab::Connection(id) if parents.contains(id)));
         let mut visible: Vec<_> = self
             .opened
             .iter()
             .copied()
             .filter(|t| {
-                Some(*t) == active || !matches!(t,Tab::Connection(id) if parents.contains(id))
+                Some(*t) == active || !matches!(t, Tab::Connection(id) if parents.contains(id))
             })
             .collect();
-        let focus = visible
-            .iter()
-            .position(|t| Some(*t) == active)
-            .unwrap_or_default();
-        let start = (focus + 1).saturating_sub(limit);
-        visible.drain(..start.min(visible.len()));
+        // Only scroll enough to expose the requested tab. Keep neighbouring hit targets still.
+        let mut start = self
+            .strip
+            .first()
+            .and_then(|a| visible.iter().position(|t| t == a))
+            .unwrap_or_default()
+            .min(visible.len().saturating_sub(limit));
+        if let Some(i) = visible.iter().position(|t| Some(*t) == active) {
+            start = start.clamp((i + 1).saturating_sub(limit), i);
+        }
+        visible.drain(..start);
         visible.truncate(limit);
+        self.strip.clone_from(&visible);
+        self.strip_limit = limit;
         visible
     }
 }
@@ -297,13 +448,16 @@ impl Desktop {
         }
         self.shell.tabs.forget_tables(id);
     }
-    fn tab_environment(&self, tab: Tab) -> Option<crate::model::Environment> {
+    fn tab_profile(&self, tab: Tab) -> Option<&Profile> {
         let owner = match tab {
             Tab::Connection(id) | Tab::Redis(id) | Tab::Table(id, _) | Tab::Key(id, _) => id,
             Tab::Query(key) => self.queries.open.get(&key)?.doc.owner,
             Tab::Audit => return None,
         };
-        self.profile(self.shell.tabs.owner(owner))?.environment
+        self.profile(self.shell.tabs.owner(owner))
+    }
+    fn tab_environment(&self, tab: Tab) -> Option<crate::model::Environment> {
+        self.tab_profile(tab)?.environment
     }
     fn selected_tab(&self) -> Option<Tab> {
         if self.shell.audit {
@@ -682,9 +836,8 @@ impl Desktop {
     }
     pub(super) fn tabs(&mut self, ui: &mut Ui) {
         let active = self.selected_tab();
-        let mut choose = None;
-        let mut close = None;
         let mut another = None;
+        let glass = super::theme::glass::enabled(ui.ctx());
         ui.spacing_mut().item_spacing.x = 0.;
         if self.shell.tabs.opened.is_empty() {
             return;
@@ -705,81 +858,8 @@ impl Desktop {
         list.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, list.enabled(), label)
         });
-        if list.clicked() || (!open && list.is_pointer_button_down_on()) {
-            self.shell.tabs.filter.clear();
-        }
-        egui::Popup::menu(&list)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(300.);
-                let search = super::search_box(ui, &mut self.shell.tabs.filter, l("搜索"), "", 32.);
-                let term = self.shell.tabs.filter.trim().to_lowercase();
-                let filtered;
-                let tabs = if term.is_empty() {
-                    self.shell.tabs.opened.as_slice()
-                } else {
-                    filtered = self
-                        .shell
-                        .tabs
-                        .opened
-                        .iter()
-                        .copied()
-                        .filter(|&tab| crate::search::contains(self.label_for(tab).1, &term))
-                        .collect::<Vec<_>>();
-                    &filtered
-                };
-                if tabs.is_empty() {
-                    ui.add_sized(
-                        [ui.available_width(), CHOICE_HEIGHT],
-                        egui::Label::new(l("没有匹配项")),
-                    );
-                    return;
-                }
-                // A popup can inherit its previous measured height. Constrain both
-                // ends to the same complete-row viewport, independent of search.
-                let gap = 4.;
-                ui.spacing_mut().item_spacing.y = gap;
-                let height = tabs.len().min(VISIBLE_CHOICES) as f32 * (CHOICE_HEIGHT + gap) - gap;
-                use egui::scroll_area::ScrollBarVisibility;
-                let overflow = tabs.len() > VISIBLE_CHOICES;
-                let mut area = egui::ScrollArea::vertical()
-                    .scroll_bar_visibility(if overflow {
-                        ScrollBarVisibility::AlwaysVisible
-                    } else {
-                        ScrollBarVisibility::AlwaysHidden
-                    })
-                    .min_scrolled_height(height)
-                    .max_height(height)
-                    .auto_shrink([false, false]);
-                if search.changed() || list.clicked() || !overflow {
-                    area = area.vertical_scroll_offset(0.);
-                }
-                area.show_rows(ui, CHOICE_HEIGHT, tabs.len(), |ui, range| {
-                    for &tab in &tabs[range] {
-                        let (icon, name) = self.label_for(tab);
-                        let (hit, dismiss) = ui
-                            .push_id(tab, |ui| {
-                                choice_row(
-                                    ui,
-                                    icon,
-                                    name,
-                                    active == Some(tab),
-                                    self.tab_environment(tab),
-                                )
-                            })
-                            .inner;
-                        if dismiss.clicked() {
-                            close = Some(tab);
-                            ui.close();
-                        } else if hit.clicked() {
-                            choose = Some(tab);
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        super::theme::drag_open(ui, &list, list_id);
-        if !super::theme::glass::enabled(ui.ctx()) {
+        let (mut choose, mut close) = self.tab_picker(ui, &list, active, open);
+        if !glass {
             ui.painter().vline(
                 list.rect.right() - 0.5,
                 list.rect.y_range(),
@@ -790,6 +870,11 @@ impl Desktop {
         let max = (available / 116.).floor() as usize;
         let max = if available >= 86. { max.max(1) } else { 0 };
         let visible = self.shell.tabs.visible(max, active);
+        // A saturated strip uses equal hit areas independent of title, font and dirty state.
+        // Skip the unbounded measurement; a long title only needs its clipped layout.
+        let crowded = self.shell.tabs.opened.len() > max && visible.len() == max;
+        let mut captions = std::mem::take(&mut self.shell.tabs.captions);
+        captions.resize_with(if crowded { visible.len() } else { 0 }, Caption::default);
         let mut free = available;
         let strip = ui.available_rect_before_wrap();
         let marker = ui.id().with("active-tab-marker");
@@ -811,24 +896,36 @@ impl Desktop {
             };
             let env = self.tab_environment(tab);
             let selected = active == Some(tab);
-            let dirty = matches!(tab,Tab::Key(id,n) if self.key_snapshot((id,n)).is_some_and(|k|k.edit.is_some()));
-            ui.push_id(tab, |ui| {
-                let width = ui
+            let dirty = match tab {
+                Tab::Key(id, n) => self.key_snapshot((id, n)).is_some_and(|k| k.edit.is_some()),
+                Tab::Query(id) => self
+                    .queries
+                    .open
+                    .get(&id)
+                    .is_some_and(|d| d.label != d.doc.title),
+                _ => false,
+            };
+            let title = if dirty && matches!(tab, Tab::Query(_)) {
+                name.strip_suffix(" •").unwrap_or(name)
+            } else {
+                name
+            };
+            let width = if crowded {
+                cell
+            } else {
+                let w = ui
                     .painter()
                     .layout_no_wrap(
-                        name.into(),
+                        title.into(),
                         egui::FontId::proportional(13.),
                         ui.visuals().text_color(),
                     )
                     .size()
                     .x;
-                let (r, _) = ui.allocate_exact_size(
-                    vec2(
-                        (width + if dirty { 92. } else { 81. }).max(100.).min(cell),
-                        44.,
-                    ),
-                    egui::Sense::hover(),
-                );
+                (w + if dirty { 92. } else { 81. }).max(100.).min(cell)
+            };
+            ui.push_id(tab, |ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(width,44.),egui::Sense::hover());
                 free -= r.width();
                 let (title_area, close_area) = tab_regions(r);
                 let body = ui
@@ -838,14 +935,14 @@ impl Desktop {
                     .interact(close_area, ui.id().with("close"), egui::Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(l("关闭标签"));
-                let face = if super::theme::glass::enabled(ui.ctx()){
+                let face = if glass{
                     super::theme::track_face(ui, super::theme::track_bounds(ui, r))
                 }else{r.shrink2(vec2(2., 5.))};
                 if selected {
                     if body.has_focus() || exit.has_focus() {
                         super::theme::focus(ui, face, super::theme::choice_radius(face));
                     }
-                    if !super::theme::glass::enabled(ui.ctx()) {
+                    if !glass {
                         super::theme::tab_marker(ui, strip, marker, r);
                     }
                 } else if !ui.input(|i| i.pointer.primary_down()) {
@@ -858,33 +955,35 @@ impl Desktop {
                     ui.painter()
                         .circle_filled(title_area.right_center() - vec2(8., 0.), 2.7, ink);
                 }
-                let text = if selected && !super::theme::glass::enabled(ui.ctx()) {
-                    bold(name, 13.)
-                } else {
-                    RichText::new(name).size(13.)
-                };
-                let text = if matches!(tab,Tab::Table(id,n) if self.databases.get(&id).is_some_and(|b|b.dirty_slot(n))) {
-                    text.color(ui.visuals().warn_fg_color)
-                } else if selected && super::theme::glass::enabled(ui.ctx()) && env.is_none() {
-                    text.color(super::theme::colors(ui).primary)
-                } else if let Some(e) = env {
-                    text.color(super::connect::env_color(ui, e))
-                } else if super::theme::glass::enabled(ui.ctx()) {
-                    text.color(super::theme::colors(ui).segment_label)
-                } else {
-                    text
-                };
                 let rect = egui::Rect::from_min_max(
                     title_area.min + vec2(31., 0.),
                     title_area.max - vec2(if dirty { 16. } else { 3. }, 0.),
                 );
+                let shortened = captions.get_mut(index).and_then(|c| c.shorten(ui, title, rect.width(), selected && !glass));
+                let shown = shortened.unwrap_or(title);
+                let text = if selected && !glass {
+                    bold(shown, 13.)
+                } else {
+                    RichText::new(shown).size(13.)
+                };
+                let text = if matches!(tab,Tab::Table(id,n) if self.databases.get(&id).is_some_and(|b|b.dirty_slot(n))) {
+                    text.color(ui.visuals().warn_fg_color)
+                } else if selected && glass && env.is_none() {
+                    text.color(super::theme::colors(ui).primary)
+                } else if let Some(e) = env {
+                    text.color(super::connect::env_color(ui, e))
+                } else if glass {
+                    text.color(super::theme::colors(ui).segment_label)
+                } else {
+                    text
+                };
                 let label = egui::WidgetText::from(text).into_galley(
                     ui,
                     Some(egui::TextWrapMode::Truncate),
                     rect.width(),
                     egui::TextStyle::Body,
                 );
-                let clipped = label.elided;
+                let clipped = label.elided || shortened.is_some();
                 ui.painter().galley(
                     rect.left_center() - vec2(0., label.size().y / 2.),
                     label,
@@ -935,11 +1034,17 @@ impl Desktop {
                 if body.middle_clicked() || exit.clicked() || exit.middle_clicked() {
                     close = Some(tab);
                 }
-                if clipped {
-                    body.on_hover_text(name);
+                if body.hovered() {
+                    let source = self.tab_source(tab);
+                    if !source.is_empty() {
+                        body.on_hover_text(format!("{name} · {source}"));
+                    } else if clipped {
+                        body.on_hover_text(name);
+                    }
                 }
             });
         }
+        self.shell.tabs.captions = captions;
         if let Some(i) = highlight.documents(ui, &doc_rows, current) {
             choose = Some(visible[i]);
         }
@@ -1126,6 +1231,7 @@ impl Desktop {
             }
             self.studio.structures.remove(&key);
             self.studio.objects.editors.remove(&key);
+            self.queries.alternate.remove(&key);
             self.queries.open.remove(&key);
             if self.queries.active == Some(key) {
                 self.queries.active = None;
@@ -1208,6 +1314,13 @@ fn tab_regions(r: egui::Rect) -> (egui::Rect, egui::Rect) {
     close.min.x = title.max.x;
     (title, close)
 }
+mod picker;
+
+#[cfg(test)]
+mod picker_tests;
+#[cfg(test)]
+mod pressure;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1557,7 +1670,9 @@ mod tests {
                             ui.set_width(300.);
                             for i in 0..2 {
                                 let (hit, close) = ui
-                                    .push_id(i, |ui| choice_row(ui, "ssh", "demo", i == 0, None))
+                                    .push_id(i, |ui| {
+                                        choice_row(ui, "ssh", "demo", i == 0, None, "", None)
+                                    })
                                     .inner;
                                 centers[i] = hit.rect.center();
                                 centers[2] = close.rect.center();
@@ -1586,7 +1701,7 @@ mod tests {
         let mut bounds = None;
         let out = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let (name, close) = choice_row(ui, "ssh", "demo", true, None);
+                let (name, close) = choice_row(ui, "ssh", "demo", true, None, "", None);
                 assert_eq!(name.rect.right(), close.rect.left());
                 bounds = Some(name.rect.union(close.rect));
             });

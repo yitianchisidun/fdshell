@@ -171,6 +171,7 @@ fn frame_probe_tables() {
             (
                 id,
                 crate::mcp::Entry {
+                    detail: None,
                     at: std::time::SystemTime::now(),
                     client: format!("Client {id}"),
                     target: Some(1),

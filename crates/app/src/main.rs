@@ -17,6 +17,7 @@ mod mqtt;
 mod output;
 mod query;
 mod queue;
+mod raster;
 mod reference;
 mod search;
 mod storage;
@@ -449,7 +450,7 @@ impl Desktop {
     }
     fn poll(&mut self, ctx: &egui::Context) {
         for (id, workspace) in &mut self.brokers {
-            if let Some(p) = self.book.profiles.iter().find(|p| p.id == *id) {
+            if let Some(p) = self.shell.profile(&self.book, *id) {
                 workspace.poll(ctx, p, &self.runtime);
             }
         }
@@ -754,12 +755,14 @@ fn main() -> eframe::Result {
                 Ok(worker) => worker.join().map_err(|_| "desktop initialization failed")?,
                 Err(_) => Startup::load(),
             };
+            cc.egui_ctx.add_plugin(graphics::FontSheet::default());
             if let Some(state) = &cc.wgpu_render_state {
                 ui::theme::glass::install(
                     &cc.egui_ctx,
                     &state.device,
                     &state.queue,
                     state.target_format,
+                    &state.renderer,
                     true,
                 );
             }

@@ -78,6 +78,7 @@ impl Client {
                 let pending = session.pending().ok_or("no prompt")?;
                 let expected = match name {
                     SUMMARY => Scope::Snapshot,
+                    SQL if scopes.contains(&Scope::Directory) => Scope::Directory,
                     SQL => Scope::Inspect,
                     _ => return Err("unexpected first tool"),
                 };
@@ -340,5 +341,41 @@ async fn dm_calls(link: &mut crate::catalog::Link, table: &str, p: &Profile) -> 
     );
     c.audited("fdshell_sql_query(…)", p.id, true, "执行完成")?;
     c.audited("fdshell_sql_update(…)", p.id, true, "执行完成")?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approved_local_directory_never_executes_sql() -> Check {
+    let mut c = Client::open()?;
+    let mut p = profile("postgres", 19);
+    p.tls = false;
+    let profiles = [p];
+    c.access.refresh_desktop(
+        &profiles,
+        |_| None,
+        |id| {
+            (id == 19)
+                .then(|| json!({"source":"desktop","databases":["postgres","project"]}).to_string())
+        },
+    );
+    let ls = c.discover().await?;
+    assert!(!ls.to_string().contains("project"));
+    let args = json!({"connectionId":ls[0]["connectionId"],"command":"databases"});
+    let answer = c
+        .call(SQL, args.clone(), Some(vec![Scope::Directory]), true)
+        .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&answer)?["databases"],
+        json!(["postgres", "project"])
+    );
+    c.audited("fdshell_sql_inspect(databases)", 19, true, "工具调用")?;
+    let time = json!({"connectionId":ls[0]["connectionId"],"command":"time"});
+    c.call(SQL, time, None, false).await?;
+    c.access.refresh(&profiles, |_| None);
+    assert!(
+        c.call(SQL, args, None, false)
+            .await?
+            .contains("DIRECTORY_NOT_LOADED")
+    );
     Ok(())
 }

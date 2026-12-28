@@ -84,8 +84,7 @@ impl Editor {
         ui.add_sized(
             vec2(ui.available_width(), 29.),
             crate::ui::theme::entry(
-                egui::TextEdit::singleline(&mut self.object.name)
-                    .vertical_align(egui::Align::Center)
+                crate::ui::theme::line_edit(&mut self.object.name)
                     .hint_text(self.object.kind.keyword().to_ascii_lowercase())
                     .desired_width(f32::INFINITY)
                     .char_limit(128),
@@ -272,6 +271,7 @@ impl Editor {
                 &mut d.field,
                 &mut view.matches,
             );
+            grid.ansi_quotes = self.quoted();
             grid.actions = Some(&mut view.selection);
             let scroll = egui::ScrollArea::both()
                 .id_salt(("view", v.index))

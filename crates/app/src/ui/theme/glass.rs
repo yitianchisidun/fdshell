@@ -9,6 +9,7 @@ use egui::epaint::{ClippedShape, PaintCallbackInfo, tessellator::Tessellator};
 mod ink;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+type SharedRenderer = egui::epaint::mutex::RwLock<Renderer>;
 
 const ENABLED: &str = "fdshell.glass.enabled";
 
@@ -208,13 +209,16 @@ pub fn install(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     format: wgpu::TextureFormat,
+    renderer: &std::sync::Arc<SharedRenderer>,
     background: bool,
 ) {
     ctx.add_plugin(Glass {
         device: device.clone(),
         queue: queue.clone(),
         format,
+        window: std::sync::Arc::downgrade(renderer),
         renderer: None,
+        views: Vec::new(),
         background,
         failed: false,
         preparing: None,
@@ -230,11 +234,8 @@ pub fn install(
         dark: false,
         pointer: None,
         speed: 0.,
-        ink_idle_since: None,
         atlas: None,
-        snapshot: None,
         marks: Default::default(),
-        uploaded: Vec::new(),
     });
 }
 
@@ -245,7 +246,9 @@ struct Glass {
     device: wgpu::Device,
     queue: wgpu::Queue,
     format: wgpu::TextureFormat,
+    window: std::sync::Weak<SharedRenderer>,
     renderer: Option<Renderer>,
+    views: Vec<(TextureId, TextureId)>,
     background: bool,
     failed: bool,
     preparing: Option<std::thread::JoinHandle<Optics>>,
@@ -257,11 +260,8 @@ struct Glass {
     dark: bool,
     pointer: Option<egui::Pos2>,
     speed: f32,
-    ink_idle_since: Option<std::time::Instant>,
     atlas: Option<[usize; 2]>,
-    snapshot: Option<egui::ColorImage>,
     marks: crate::ui::icons::ProtocolMarks,
-    uploaded: Vec<TextureId>,
 }
 
 struct Crop {
@@ -294,8 +294,22 @@ fn background(shape: &Shape, panel: bool) -> Option<Shape> {
         {
             None
         }
-        Shape::LineSegment { .. } if panel => None,
-        Shape::Circle(c) if panel && c.radius <= 18. => None,
+        // Panels transmit broad surface colours only. Glyphs can be stroked
+        // paths (arrows, checks), filled icon meshes, or groups of curves.
+        // Never replay that ink through another control. Moving selectors
+        // have their own clipped coverage pass and still refract labels.
+        Shape::Circle(c) if panel && (c.radius <= 18. || c.fill == Color32::TRANSPARENT) => None,
+        Shape::Ellipse(e)
+            if panel && (e.radius.min_elem() <= 18. || e.fill == Color32::TRANSPARENT) =>
+        {
+            None
+        }
+        Shape::Rect(_) | Shape::Circle(_) | Shape::Ellipse(_) if panel => Some(shape.clone()),
+        Shape::Vec(parts)
+            if panel && matches!(parts.as_slice(), [Shape::Rect(_), .., Shape::Noop]) =>
+        {
+            None
+        }
         Shape::Vec(parts) => {
             let shapes: Vec<_> = parts
                 .iter()
@@ -303,6 +317,7 @@ fn background(shape: &Shape, panel: bool) -> Option<Shape> {
                 .collect();
             (!shapes.is_empty()).then_some(Shape::Vec(shapes))
         }
+        _ if panel => None,
         other => Some(other.clone()),
     }
 }
@@ -491,27 +506,45 @@ impl Glass {
         found
     }
 
-    fn drop_ink(&mut self) {
-        self.ink_idle_since = None;
-        self.snapshot = None;
-        if let Some(renderer) = &mut self.renderer {
-            if self.atlas.take().is_some() {
-                renderer.free_texture(&ink::SOURCE);
+    // Keep the two passes' dynamic buffers independent. The crop borrows
+    // only GPU views of the font sheet and the small protocol marks.
+    fn bind_ink(&mut self, delta: &mut egui::TexturesDelta) {
+        let (Some(shared), Some(renderer)) = (self.window.upgrade(), self.renderer.as_mut()) else {
+            self.atlas = None;
+            return;
+        };
+        let mut window = shared.write();
+        delta.set.retain(|(id, patch)| {
+            if *id == TextureId::default() || self.marks.0.contains(id) {
+                window.update_texture(&self.device, &self.queue, *id, patch);
+                false
+            } else {
+                true
             }
-            for id in self.uploaded.drain(..) {
-                renderer.free_texture(&id);
+        });
+        for src in std::iter::once(TextureId::default()).chain(self.marks.0.iter().copied()) {
+            if self.views.iter().any(|(id, _)| *id == src) {
+                continue;
             }
+            let Some(texture) = window
+                .texture(&src)
+                .and_then(|entry| entry.texture.as_ref())
+            else {
+                self.atlas = None;
+                return;
+            };
+            let view = texture.create_view(&Default::default());
+            let id =
+                renderer.register_native_texture(&self.device, &view, wgpu::FilterMode::Linear);
+            self.views.push((src, id));
         }
-        self.marks.0.clear();
     }
 
     fn release(&mut self) {
-        self.ink_idle_since = None;
-        self.atlas = None;
-        self.snapshot = None;
-        self.marks.0.clear();
-        self.uploaded.clear();
         self.renderer = None;
+        self.views.clear();
+        self.atlas = None;
+        self.marks.0.clear();
         self.targets = Default::default();
         self.control = None;
         self.pipeline = None;
@@ -615,14 +648,6 @@ impl Glass {
                 });
             }
         }
-        if lens.navigation && self.atlas.is_some() {
-            for (id, image) in &self.marks.0 {
-                if !self.uploaded.contains(id) && labels.iter().take(256).any(|s|matches!(&s.shape,Shape::Mesh(m) if m.texture_id==*id && m.vertices.len()==4 && m.calc_bounds().intersects(region))) {
-                        renderer.update_texture(&self.device,&self.queue,*id,&egui::epaint::ImageDelta::full(image.clone(),egui::TextureOptions::LINEAR));
-                        self.uploaded.push(*id);
-                    }
-            }
-        }
         let mut taken = Vec::new();
         // A marked segment has a bounded label run. Pack a coverage plane
         // below the live backdrop in the same crop and render pass. No desktop
@@ -635,7 +660,7 @@ impl Glass {
                     (atlas, ppp),
                     (region, lens.rect),
                     size[1],
-                    &self.uploaded,
+                    &self.marks.0,
                     palette(self.dark),
                 )
             });
@@ -661,7 +686,7 @@ impl Glass {
                 region,
                 r,
                 lens.clip,
-                &self.uploaded,
+                &self.marks.0,
             );
         }
         if scene.is_empty() && !moving {
@@ -731,6 +756,7 @@ impl Glass {
         }
         let crop = target.as_mut()?;
         let key = (self.dark, ppp, scale);
+        let mut prepass = None;
         if crop.key != key || crop.scene != scene || crop.last.is_none() {
             crop.key = key;
             // Bound retained geometry even if a plot or table is under the panel.
@@ -744,8 +770,18 @@ impl Glass {
                 crop.scene.clear();
                 scene
             };
-            let jobs = Tessellator::new(scale, Default::default(), [1, 1], Vec::new())
+            let mut jobs = Tessellator::new(scale, Default::default(), [1, 1], Vec::new())
                 .tessellate_shapes(shapes);
+            if coverage || moving {
+                for job in &mut jobs {
+                    if let egui::epaint::Primitive::Mesh(mesh) = &mut job.primitive
+                        && let Some((_, id)) =
+                            self.views.iter().find(|(src, _)| *src == mesh.texture_id)
+                    {
+                        mesh.texture_id = *id;
+                    }
+                }
+            }
             if jobs.is_empty() && !moving {
                 crop.scene.clear();
                 return None;
@@ -785,8 +821,16 @@ impl Glass {
                     .forget_lifetime();
                 renderer.render(&mut pass, &jobs, &screen);
             }
-            self.queue
-                .submit(commands.into_iter().chain([encoder.finish()]));
+            // A moving lens is redrawn each frame. If this is the last crop,
+            // egui can submit its commands with the window, ahead of the UI.
+            // Submit cached crops immediately, even if the window skips a
+            // frame. Earlier layers must finish recording before buffer reuse.
+            let encoded = encoder.finish();
+            if level == 0 && !lens.panel && crop.scene.is_empty() && commands.is_empty() {
+                prepass = Some(encoded);
+            } else {
+                self.queue.submit(commands.into_iter().chain([encoded]));
+            }
         }
 
         let light = self
@@ -883,6 +927,7 @@ impl Glass {
             Shape::Callback(Callback::new_paint_callback(
                 if moving { region } else { r.expand(1. / ppp) },
                 Draw {
+                    prepass: egui::epaint::mutex::Mutex::new(prepass),
                     pipeline: pipeline.clone(),
                     group: crop.group.clone(),
                 },
@@ -917,32 +962,17 @@ impl egui::Plugin for Glass {
         let ink = ctx
             .data_mut(|d| d.remove_temp::<bool>(egui::Id::new("fdshell.ink.pass")))
             .unwrap_or(false);
-        // A burst of taps often has a few quiet frames between gestures.
-        // Share the bounded atlas (not the previous scene) through those gaps.
-        // Keep applying font deltas during the grace period. Schedule only
-        // one expiry wakeup, never a continuous idle animation.
+        // The window owns the atlas. Keep only dimensions and the three
+        // public icon IDs, never a CPU snapshot or an extra GPU copy.
+        self.atlas = None;
         if ink {
-            self.ink_idle_since = None;
-        } else if self.atlas.is_some() {
-            const GRACE: std::time::Duration = std::time::Duration::from_millis(480);
-            let elapsed = self
-                .ink_idle_since
-                .get_or_insert_with(std::time::Instant::now)
-                .elapsed();
-            if elapsed >= GRACE {
-                self.drop_ink();
-            } else {
-                ctx.request_repaint_after(GRACE - elapsed);
-            }
-        }
-        if ink && self.atlas.is_none() {
+            self.atlas = ctx.fonts(|fonts| {
+                let [w, h] = fonts.font_image_size();
+                (w.saturating_mul(h) <= 4_194_304).then_some([w, h])
+            });
             self.marks = ctx
                 .data(|d| d.get_temp(egui::Id::new("fdshell.protocol-marks")))
                 .unwrap_or_default();
-            self.snapshot = ctx.fonts(|fonts| {
-                let [w, h] = fonts.font_image_size();
-                (w.saturating_mul(h) <= 4_194_304).then(|| fonts.image())
-            });
         }
         self.active = true;
         self.dark = ctx.style().visuals.dark_mode;
@@ -962,52 +992,35 @@ impl egui::Plugin for Glass {
             .flatten();
     }
     fn output_hook(&mut self, output: &mut egui::FullOutput) {
+        // A full upload replaces the allocation. Drop its view even on an idle frame.
+        if let Some(renderer) = &mut self.renderer {
+            let delta = &output.textures_delta;
+            self.views.retain(|(src, view)| {
+                if delta.free.contains(src)
+                    || delta.set.iter().any(|(id, d)| src == id && d.pos.is_none())
+                {
+                    renderer.free_texture(view);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         if !self.active {
             return;
         };
         let lenses = self.find(&output.shapes);
-        if self.snapshot.is_some()
-            && lenses[PANES]
-                .as_ref()
-                .is_none_or(|(_, lens)| !lens.navigation)
-        {
-            self.drop_ink();
-        }
-        if self.atlas.is_some()
-            && output.textures_delta.set.iter().any(|(id, delta)| {
-                let [w, h] = delta.image.size();
-                *id == TextureId::default()
-                    && delta.pos.is_none()
-                    && w.saturating_mul(h) > 4_194_304
-            })
-        {
-            self.drop_ink();
-        }
-        if let Some(renderer) = &mut self.renderer {
-            if let Some(image) = self.snapshot.take() {
-                self.atlas = Some(image.size);
-                renderer.update_texture(
-                    &self.device,
-                    &self.queue,
-                    ink::SOURCE,
-                    &egui::epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR),
-                );
-            } else if self.atlas.is_some() {
-                for (id, delta) in &output.textures_delta.set {
-                    if *id != TextureId::default() {
-                        continue;
-                    }
-                    if delta.pos.is_none() {
-                        self.atlas = Some(delta.image.size());
-                    }
-                    renderer.update_texture(&self.device, &self.queue, ink::SOURCE, delta);
-                }
-            }
-        }
         if lenses.iter().all(Option::is_none) {
             self.targets = Default::default();
             self.control = None;
             return;
+        }
+        if self.atlas.is_some()
+            && lenses[PANES]
+                .as_ref()
+                .is_some_and(|(_, lens)| lens.navigation)
+        {
+            self.bind_ink(&mut output.textures_delta);
         }
         // Compose front to back so opening a menu never replaces the sheet below.
         let panel_count = lenses[..PANES].iter().flatten().count();
@@ -1027,7 +1040,7 @@ impl egui::Plugin for Glass {
                 &output.shapes[index + 1..end],
                 &lens,
                 output.pixels_per_point,
-                if lens.panel { panel_count - level } else { 0 },
+                panel_count - level,
             ) {
                 for offset in taken {
                     output.shapes[index + 1 + offset].shape = Shape::Noop;
@@ -1061,7 +1074,7 @@ impl egui::Plugin for Glass {
                     // above the capsule without copying the full symbol sheet.
                     let mut front = end;
                     for i in (index + 1..end).rev() {
-                        if matches!(&output.shapes[i].shape,Shape::Mesh(m) if !self.uploaded.contains(&m.texture_id))
+                        if matches!(&output.shapes[i].shape,Shape::Mesh(m) if !self.marks.0.contains(&m.texture_id))
                         {
                             output.shapes[i..=front].rotate_left(1);
                             front -= 1;
@@ -1083,10 +1096,22 @@ impl egui::Plugin for Glass {
 }
 
 struct Draw {
+    prepass: egui::epaint::mutex::Mutex<Option<wgpu::CommandBuffer>>,
     pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
 }
 impl CallbackTrait for Draw {
+    fn prepare(
+        &self,
+        _: &wgpu::Device,
+        _: &wgpu::Queue,
+        _: &ScreenDescriptor,
+        _: &mut wgpu::CommandEncoder,
+        _: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.prepass.lock().take().into_iter().collect()
+    }
+
     fn paint(
         &self,
         _: PaintCallbackInfo,

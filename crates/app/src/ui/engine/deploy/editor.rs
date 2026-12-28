@@ -21,9 +21,8 @@ fn entry(ui: &mut Ui, label: &str, val: &mut String, hint: &str) -> bool {
     ui.add_sized(
         vec2(ui.available_width(), theme::CONTROL),
         crate::ui::theme::entry(
-            TextEdit::singleline(val)
+            crate::ui::theme::line_edit(val)
                 .hint_text(hint)
-                .vertical_align(Align::Center)
                 .margin(Margin::symmetric(9, 0)),
         ),
     )
@@ -142,9 +141,8 @@ impl Studio {
                                     .add_sized(
                                         vec2(ui.available_width(), theme::CONTROL),
                                         crate::ui::theme::entry(
-                                            TextEdit::singleline(&mut spec.user)
-                                                .margin(Margin::symmetric(9, 0))
-                                                .vertical_align(Align::Center),
+                                            crate::ui::theme::line_edit(&mut spec.user)
+                                                .margin(Margin::symmetric(9, 0)),
                                         ),
                                     )
                                     .changed();

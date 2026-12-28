@@ -248,33 +248,9 @@ impl Source {
     }
 }
 fn decode_raster(bytes: &[u8]) -> Result<Page> {
-    use image::{ImageFormat, ImageReader, Limits};
     let format = image::guess_format(bytes).map_err(|_| UNSUPPORTED)?;
-    if !matches!(
-        format,
-        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Bmp
-    ) {
-        return Err(UNSUPPORTED);
-    }
-    let reader = || {
-        let mut reader = ImageReader::with_format(std::io::Cursor::new(bytes), format);
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(48 * 1024 * 1024);
-        reader.limits(limits);
-        reader
-    };
-    let (w, h) = reader().into_dimensions().map_err(|_| UNSUPPORTED)?;
-    if w == 0 || h == 0 || w.saturating_mul(h) > 4_194_304 {
-        return Err(UNSUPPORTED);
-    }
-    let image = reader().decode().map_err(|_| UNSUPPORTED)?.into_rgba8();
     let mut page = Page::new(String::new());
-    page.pixels = Some(egui::ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        image.as_raw(),
-    ));
+    page.pixels = Some(crate::raster::decode(bytes, format).ok_or(UNSUPPORTED)?);
     Ok(page)
 }
 fn edge(buf: &[u8], mut i: usize) -> Result<usize> {
@@ -414,6 +390,7 @@ pub(crate) struct Preview {
     pub blocked: Option<&'static str>,
     pub save_hint: Option<&'static str>,
     pub focus: bool,
+    pub initial_bounds: Option<egui::Rect>,
     pub result: Option<Result<Page>>,
     pub texture: Option<egui::TextureHandle>,
     pending: Option<Request>,
@@ -439,6 +416,7 @@ impl Preview {
             blocked: None,
             save_hint: None,
             focus: true,
+            initial_bounds: None,
             result: None,
             texture: None,
             pending: None,

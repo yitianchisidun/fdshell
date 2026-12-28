@@ -1,11 +1,11 @@
 use super::*;
 use crate::ui::{self, theme::Caption as _};
-use egui::{Align, Layout, TextEdit};
+use egui::{Align, Layout};
 fn input(ui: &mut Ui, v: &mut String, title: &str) {
     ui.horizontal(|ui| {
         ui.label(l(title));
         ui.add(crate::ui::theme::entry(
-            TextEdit::singleline(v).desired_width(ui.available_width()),
+            crate::ui::theme::line_edit(v).desired_width(ui.available_width()),
         ));
     });
 }
@@ -235,10 +235,7 @@ impl Dialog {
                         );
                         ui.add_sized(
                             vec2(ui.available_width(), theme::CONTROL),
-                            crate::ui::theme::entry(
-                                TextEdit::singleline(&mut self.confirm)
-                                    .vertical_align(Align::Center),
-                            ),
+                            crate::ui::theme::entry(crate::ui::theme::line_edit(&mut self.confirm)),
                         );
                         ready &= !target.is_empty() && self.confirm == target;
                     }
@@ -415,7 +412,7 @@ fn attributes(ui: &mut Ui, s: &mut manage::Properties, pg: bool) {
                 }
                 ui.label(l("连接数上限"));
                 ui.add(crate::ui::theme::entry(
-                    TextEdit::singleline(&mut s.limit).desired_width(100.),
+                    crate::ui::theme::line_edit(&mut s.limit).desired_width(100.),
                 ));
                 ui.caption(l("−1 表示不限"));
                 ui.end_row();

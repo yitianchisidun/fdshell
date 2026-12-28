@@ -65,6 +65,51 @@ fn travel(ui: &Ui, id: egui::Id, target: f32) -> f32 {
     at
 }
 
+// Keep a single trajectory for all rows in one popup. A changing target
+// preserves velocity, including across the small gap between adjacent rows.
+#[derive(Clone, Copy)]
+struct MenuTrack {
+    y: f32,
+    speed: f32,
+    time: f64,
+    frame: u64,
+}
+impl MenuTrack {
+    fn new(y: f32, time: f64, frame: u64) -> Self {
+        Self {
+            y,
+            speed: 0.,
+            time,
+            frame,
+        }
+    }
+    fn update(&mut self, target: f32, time: f64, frame: u64, direct: bool) -> f32 {
+        let dt = (time - self.time).max(0.) as f32;
+        if direct || frame.saturating_sub(self.frame) > 2 || dt > 0.18 {
+            *self = Self::new(target, time, frame);
+            return target;
+        }
+        self.time = time;
+        self.frame = frame;
+        // Closed-form critically damped spring, independent of refresh rate.
+        let omega = 46_f32;
+        let error = self.y - target;
+        if error * self.speed > 0. {
+            self.speed = 0.;
+        }
+        let slope = self.speed + omega * error;
+        let decay = (-omega * dt).exp();
+        let next = target + (error + slope * dt) * decay;
+        self.speed = (self.speed - omega * slope * dt) * decay;
+        self.y = next.clamp(self.y.min(target), self.y.max(target));
+        if (self.y - target).abs() < 0.12 {
+            self.y = target;
+            self.speed = 0.;
+        }
+        self.y
+    }
+}
+
 /// Reserve the highlight before drawing any labels. This keeps text above
 /// the moving pill in either direction and leaves every hit box stationary.
 #[derive(Clone, Copy)]
@@ -182,7 +227,45 @@ impl Slide {
             let max = (clip.bottom() - margin).max(min);
             face = rect.translate(vec2(0., p.y.clamp(min, max) - rect.center().y));
         }
-        self.place(ui, face, pressed, sweeping);
+        let frame = ui.ctx().cumulative_frame_nr();
+        let time = ui.input(|i| i.time);
+        let target = face.center().y - self.origin.y;
+        let direct = sweeping || pressed || !motion_enabled(ui);
+        let y = ui.data_mut(|d| {
+            d.get_temp_mut_or_insert_with(self.id.with("menu-y"), || {
+                MenuTrack::new(target, time, frame)
+            })
+            .update(target, time, frame, direct)
+        });
+        if y != target {
+            ui.ctx().request_repaint();
+        }
+        // Do not stretch the row on every hover transition. Keep a stable
+        // optical lift while moving, with extra deformation only under press.
+        let face = face.translate(vec2(0., y - target));
+        let amount = if direct {
+            if pressed && motion_enabled(ui) {
+                1.
+            } else {
+                0.
+            }
+        } else {
+            ((target - y).abs() / rect.height().max(1.)).min(1.)
+        };
+        if super::glass::enabled(ui.ctx()) {
+            ui.painter()
+                .set(self.shade, contact(ui, face, amount, Support::Sheet));
+        }
+        ui.painter().set(
+            self.slot,
+            super::glass::navigation_face(
+                ui,
+                face,
+                super::choice_radius(face),
+                colors(ui).picked,
+                amount * 0.8,
+            ),
+        );
     }
 
     pub(in crate::ui) fn command(self, ui: &Ui, rect: Rect, hit: &egui::Response) {
@@ -666,6 +749,32 @@ mod tests {
             });
         }
     }
+    #[test]
+    fn menu_tracks_adjacent_targets_without_skipping_on_direction_changes() {
+        for hz in [60., 120., 144.] {
+            let mut track = MenuTrack::new(0., 0., 0);
+            let mut last = 0.;
+            for i in 1..=50 {
+                let target = if i < 5 {
+                    32.
+                } else if i < 9 {
+                    64.
+                } else {
+                    0.
+                };
+                let y = track.update(target, i as f64 / hz, i, false);
+                if i < 9 {
+                    assert!(y >= last && y <= target)
+                } else {
+                    assert!(y <= last && y >= 0.)
+                }
+                last = y;
+            }
+            assert_eq!(last, 0.);
+            assert_eq!(track.update(112., 51. / hz, 51, true), 112.);
+        }
+    }
+
     #[test]
     fn travel_retargets_without_jumps_and_snaps_after_inactivity() {
         let mut slide = Travel::settled(0., 0);

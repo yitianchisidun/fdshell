@@ -303,7 +303,7 @@ fn permissions(ui: &mut Ui, d: &mut Draft) {
         ui.label(l("八进制权限"));
         let input = ui
             .add(crate::ui::theme::entry(
-                egui::TextEdit::singleline(&mut d.input)
+                crate::ui::theme::line_edit(&mut d.input)
                     .desired_width(48.)
                     .margin(egui::Margin::symmetric(8, 8))
                     .font(egui::TextStyle::Monospace),
@@ -340,7 +340,7 @@ fn contents(ui: &mut Ui, d: &mut Draft, files: &Browser) -> bool {
             let r = ui.add_sized(
                 [ui.available_width(), 32.],
                 crate::ui::theme::entry(
-                    egui::TextEdit::singleline(&mut d.input).margin(egui::Margin::symmetric(8, 6)),
+                    crate::ui::theme::line_edit(&mut d.input).margin(egui::Margin::symmetric(8, 6)),
                 ),
             );
             if std::mem::take(&mut d.focus) {

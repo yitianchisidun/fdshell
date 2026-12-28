@@ -516,8 +516,8 @@ impl eframe::App for Desktop {
                     || is_ssh
                     || self.shell.audit
                     || self.selected.is_some_and(|id| {
-                        self.book.profiles.iter().any(|p| {
-                            p.id == id && (p.driver == "mqtt" || p.queue() || p.driver == "docker")
+                        self.profile(id).is_some_and(|p| {
+                            p.driver == "mqtt" || p.queue() || p.driver == "docker"
                         }) || self.databases.contains_key(&id)
                             || self.db_lists.contains_key(&id)
                     })
@@ -554,10 +554,8 @@ impl eframe::App for Desktop {
                     } else if let Some(id) = self.active_console {
                         self.redis_console(ui, id);
                     } else if let Some(p) = self
-                        .book
-                        .profiles
-                        .iter()
-                        .find(|p| Some(p.id) == self.selected.map(|id| self.shell.tabs.owner(id)))
+                        .selected
+                        .and_then(|id| self.profile(self.shell.tabs.owner(id)))
                         .cloned()
                     {
                         if p.driver == "ssh" {
@@ -649,12 +647,10 @@ impl eframe::App for Desktop {
             terminal.metrics.finish_frame();
             if !terminal.previews.is_empty() {
                 let live = terminal.file_identity().cloned();
-                if let Some(identity) = live.as_ref().or_else(|| {
-                    self.book
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == self.shell.tabs.owner(id))
-                }) {
+                if let Some(identity) = live
+                    .as_ref()
+                    .or_else(|| self.shell.profile(&self.book, self.shell.tabs.owner(id)))
+                {
                     viewer::windows(
                         id,
                         ctx,
@@ -693,6 +689,7 @@ impl eframe::App for Desktop {
         if let Some((client, session, p)) = approval {
             self.approval_ui(ctx, client, session, p);
         }
+        folders::draw_drag(ctx, &self.book);
         feedback::finish(ctx);
     }
 }

@@ -37,7 +37,7 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
         .movable(false)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
-            super::theme::popup(ui).show(ui, |ui| {
+            super::theme::find_panel(ui).show(ui, |ui| {
                 ui.set_width(width);
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.allocate_ui_with_layout(

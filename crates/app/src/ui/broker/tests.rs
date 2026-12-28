@@ -94,8 +94,8 @@ fn matching_messages_keep_opposite_click_targets() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let area = ui.available_rect_before_wrap();
                 let metrics = feed::Metrics::new(ui);
-                let received = h.rows[0].row(ui, false, &metrics).rect;
-                let sent = h.rows[1].row(ui, true, &metrics).rect;
+                let received = h.rows[0].row(ui, false, &metrics, None).rect;
+                let sent = h.rows[1].row(ui, true, &metrics, None).rect;
                 assert!(area.contains_rect(received) && area.contains_rect(sent));
                 assert!(received.bottom() <= sent.top());
                 assert!(received.left() + 20. < sent.left());
@@ -610,26 +610,9 @@ fn preview_mqtt() -> std::result::Result<(), Box<dyn std::error::Error>> {
             desktop.draft = Some(p.clone());
         }
         let mut w = Workspace {
-            ready: true,
-            draft: Composer::new_publish(),
             options_tab: usize::from(matches!(width, 960 | 1000)),
-
-            ..Default::default()
+            ..Workspace::sample_feed(11)
         };
-        w.subs.insert("lab/+/state".into(), 1);
-        for n in 0..11 {
-            w.history.push(
-                Message {
-                    topic: format!("lab/motor-{}/state", n % 3),
-                    body: format!(r#"{{"rpm":{}, "online":true}}"#, n + 1200).into_bytes(),
-                    qos: 1,
-                    content_type: "application/json".into(),
-                    properties: vec![("region".into(), "east".into())],
-                    ..Default::default()
-                },
-                n % 4 == 1,
-            );
-        }
         if width == 1024 {
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("preview-details"), true));
         }
@@ -689,7 +672,12 @@ fn preview_mqtt() -> std::result::Result<(), Box<dyn std::error::Error>> {
             w.draft.format = 1;
         }
         let format = TextureFormat::Rgba8Unorm;
-        theme::glass::install(&ctx, &device, &queue, format, false);
+        let shared = std::sync::Arc::new(egui::epaint::mutex::RwLock::new(Renderer::new(
+            &device,
+            format,
+            Default::default(),
+        )));
+        theme::glass::install(&ctx, &device, &queue, format, &shared, false);
         let density = match width {
             688 => 1.25,
             825 => 1.5,
@@ -701,7 +689,6 @@ fn preview_mqtt() -> std::result::Result<(), Box<dyn std::error::Error>> {
         ctx.set_pixels_per_point(density);
         let flat = std::env::var("FDSHELL_GLASS_BENCH").is_ok_and(|v| v == "off");
         theme::glass::set_enabled(&ctx, !flat && !matches!(width, 1091 | 1093));
-        let mut renderer = Renderer::new(&device, format, Default::default());
         let screen = ScreenDescriptor {
             size_in_pixels: [width, height],
             pixels_per_point: density,
@@ -985,6 +972,7 @@ fn preview_mqtt() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     .any(|s| matches!(s.shape, egui::Shape::Callback(_)));
                 assert_eq!(active, frame != 2 && frame != 3);
             }
+            let mut renderer = shared.write();
             for (id, delta) in &output.textures_delta.set {
                 renderer.update_texture(&device, &queue, *id, delta);
             }
@@ -1191,4 +1179,29 @@ fn filtered_comparison_and_selection_exclude_hidden_messages() {
     h.search = "absent".into();
     h.reconcile();
     assert!(h.current().is_none() && h.rendered.is_empty());
+}
+
+impl Workspace {
+    pub(in crate::ui) fn sample_feed(count: usize) -> Self {
+        let mut w = Self {
+            ready: true,
+            draft: Composer::new_publish(),
+            ..Default::default()
+        };
+        w.subs.insert("lab/+/state".into(), 1);
+        for n in 0..count {
+            w.history.push(
+                Message {
+                    topic: format!("lab/motor-{}/state", n % 3),
+                    body: format!(r#"{{"rpm":{}, "online":true}}"#, n + 1200).into_bytes(),
+                    qos: 1,
+                    content_type: "application/json".into(),
+                    properties: vec![("region".into(), "east".into())],
+                    ..Default::default()
+                },
+                n % 4 == 1,
+            );
+        }
+        w
+    }
 }

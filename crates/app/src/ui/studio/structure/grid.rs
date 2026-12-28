@@ -89,7 +89,7 @@ pub(super) fn type_choice(
         .selected_text(title)
         .show_ui(ui, |ui| {
             ui.add(crate::ui::theme::entry(
-                TextEdit::singleline(filter)
+                crate::ui::theme::line_edit(filter)
                     .hint_text("搜索类型")
                     .desired_width(170.),
             ));
@@ -155,7 +155,7 @@ fn tick(ui: &mut Ui, r: egui::Rect, id: usize, v: &mut bool, title: &str, editab
     slot(ui, r, id, |ui| {
         ui.add_space(8.);
         ui.add_enabled_ui(editable, |ui| {
-            theme::checkbox(ui, v, "").on_hover_text(title)
+            theme::check_slot(ui, v, title, egui::Vec2::splat(20.)).on_hover_text(title)
         })
         .inner
         .changed()
@@ -164,7 +164,7 @@ fn tick(ui: &mut Ui, r: egui::Rect, id: usize, v: &mut bool, title: &str, editab
 fn name_cell(ui: &mut Ui, r: egui::Rect, value: &mut String) -> egui::Response {
     slot(ui, r, 1, |ui| {
         ui.add(crate::ui::theme::entry(
-            TextEdit::singleline(value)
+            crate::ui::theme::line_edit(value)
                 .desired_width(ui.available_width())
                 .hint_text("字段名")
                 .frame(false),

@@ -89,9 +89,81 @@ pub(super) fn connection(
     drag.dnd_set_drag_payload(Drag { id: p.id, group });
     if drag.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        theme::focus(ui, hit.rect, theme::RADIUS);
+        ui.painter().rect_filled(
+            hit.rect,
+            theme::RADIUS,
+            theme::colors(ui).side.gamma_multiply(0.48),
+        );
     }
     context(hit, |ui| tabs::menu(ui, p, group, next));
+}
+
+// Paint only. Never create an interactive overlay over the destination.
+// Continue following the pointer if scrolling virtualizes the source row.
+pub(super) fn draw_drag(ctx: &Context, book: &Book) {
+    let Some(payload) = egui::DragAndDrop::payload::<Drag>(ctx) else {
+        return;
+    };
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    let Some(p) = book.profiles.iter().find(|p| p.id == payload.id) else {
+        return;
+    };
+    let Some(pointer) = ctx.pointer_hover_pos() else {
+        return;
+    };
+    let screen = ctx.content_rect().shrink(6.);
+    if screen.width() < 72. || screen.height() < 36. {
+        return;
+    }
+    let palette = theme::palette(ctx.style().visuals.dark_mode);
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("connection-drag"));
+    let painter = ctx.layer_painter(layer);
+    let galley =
+        painter.layout_no_wrap(p.name.clone(), egui::FontId::proportional(14.), palette.ink);
+    let size = vec2(
+        (galley.size().x + 48.).clamp(84., 276.).min(screen.width()),
+        32.,
+    );
+    let mut min = pointer + vec2(12., 12.);
+    if min.y + size.y > screen.bottom() {
+        min.y = pointer.y - 12. - size.y;
+    }
+    let rect = egui::Rect::from_min_size(min.max(screen.min).min(screen.max - size), size);
+    let shadow = egui::Shadow {
+        offset: [0, 3],
+        blur: 12,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(44),
+    };
+    painter.add(shadow.as_shape(rect, theme::RADIUS));
+    painter.rect_filled(rect, theme::RADIUS, palette.glass);
+    painter.rect_stroke(
+        rect,
+        theme::RADIUS,
+        egui::Stroke::new(1_f32, palette.line),
+        egui::StrokeKind::Inside,
+    );
+    let mut preview = egui::Ui::new(
+        ctx.clone(),
+        layer.id,
+        egui::UiBuilder::new()
+            .layer_id(layer)
+            .max_rect(rect)
+            .sense(egui::Sense::empty()),
+    );
+    preview.set_clip_rect(rect);
+    super::icons::paint_glyph(
+        &preview,
+        &p.driver,
+        egui::Rect::from_center_size(rect.left_center() + vec2(18., 0.), vec2(16., 16.)),
+    );
+    painter.with_clip_rect(rect.shrink(8.)).galley(
+        rect.left_center() + vec2(34., -galley.size().y / 2.),
+        galley,
+        palette.ink,
+    );
 }
 
 pub(super) fn scroll_drag(ui: &Ui) {
@@ -772,11 +844,14 @@ mod tests {
         let mut p = Profile::new("ssh");
         p.id = 12;
         p.name = "dev".into();
+        let mut book = Book::default();
+        book.profiles.push(p.clone());
+        let mut previews = Vec::new();
         let mut moves = 0;
         let mut opened = false;
         let mut action = None;
         let mut frame = |events: Vec<Event>| {
-            let _ = ctx.run(
+            let output = ctx.run(
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -802,7 +877,18 @@ mod tests {
                         connection(ui, &hit, &p, source_group, &mut action);
                         assert!(!hit.clicked());
                     });
+                    draw_drag(ctx,&book);
                 },
+            );
+            previews.push(
+                output
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "dev" => Some(t.pos),
+                        _ => None,
+                    })
+                    .next_back(),
             );
         };
         let source = egui::pos2(64., 56.);
@@ -824,6 +910,13 @@ mod tests {
         frame(vec![button(target, PointerButton::Secondary, true)]);
         frame(vec![button(target, PointerButton::Secondary, false)]);
         frame(vec![]);
+        assert!(
+            previews[2]
+                .zip(previews[3])
+                .is_some_and(|(a, b)| a.y - b.y > 25.),
+            "{previews:?}"
+        );
+        assert_eq!(previews[0], previews[4]);
         assert_eq!(moves, expected);
         assert!(opened && action.is_none());
     }

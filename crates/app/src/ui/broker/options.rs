@@ -70,9 +70,7 @@ impl Composer {
         ui.add_sized(
             [ui.available_width(), 30.],
             crate::ui::theme::entry(
-                TextEdit::singleline(&mut self.content_type)
-                    .hint_text("application/json")
-                    .vertical_align(Align::Center),
+                crate::ui::theme::line_edit(&mut self.content_type).hint_text("application/json"),
             ),
         );
         control_row(ui, |ui| {
@@ -98,11 +96,7 @@ impl Composer {
                 for (s, hint) in [(k, "Key"), (v, "Value")] {
                     ui.add_sized(
                         [w, 30.],
-                        crate::ui::theme::entry(
-                            TextEdit::singleline(s)
-                                .hint_text(hint)
-                                .vertical_align(Align::Center),
-                        ),
+                        crate::ui::theme::entry(crate::ui::theme::line_edit(s).hint_text(hint)),
                     );
                 }
                 if icon_button(ui, "dismiss", l("删除"), vec2(26., 26.)).clicked() {
@@ -141,71 +135,71 @@ impl Composer {
         let height =
             (screen.bottom() - anchor.rect.bottom()).max(anchor.rect.top() - screen.top()) - 46.;
         let mut close = false;
-        egui::Popup::from_response(&anchor)
-            .id(anchor.id.with("publish-options"))
-            .open_bool(open)
-            .width(width)
-            .gap(6.)
-            .frame(theme::popup(ui).inner_margin(14))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(6., 6.);
-                ui.spacing_mut().interact_size.y = 24.;
-                control_row(ui, |ui| {
-                    ui.label(bold(l("发布选项"), theme::BODY));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        close = icon_button(ui, "dismiss", l("关闭"), vec2(26., 26.)).clicked();
-                        if secondary(ui, l("恢复默认")) {
-                            self.expiry = 0;
-                            *interval = 0;
-                            self.properties.clear();
-                            self.response.clear();
-                            self.correlation.clear();
-                            self.content_type.clear();
-                        }
-                    });
+        theme::anchored_panel(
+            ui,
+            egui::Popup::from_response(&anchor)
+                .id(anchor.id.with("publish-options"))
+                .open_bool(open),
+            anchor.rect,
+            width,
+        )
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(6., 6.);
+            ui.spacing_mut().interact_size.y = 24.;
+            control_row(ui, |ui| {
+                ui.label(bold(l("发布选项"), theme::BODY));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = icon_button(ui, "dismiss", l("关闭"), vec2(26., 26.)).clicked();
+                    if secondary(ui, l("恢复默认")) {
+                        self.expiry = 0;
+                        *interval = 0;
+                        self.properties.clear();
+                        self.response.clear();
+                        self.correlation.clear();
+                        self.content_type.clear();
+                    }
                 });
-                if v5 {
-                    theme::segments(ui, tab, &[l("时间"), l("属性"), l("请求与响应")]);
-                } else {
-                    *tab = 0;
-                }
-                // An anchored popup may inherit its previous, shorter size. Let
-                // the content shrink naturally within the actual screen budget.
-                let body_height =
-                    (height - theme::CONTROL - 6. - if v5 { 39. } else { 0. }).clamp(64., 320.);
-                ScrollArea::vertical()
-                    .id_salt(("settings", *tab))
-                    .min_scrolled_height(body_height)
-                    .max_height(body_height)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        match *tab {
-                            1 => self.attributes(ui),
-                            2 => {
-                                field(ui, l("响应主题"), &mut self.response, "lab/reply");
-                                field(ui, l("关联数据"), &mut self.correlation, "Base64");
-                                if !self.response.is_empty() && !mqtt::topic(&self.response, false)
-                                {
-                                    ui.colored_label(
-                                        theme::colors(ui).danger,
-                                        l("发布主题不能含通配符"),
-                                    );
-                                } else if STANDARD.decode(self.correlation.trim()).is_err() {
-                                    ui.colored_label(theme::colors(ui).danger, l("格式无效"));
-                                }
-                            }
-                            _ => {
-                                timing(ui, "定时发布", interval, true);
-                                if v5 {
-                                    ui.separator();
-                                    timing(ui, "消息过期", &mut self.expiry, false);
-                                }
+            });
+            if v5 {
+                theme::segments(ui, tab, &[l("时间"), l("属性"), l("请求与响应")]);
+            } else {
+                *tab = 0;
+            }
+            // An anchored popup may inherit its previous, shorter size. Let
+            // the content shrink naturally within the actual screen budget.
+            let body_height =
+                (height - theme::CONTROL - 6. - if v5 { 39. } else { 0. }).clamp(64., 320.);
+            ScrollArea::vertical()
+                .id_salt(("settings", *tab))
+                .min_scrolled_height(body_height)
+                .max_height(body_height)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match *tab {
+                        1 => self.attributes(ui),
+                        2 => {
+                            field(ui, l("响应主题"), &mut self.response, "lab/reply");
+                            field(ui, l("关联数据"), &mut self.correlation, "Base64");
+                            if !self.response.is_empty() && !mqtt::topic(&self.response, false) {
+                                ui.colored_label(
+                                    theme::colors(ui).danger,
+                                    l("发布主题不能含通配符"),
+                                );
+                            } else if STANDARD.decode(self.correlation.trim()).is_err() {
+                                ui.colored_label(theme::colors(ui).danger, l("格式无效"));
                             }
                         }
-                    });
-            });
+                        _ => {
+                            timing(ui, "定时发布", interval, true);
+                            if v5 {
+                                ui.separator();
+                                timing(ui, "消息过期", &mut self.expiry, false);
+                            }
+                        }
+                    }
+                });
+        });
         if close {
             *open = false;
         }

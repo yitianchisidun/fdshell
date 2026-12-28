@@ -32,7 +32,7 @@
 | 条件 | 可用范围 |
 | --- | --- |
 | 未开启 MCP | 该连接不参与工具发现 |
-| 开启 MCP，未使用 TLS | 仅可申请读取本地摘要 fdshell_sql_summary |
+| 开启 MCP，未使用 TLS | 可分别申请本地摘要和桌面已加载的模式名，无法执行在线查询 |
 | TLS 且未指定达梦模式 | 可另申请 fdshell_sql_inspect 查看时间、可见模式 |
 | TLS 且指定模式 | 可另申请 fdshell_sql_query。空 SQL 返回首批普通表名，受限 SELECT 最多 50 行。使用 FETCH FIRST 10 ROWS ONLY 等限定行数 |
 | 额外允许写入 | fdshell_sql_update 核对模式、主键、字段和旧值，事务内更新单个非主键字段，并校验影响行数和回读结果。冲突时先重新查询，不自动重试 |

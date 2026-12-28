@@ -1,5 +1,6 @@
 //! Short-lived, local MCP. Only the desktop resolves connection handles.
 pub(crate) mod consent;
+mod detail;
 pub(crate) mod journal;
 pub(crate) mod operation;
 mod protocol;
@@ -36,6 +37,7 @@ pub(crate) struct Entry {
     pub action: &'static str,
     pub command: Option<&'static str>,
     pub ok: bool,
+    pub(super) detail: Option<String>,
 }
 #[derive(Default)]
 struct Peer {
@@ -56,6 +58,7 @@ impl Peer {
             service: "MCP",
             action,
             command,
+            detail: None,
             ok,
         });
     }
@@ -280,8 +283,18 @@ impl Hub {
         }
     }
     pub fn config(codex: bool) -> Option<String> {
-        let exe = std::env::current_exe().ok()?;
-        let path = exe.to_str()?;
+        Self::config_for(&std::env::current_exe().ok()?, codex)
+    }
+    fn config_for(exe: &std::path::Path, codex: bool) -> Option<String> {
+        // Older/standalone distributions only have the embedded stdio entry.
+        // Never search PATH or the working directory for a different program.
+        let companion = exe.with_file_name("fdshell-mcp.exe");
+        let path = if companion.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            companion.as_path()
+        } else {
+            exe
+        }
+        .to_str()?;
         if codex {
             Some(format!(
                 "[mcp_servers.fdshell]\ncommand = {}\nargs = [\"--mcp\"]",
@@ -299,6 +312,32 @@ impl Hub {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+    #[test]
+    fn mcp_config_prefers_a_local_regular_file_and_falls_back() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("fdshell-配置-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let desktop = dir.join("fdshell.exe");
+        let companion = dir.join("fdshell-mcp.exe");
+        let verify = |want: &std::path::Path| -> std::io::Result<()> {
+            let path = want.to_string_lossy();
+            let raw = Hub::config_for(&desktop, false).ok_or(std::io::ErrorKind::InvalidData)?;
+            let value: serde_json::Value = serde_json::from_str(&raw)?;
+            let entry = &value["mcpServers"]["fdshell"];
+            assert_eq!(entry["command"], path.as_ref());
+            assert_eq!(entry["args"], serde_json::json!(["--mcp"]));
+            let codex = Hub::config_for(&desktop, true).ok_or(std::io::ErrorKind::InvalidData)?;
+            assert!(codex.contains(&serde_json::to_string(&path)?));
+            Ok(())
+        };
+        verify(&desktop)?;
+        std::fs::create_dir(&companion)?;
+        verify(&desktop)?;
+        std::fs::remove_dir(&companion)?;
+        std::fs::write(&companion, [])?;
+        verify(&companion)?;
+        std::fs::remove_file(companion)?;
+        std::fs::remove_dir(dir)
+    }
     #[test]
     fn busy_session_does_not_block_ui_or_drop_audit() -> Result<(), &'static str> {
         let ctx = egui::Context::default();

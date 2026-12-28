@@ -1,7 +1,42 @@
 //! Embed the same icon in Explorer, taskbar shortcuts and the MSI.
 use std::{env, path::PathBuf, process::Command};
 
+#[path = "src/symbol_sizes.rs"]
+mod symbol_sizes;
+
+// Split the verified source atlas without resizing it. An ordinary window
+// should not decode, stage and retain all six DPI levels at startup.
+fn split_symbols() -> Result<(), Box<dyn std::error::Error>> {
+    use symbol_sizes::{BANDS, COLUMNS};
+    println!("cargo:rerun-if-changed=assets/symbols.png");
+    println!("cargo:rerun-if-changed=assets/symbols.txt");
+    println!("cargo:rerun-if-changed=src/symbol_sizes.rs");
+    let out = PathBuf::from(env::var("OUT_DIR")?);
+    let rows = std::fs::read_to_string("assets/symbols.txt")?
+        .lines()
+        .count()
+        .div_ceil(COLUMNS);
+    let source = image::open("assets/symbols.png")?.into_rgba8();
+    let mut y = 0;
+    for [lo, hi] in BANDS {
+        let width = (hi * COLUMNS) as u32;
+        let height = ((lo + hi) * rows) as u32;
+        if width > source.width() || y + height > source.height() {
+            return Err("Invalid symbol atlas size".into());
+        }
+        image::imageops::crop_imm(&source, 0, y, width, height)
+            .to_image()
+            .save(out.join(format!("symbols-{lo}.png")))?;
+        y += height;
+    }
+    if y != source.height() {
+        return Err("Unexpected symbol scales".into());
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    split_symbols()?;
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/update.ico");
     println!("cargo:rerun-if-changed=assets/app.rc");

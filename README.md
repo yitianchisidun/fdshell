@@ -2,41 +2,56 @@
 
 Windows x64 原生运维工作台。把终端、数据库、消息和容器放在同一窗口，按连接管理凭据、只读保护与本机 MCP 授权。
 
-[下载 0.1.62 安装包](https://github.com/yitianchisidun/fdshell/releases/download/v0.1.62/fdshell-0.1.62-x64.msi) · [所有下载与校验值](https://github.com/yitianchisidun/fdshell/releases/latest) · [版本说明](CHANGELOG.md) · [开发指南](docs/01-stack.md)
+[下载 0.1.63 安装包](https://github.com/yitianchisidun/fdshell/releases/download/v0.1.63/fdshell-0.1.63-x64.msi) · [所有下载与校验值](https://github.com/yitianchisidun/fdshell/releases/latest) · [版本说明](CHANGELOG.md) · [开发指南](docs/01-stack.md)
 
 ## 选择版本
 
 | 文件 | 适用场景 |
 | --- | --- |
-| `fdshell-0.1.62-x64.msi` | 首次安装或原位升级。包含容器工具，安装到当前账户 |
-| `fdshell-0.1.62-offline-x64.msi` | 含达梦专用运行时，适合离线部署。与标准安装包二选一 |
-| `fdshell-0.1.62-windows-x64-portable.zip` | 免安装，完整解压后启动 `fdshell.exe` |
-| `fdshell-0.1.62-windows-x64-core.zip` | 精简便携版。只需要终端、数据库或消息功能时可选 |
-| `fdshell-0.1.62-windows-x64-docker-tools.zip` | 为同版本精简包补齐容器命令行工具，解压到主程序所在目录 |
+| `fdshell-0.1.63-x64.msi` | 首次安装或原位升级。包含容器工具，安装到当前账户 |
+| `fdshell-0.1.63-offline-x64.msi` | 含达梦专用运行时，适合离线部署。与标准安装包二选一 |
+| `fdshell-0.1.63-windows-x64-portable.zip` | 免安装，完整解压后启动 `fdshell.exe` |
+| `fdshell-0.1.63-windows-x64-core.zip` | 精简便携版。只需要终端、数据库或消息功能时可选 |
+| `fdshell-0.1.63-windows-x64-docker-tools.zip` | 为同版本精简包补齐容器命令行工具，解压到主程序所在目录 |
 
-本次构建未做代码签名。下载后用 PowerShell 核对文件，结果应与同一发布页的 `SHA256SUMS-0.1.62.txt` 一致。
+本次构建未做代码签名。下载后用 PowerShell 核对文件，结果应与同一发布页的 `SHA256SUMS-0.1.63.txt` 一致。
 
 ```powershell
-Get-FileHash .\fdshell-0.1.62-x64.msi -Algorithm SHA256
+Get-FileHash .\fdshell-0.1.63-x64.msi -Algorithm SHA256
 ```
 
 升级前先保存草稿并退出应用。安装版与便携版使用同一份当前用户数据，卸载不会删除连接库。进入 **应用设置 → 版本信息** 可手动检查更新。启用自动检查后，应用启动约 10 秒后检查一次，正常间隔 6 小时。发现新正式版后显示更新提示，由你决定是否下载安装。0.1.61 起，常规检查直接读取公开发布页的最新标签，无需 GitHub 登录。无法核对安装包摘要时仍可查看发布说明。
+
+**从旧版升级前**，如需保留回退能力，请退出应用并备份当前用户数据目录中的 `mcp-audit.sqlite3`。新版首次启动会升级审计库。旧版无法直接读取升级后的文件，旧事件也不会补出当时没有记录的命令。
 
 ## 开始使用
 
 点击侧栏顶部的 **＋**，选择服务类型，填写地址与身份信息，测试成功后保存连接。连接会同时出现在「全部」和所属分类下。两处共用同一份配置，目录可以分别整理。删除目录会保留其中的连接。
 
+在顶栏「列表」里用空格组合连接名、库名和标签名，例如 `West items`。同名项右侧显示来源，勾号标记当前标签。用 ↑ ↓ 选择后按 Enter 切换，仅剩一个搜索结果时可以直接按 Enter。按 Esc 退出。
+
+宽表和长消息都可以用 **Ctrl+F** 直接定位。
+
+- 在表数据、查询结果或视图中，切换到「查找列名」，输入列名的一部分。右键表头选「固定到此列」可保持左侧标识列可见，再次右键可取消。
+- 在 MQTT 或消息队列中，先选一条消息，再查找这条消息的显示正文。原列表筛选保持不变。按 Enter 前进，Shift+Enter 后退，Esc 收起。
+
 | 工作区 | 常用操作 |
 | --- | --- |
-| SSH / SFTP | 交互终端、文件浏览与传输。默认空闲一小时断开，按 Enter 尝试重连 |
+| SSH / SFTP | 交互终端、文件浏览与传输、[保存冲突对比](docs/01-stack.md#远端文件保存冲突)。默认空闲一小时断开，按 Enter 尝试重连 |
 | MySQL、PostgreSQL、[达梦 DM8](docs/14-review.md) | 浏览、按类型编辑、查询、执行计划、表结构设计、按方言复制 SQL、导入导出与跨库迁移 |
 | Redis | 先选逻辑库，再按键名搜索。检查类型、大小和过期时间，直接编辑受支持的值 |
 | [MQTT](docs/11-mqtt.md) | 订阅与主题筛选、收发消息、定时发布和消息属性 |
-| [消息队列](docs/12-queues.md) | Kafka、RocketMQ、RabbitMQ 分别建连，排查消费进度与积压，读取和发布消息 |
-| [Docker](docs/13-docker.md) | 查找镜像与标签、部署容器、打开交互终端、查看日志和资源趋势、使用 Compose |
+| [消息队列](docs/12-queues.md) | Kafka、RocketMQ、RabbitMQ 分别建连，排查消费进度与积压，读取和发布消息，按原消息创建 Kafka 复现草稿 |
+| [Docker](docs/13-docker.md) | 查找镜像与标签、部署容器、打开交互终端、暂停回看日志、查看资源趋势、使用 Compose |
 | [MCP 与审计](docs/09-agent-security.md) | 按连接启用、按范围审批，查看操作记录和在线客户端 |
 
 SSH 需要系统 OpenSSH 客户端。首次连接应通过可信渠道核实主机指纹。达梦已内置官方 JDBC 驱动，优先使用本机 Java 17+。没有兼容 Java 时，仅在首次连接达梦时自动准备专用运行时（约 32 MiB）。离线便携环境可将同一发布页的 `fdshell-dm-runtime-17.0.21.1_2-x64.zip` 原样放在 `fdshell.exe` 旁，详见[达梦连接](docs/14-review.md)。容器工作区需要可访问的 Docker Engine。程序不附带数据库、消息服务器或容器引擎。
+
+## 查看 Agent 操作
+
+进入 **连接与审计 → 操作记录**，选中一次执行事件，即可查看并复制 SSH 命令、SQL 语句或结构化参数。详情按需解密。识别到的凭据和消息正文字段会被遮盖，查询条件和更新值仍可能敏感。请勿将密钥写入命令。
+
+如果 Agent 能列出工具，却找不到连接，请在对应连接上打开 **允许 MCP 访问** 并保存，然后重新获取连接清单。未启用 TLS 的数据库连接可单独授权读取桌面已加载的库名或模式名。实时查询需要验证 TLS，并指定可访问的库或模式。详见[接入与权限](docs/09-agent-security.md)。
 
 ## 编辑与显示
 

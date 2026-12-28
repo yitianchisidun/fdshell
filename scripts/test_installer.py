@@ -34,6 +34,8 @@ def signing_checks():
         folder = Path(temp)
         exe = folder / "input.exe"
         exe.write_bytes(b"original")
+        bridge = folder / "fdshell-mcp.exe"
+        bridge.write_bytes(b"bridge")
         args = (exe, "AB" * 20, "https://timestamp.example.invalid")
         for bad in [(exe, "short", args[2]), (exe, args[1], "http://invalid")]:
             try:
@@ -42,7 +44,7 @@ def signing_checks():
                 continue
             raise AssertionError("Incomplete signing options accepted")
         signing = Signing(*args)
-        for fail in (1, 2, 3):
+        for fail in (1, 2, 3, 4):
             calls = []
             def simulated_run(command, **options):
                 assert options["check"]
@@ -65,8 +67,10 @@ def signing_checks():
                     raise AssertionError("Unverified package published")
             assert calls == [("sign", ".exe"), ("verify", ".exe"),
                              ("sign", ".exe"), ("verify", ".exe"),
+                             ("sign", ".exe"), ("verify", ".exe"),
                              ("sign", ".msi"), ("verify", ".msi")][:fail * 2]
             assert not list(folder.glob("*.msi")) and exe.read_bytes() == b"original"
+            assert bridge.read_bytes() == b"bridge"
     print("PASS invalid signing settings and simulated EXE/MSI verification failures")
 
 
@@ -102,6 +106,7 @@ def run(wix):
         root = Path(temp)
         # Packaging can refresh bin/fdshell.exe during a maintenance test.
         exe = Path(shutil.copyfile(ROOT / "bin/fdshell.exe", root / "fdshell.exe"))
+        bridge = Path(shutil.copyfile(ROOT / "bin/fdshell-mcp.exe", root / "fdshell-mcp.exe"))
         expected_hash = digest(exe)
         offline = any((ROOT / "dist").glob("fdshell-dm-runtime-*.zip"))
         # Only the three isolated package builds can overlap. MSI actions stay serial.
@@ -143,6 +148,7 @@ def run(wix):
             apply("/i", one, "DESKTOPLINK=1")
             assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
             assert digest(path / "fdshell.exe") == expected_hash
+            assert digest(path / bridge.name) == digest(bridge)
             notices = {f.name for f in (ROOT / "bin").glob("*-LICENSE.txt")}
             assert not list(path.glob("fdshell-dm-runtime-*.zip"))
             assert {"dameng-LICENSE.txt", "egui-glass-LICENSE.txt", "mqtt-LICENSE.txt", "queue-LICENSE.txt", "docker-LICENSE.txt"} <= notices
@@ -170,6 +176,7 @@ def run(wix):
             if installed(name):
                 apply("/x", active)
         assert not installed(name) and not start.exists() and not (path / "fdshell.exe").exists()
+        assert not (path / bridge.name).exists()
         assert other.read_text(encoding="ascii") == "retain"
         other.unlink()
         path.rmdir()

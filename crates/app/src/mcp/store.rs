@@ -1,5 +1,4 @@
-//! Local MCP history. Only dictionary ordinals and integers cross the storage
-//! boundary. All operations, including the startup check, run on the DB worker.
+//! Encrypted MCP history. Detail is fetched only for the selected event. All operations, including the startup check, run on the DB worker.
 mod sealed;
 use super::Entry;
 use rusqlite::{Connection, Error, OpenFlags, Result, Row, types::Value};
@@ -97,7 +96,7 @@ const COMMANDS: &[&str] = &[
     "fdshell_docker_deploy(…)",
 ];
 const APP_ID: i64 = 0x46444D43;
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 const SCHEMA: &[&str] = &[
     "CREATE TABLE events (
         id INTEGER PRIMARY KEY AUTOINCREMENT CHECK(id>0),
@@ -162,6 +161,7 @@ fn legacy_row(row: &Row<'_>) -> Result<(u64, Entry)> {
                 .get::<_, Option<usize>>(7)?
                 .map(|kind| label(COMMANDS, kind))
                 .transpose()?,
+            detail: None,
             ok: match row.get::<_, i64>(8)? {
                 0 => false,
                 1 => true,
@@ -227,6 +227,7 @@ fn initialize(db: &Connection, prior: Option<i64>) -> Result<sealed::Keys> {
     for statement in &SCHEMA[1..] {
         db.execute(statement, [])?;
     }
+    db.execute(sealed::DETAILS, [])?;
     db.execute("DELETE FROM sqlite_sequence WHERE name='events'", [])?;
     db.execute(
         "INSERT INTO sqlite_sequence(name,seq) VALUES('events',?)",
@@ -250,20 +251,27 @@ impl Store {
         }
         let mut db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(Duration::from_secs(2))?;
-        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; PRAGMA synchronous=EXTRA; PRAGMA temp_store=MEMORY;")?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; PRAGMA synchronous=EXTRA; PRAGMA temp_store=MEMORY;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let app: i64 = tx.query_row("PRAGMA application_id", [], |row| row.get(0))?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let keys = match (app, version) {
             (0, 0) if !exists && schema(&tx)?.is_empty() => initialize(&tx, None)?,
             (APP_ID, 1 | 2) => initialize(&tx, Some(version))?,
-            (APP_ID, VERSION) => {
-                let actual = schema(&tx)?;
+            (APP_ID, 3 | VERSION) => {
+                let mut actual = schema(&tx)?;
+                if version == VERSION && actual.pop().as_deref() != Some(sealed::DETAILS) {
+                    return Err(Error::InvalidQuery);
+                }
                 if actual.get(..2)
                     != Some(&[sealed::TABLE.to_string(), sealed::KEYS.to_string()][..])
                     || actual[2..] != SCHEMA[1..]
                 {
                     return Err(Error::InvalidQuery);
+                }
+                if version == 3 {
+                    tx.execute(sealed::DETAILS, [])?;
+                    tx.pragma_update(None, "user_version", VERSION)?;
                 }
                 sealed::Keys::load(&tx)?
             }
@@ -279,11 +287,18 @@ impl Store {
     }
     pub fn append(&mut self, e: &Entry) -> Result<()> {
         let next = self.2.checked_add(1).ok_or(Error::InvalidQuery)?;
-        self.1.insert(&self.0, next, e)?;
+        let tx = self.0.transaction()?;
+        self.1.insert(&tx, next, e)?;
+        tx.commit()?;
         self.2 = next;
         Ok(())
     }
 
+    pub fn detail(&self, id: u64) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        self.0.prepare_cached("SELECT events.*, details.body FROM events LEFT JOIN details ON details.event=events.id WHERE events.id=?")?
+            .query_row([id],|r| self.1.detail(r)).optional().map(Option::flatten)
+    }
     pub fn delete(&mut self, id: Option<u64>) -> Result<()> {
         if let Some(id) = id {
             self.0.execute("DELETE FROM events WHERE id=?", [id])?;
@@ -463,6 +478,7 @@ mod tests {
             service: "MySQL",
             action: "工具调用",
             command: Some("fdshell_sql_summary()"),
+            detail: None,
             ok: true,
         }
     }
@@ -486,6 +502,54 @@ mod tests {
         assert_eq!(db.page(None, "SQL", None, "")?.len(), 2);
         assert_eq!(db.page(None, "达梦 DM8", Some(false), "dm8")?.len(), 1);
         assert!(db.page(None, "MySQL", Some(false), "")?.is_empty());
+        drop(db);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+    #[test]
+    fn encrypted_details_migrate_lazily_and_delete_with_the_event()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "fdshell-audit-{:016x}.sqlite3",
+            getrandom::u64().map_err(|_| Error::InvalidQuery)?
+        ));
+        let mut db = Store::open(&path)?;
+        db.append(&sample())?;
+        db.0.execute("DROP TABLE details", [])?;
+        db.0.pragma_update(None, "user_version", 3)?;
+        drop(db);
+        let mut db = Store::open(&path)?;
+        assert!(db.detail(1)?.is_none());
+        let mut event = sample();
+        event.detail = Some("ls -l /var/log/fixture_82".into());
+        db.append(&event)?;
+        event.detail = Some("X".repeat(8193));
+        assert!(db.append(&event).is_err());
+        assert_eq!(db.page(None, "", None, "")?.len(), 2);
+        event.detail = Some("cat /etc/os-release".into());
+        db.append(&event)?;
+        drop(db);
+        assert!(
+            !std::fs::read(&path)?
+                .windows(10)
+                .any(|s| s == b"fixture_82")
+        );
+        let mut db = Store::open(&path)?;
+        assert_eq!(
+            db.page(None, "", None, "")?[0].1.detail.as_deref(),
+            Some("")
+        );
+        assert_eq!(db.detail(3)?, event.detail);
+        db.0.execute(
+            "UPDATE details SET body=(SELECT body FROM details WHERE event=2) WHERE event=3",
+            [],
+        )?;
+        assert!(db.detail(3).is_err());
+        db.delete(Some(3))?;
+        db.delete(None)?;
+        let count: i64 =
+            db.0.query_row("SELECT COUNT(*) FROM details", [], |r| r.get(0))?;
+        assert_eq!(count, 0);
         drop(db);
         std::fs::remove_file(path)?;
         Ok(())

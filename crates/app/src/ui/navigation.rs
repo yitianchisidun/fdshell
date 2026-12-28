@@ -78,18 +78,21 @@ pub(super) struct Index {
 }
 impl Desktop {
     pub(super) fn profile(&self, id: u64) -> Option<&Profile> {
-        let rows = &self.book.profiles;
+        self.shell.profile(&self.book, id)
+    }
+}
+impl ShellState {
+    pub(crate) fn profile<'a>(&self, book: &'a crate::model::Book, id: u64) -> Option<&'a Profile> {
+        let rows = &book.profiles;
         let positions = self
-            .shell
             .navigation
             .profiles
             .get_or_init(|| rows.iter().enumerate().map(|(i, p)| (p.id, i)).collect());
         rows.get(*positions.get(&id)?).filter(|p| p.id == id)
     }
-}
-impl ShellState {
     pub(crate) fn invalidate_navigation(&mut self) {
         self.navigation = Index::default();
+        self.tabs.invalidate_filter();
     }
 }
 impl Index {

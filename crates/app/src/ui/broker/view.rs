@@ -51,7 +51,7 @@ impl Workspace {
                     } else {
                         if !p.has_password() && !p.user.is_empty() {
                             ui.add(crate::ui::theme::entry(
-                                TextEdit::singleline(&mut *self.password)
+                                crate::ui::theme::line_edit(&mut *self.password)
                                     .password(true)
                                     .hint_text(l("密码"))
                                     .desired_width(118.),
@@ -234,9 +234,8 @@ impl Workspace {
         });
         ui.separator();
         let edit = ui.add(crate::ui::theme::entry(
-            TextEdit::singleline(&mut self.filter)
+            crate::ui::theme::line_edit(&mut self.filter)
                 .min_size(vec2(0., 28.))
-                .vertical_align(Align::Center)
                 .desired_width(f32::INFINITY)
                 .hint_text("lab/+/state")
                 .char_limit(65535),
@@ -326,69 +325,74 @@ impl Workspace {
         let mut file = None;
         let mut reset = false;
         let h = &mut self.history;
-        ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), theme::CONTROL),
-            Layout::left_to_right(Align::Center).with_main_wrap(true),
-            |ui| {
-                let w = (ui.available_width() - 140.).clamp(96., 340.);
-                ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
-                    if search_box(ui, &mut h.search, l("搜索消息"), "", theme::CONTROL).changed()
-                        && h.mode == 4
-                        && let Some(r) = h.current()
-                        && h.visible(r)
-                    {
-                        h.rendered = h.compare(r);
-                    }
-                });
-                if icon(
-                    ui,
-                    if h.paused.is_some() {
-                        "mqtt-play"
-                    } else {
-                        "mqtt-pause"
-                    },
-                    if h.paused.is_some() {
-                        "继续"
-                    } else {
-                        "暂停"
-                    },
-                ) {
-                    h.paused = if h.paused.is_some() {
-                        None
-                    } else {
-                        Some(h.seq)
-                    };
-                }
-                if icon(ui, "clear", "清空当前列表") {
-                    h.clear_visible();
-                }
-                ui.add_enabled_ui(self.file.is_none(), |ui| {
-                    if icon(ui, "upload", "导入消息") {
-                        file = Some(false);
-                    }
-                    if ui
-                        .add_enabled_ui(h.rows.iter().any(|r| h.visible(r)), |ui| {
-                            icon(ui, "download", "导出消息")
-                        })
-                        .inner
-                    {
-                        file = Some(true);
-                    }
-                });
-                if h.scope != Topic::All
-                    && theme::compact_option(
+        if !h.find_bar(ui) {
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), theme::CONTROL),
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| {
+                    let w = (ui.available_width() - if h.selected.is_some() { 180. } else { 140. })
+                        .clamp(96., 340.);
+                    ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
+                        if search_box(ui, &mut h.search, l("搜索消息"), "", theme::CONTROL)
+                            .changed()
+                            && h.mode == 4
+                            && let Some(r) = h.current()
+                            && h.visible(r)
+                        {
+                            h.rendered = h.compare(r);
+                        }
+                    });
+                    h.find_button(ui);
+                    if icon(
                         ui,
-                        true,
-                        format!("{}  ×", h.scope.label()),
-                        None,
-                        true,
-                    )
-                    .clicked()
-                {
-                    reset = true;
-                }
-            },
-        );
+                        if h.paused.is_some() {
+                            "mqtt-play"
+                        } else {
+                            "mqtt-pause"
+                        },
+                        if h.paused.is_some() {
+                            "继续"
+                        } else {
+                            "暂停"
+                        },
+                    ) {
+                        h.paused = if h.paused.is_some() {
+                            None
+                        } else {
+                            Some(h.seq)
+                        };
+                    }
+                    if icon(ui, "clear", "清空当前列表") {
+                        h.clear_visible();
+                    }
+                    ui.add_enabled_ui(self.file.is_none(), |ui| {
+                        if icon(ui, "upload", "导入消息") {
+                            file = Some(false);
+                        }
+                        if ui
+                            .add_enabled_ui(h.rows.iter().any(|r| h.visible(r)), |ui| {
+                                icon(ui, "download", "导出消息")
+                            })
+                            .inner
+                        {
+                            file = Some(true);
+                        }
+                    });
+                    if h.scope != Topic::All
+                        && theme::compact_option(
+                            ui,
+                            true,
+                            format!("{}  ×", h.scope.label()),
+                            None,
+                            true,
+                        )
+                        .clicked()
+                    {
+                        reset = true;
+                    }
+                },
+            );
+        }
         ui.separator();
         if reset {
             self.focus_topic(Topic::All);
@@ -399,7 +403,9 @@ impl Workspace {
         let total = area.height();
         let stacked = area.width() < 660.;
         let min_edit = if stacked { 148. } else { 108. };
-        let show_detail = h.selected.is_some();
+        // While locating a payload use the whole virtualized feed. Restore the
+        // original detail mode, split and draft when the find bar is closed.
+        let show_detail = h.selected.is_some() && h.find.is_none();
         let mut composer = None;
         if !p.protect {
             let size = panes::extent(
@@ -506,9 +512,8 @@ impl Workspace {
         };
         let topic = |ui: &mut Ui, name: &mut String, width: f32| {
             ui.add(crate::ui::theme::entry(
-                TextEdit::singleline(name)
+                crate::ui::theme::line_edit(name)
                     .hint_text(prompt)
-                    .vertical_align(Align::Center)
                     .min_size(vec2(64., 30.))
                     .desired_width(width)
                     .char_limit(65535),
@@ -706,31 +711,30 @@ impl Workspace {
 
 impl History {
     pub(super) fn list(&mut self, ui: &mut Ui, height: f32) -> bool {
-        let rows = self
-            .rows
-            .iter()
-            .filter(|r| self.visible(r))
-            .collect::<Vec<_>>();
         let mut select = None;
         let metrics = feed::Metrics::new(ui);
         let gap = ui.spacing().item_spacing.y;
-        let mut offsets = Vec::with_capacity(rows.len() + 1);
-        let mut total = 0.;
-        offsets.push(total);
-        for row in &rows {
-            total += row.preview.height(&metrics) + gap;
-            offsets.push(total);
-        }
-        let content = (total - gap).max(0.);
+        self.layout_rows(&metrics, gap);
+        let indices = &self.layout.indices;
+        let offsets = &self.layout.offsets;
+        let content = (offsets[indices.len()] - gap).max(0.);
         let bottom = (content - height).max(0.);
-        let target = self.position.target(
+        let mut target = self.position.target(
             ui,
-            &rows,
-            &offsets,
+            &self.rows,
+            &self.layout,
             bottom,
             std::mem::take(&mut self.reveal_latest),
             self.paused.is_none() && self.selected.is_none(),
         );
+        if let Some(find) = &mut self.find
+            && let Some((seq, byte)) = find.take_jump()
+            && let Ok(i) = indices.binary_search_by_key(&seq, |&i| self.rows[i].seq)
+        {
+            target = (offsets[i] + self.rows[indices[i]].preview.hit_center(&metrics, byte)
+                - height * 0.5)
+                .clamp(0., bottom);
+        }
         let output = ScrollArea::vertical()
             .id_salt("log")
             .vertical_scroll_offset(target)
@@ -741,15 +745,22 @@ impl History {
                 let start = offsets
                     .partition_point(|y| *y <= viewport.top())
                     .saturating_sub(1)
-                    .min(rows.len());
+                    .min(indices.len());
                 let end = offsets
                     .partition_point(|y| *y < viewport.bottom())
-                    .min(rows.len());
+                    .min(indices.len());
                 ui.add_space(offsets[start]);
                 ui.skip_ahead_auto_ids(start);
-                for &r in &rows[start..end] {
+                for &i in &indices[start..end] {
+                    let r = &self.rows[i];
                     let m = &r.msg;
-                    let hit = r.row(ui, self.selected == Some(r.seq), &metrics);
+                    let selected = self.selected == Some(r.seq);
+                    let hit = r.row(
+                        ui,
+                        selected,
+                        &metrics,
+                        self.find.as_deref().filter(|f| f.record == r.seq),
+                    );
                     if hit.clicked() {
                         select = Some((
                             r.seq,
@@ -761,12 +772,17 @@ impl History {
                         ));
                     }
                 }
-                if rows.is_empty() {
+                if indices.is_empty() {
                     ui.centered_and_justified(|ui| ui.weak(l("暂无消息")));
                 }
             });
-        self.position
-            .track(&rows, &offsets, output.state.offset.y, target, bottom);
+        self.position.track(
+            &self.rows,
+            &self.layout,
+            output.state.offset.y,
+            target,
+            bottom,
+        );
         if let Some((seq, mode)) = select {
             self.select(seq, mode);
         }
@@ -851,8 +867,7 @@ impl History {
                 );
             });
         if close {
-            self.selected = None;
-            self.rendered.clear();
+            self.deselect();
         }
     }
 }

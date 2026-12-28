@@ -13,6 +13,10 @@ use std::{
 use tokio::{runtime::Runtime, sync::oneshot::error::TryRecvError};
 
 type Result<T> = std::result::Result<T, &'static str>;
+// Keep editable documents in the same budget as the remote editor.
+// Bulk table imports use a separate streaming reader.
+const EDIT_BYTES: usize = crate::files::preview::DOCUMENT_LIMIT;
+const LARGE: &str = "SQL 文件超过 2 MiB。批量数据请使用表导入，其他脚本请分段打开。";
 const INVALID: &str = "请选择非空的 UTF-8 SQL 文件。";
 const FAILED: &str = "文件操作失败，请检查路径和权限。";
 const SHORT: &str = "结果含截断或未读取的值，请缩小查询字段范围后导出。";
@@ -127,10 +131,19 @@ fn read(path: &Path) -> Result<String> {
         return Err(INVALID);
     }
     let mut body = String::new();
-    let mut input = File::open(path).map_err(|_| FAILED)?;
+    let input = File::open(path).map_err(|_| FAILED)?;
     let bytes = usize::try_from(input.metadata().map_err(|_| FAILED)?.len()).map_err(|_| FAILED)?;
+    if bytes > EDIT_BYTES {
+        return Err(LARGE);
+    }
     body.try_reserve_exact(bytes).map_err(|_| FAILED)?;
-    input.read_to_string(&mut body).map_err(|_| INVALID)?;
+    input
+        .take(EDIT_BYTES as u64 + 1)
+        .read_to_string(&mut body)
+        .map_err(|_| INVALID)?;
+    if body.len() > EDIT_BYTES {
+        return Err(LARGE);
+    }
     if body.starts_with('\u{feff}') {
         body.drain(..3);
     }
@@ -230,6 +243,16 @@ pub(crate) fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn large_file_never_allocates_from_disk_length() -> std::io::Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("fdshell-test-{}-large.sql", std::process::id()));
+        File::create_new(&path)?.set_len(128 * 1024 * 1024)?;
+        let result = read(&path);
+        std::fs::remove_file(path)?;
+        assert_eq!(result, Err(LARGE));
+        Ok(())
+    }
     #[test]
     fn sql_files_roundtrip_without_overwriting() -> std::io::Result<()> {
         let path = std::env::temp_dir().join(format!(

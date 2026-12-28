@@ -157,12 +157,13 @@ func kafka(ctx context.Context, q request) ([]item, error) {
 			return nil, err
 		}
 		defer producer.Close()
-		msg := &sarama.ProducerMessage{Topic: q.Target, Partition: int32(q.Partition), Value: sarama.StringEncoder(q.Payload)}
-		if q.Key != "" {
-			msg.Key = sarama.StringEncoder(q.Key)
+		msg, record, err := q.kafkaMessage()
+		if err != nil {
+			return nil, err
 		}
 		p, offset, err := producer.SendMessage(msg)
-		return []item{{Name: q.Target, Partition: int(p), Offset: offset, Key: q.Key, Time: time.Now().UnixMilli(), Body: []byte(q.Payload)}}, err
+		record.Partition, record.Offset, record.Time = int(p), offset, time.Now().UnixMilli()
+		return []item{record}, err
 	case "detail":
 		parts, err := client.Partitions(q.Target)
 		if err != nil {
@@ -236,11 +237,15 @@ func kafka(ctx context.Context, q request) ([]item, error) {
 			if !ok || m.Offset >= hi {
 				return out, nil
 			}
-			size += len(m.Value) + len(m.Key)
+			fields, err := readKafkaFields(m)
+			if err != nil {
+				return nil, err
+			}
+			size += len(m.Value) + fields.size()
 			if size > 4<<20 {
 				return nil, errSize
 			}
-			out = append(out, item{Name: m.Topic, Partition: int(p), Offset: m.Offset, Key: string(m.Key), Time: m.Timestamp.UnixMilli(), Body: m.Value})
+			out = append(out, item{Name: m.Topic, Partition: int(p), Offset: m.Offset, Key: displayKey(m.Key), Kafka: fields, Time: m.Timestamp.UnixMilli(), Body: m.Value})
 			if m.Offset == hi-1 {
 				return out, nil
 			}

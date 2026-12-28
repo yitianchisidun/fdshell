@@ -125,6 +125,7 @@ impl Desktop {
             };
             if let Some(d) = self.queries.open.get_mut(&k) {
                 d.doc.title = format!("{} · 结构", t.name);
+                self.shell.tabs.invalidate_filter();
                 d.doc.text.clear();
                 d.refresh();
             }
@@ -456,13 +457,13 @@ impl Sheet {
                 ui.add_enabled_ui(enabled, |ui| {
                     if p.driver == "postgres" {
                         ui.add(crate::ui::theme::entry(
-                            TextEdit::singleline(&mut a.schema)
+                            crate::ui::theme::line_edit(&mut a.schema)
                                 .desired_width(95.)
                                 .hint_text("架构"),
                         ));
                     }
                     ui.add(crate::ui::theme::entry(
-                        TextEdit::singleline(&mut a.name)
+                        crate::ui::theme::line_edit(&mut a.name)
                             .desired_width(165.)
                             .hint_text("表名"),
                     ));
@@ -771,7 +772,7 @@ impl Sheet {
                                     theme::colors(ui).failure,
                                     format!("输入「{title}」确认"),
                                 );
-                                ui.add(crate::ui::theme::entry(TextEdit::singleline(
+                                ui.add(crate::ui::theme::entry(crate::ui::theme::line_edit(
                                     &mut d.confirm,
                                 )));
                             }
@@ -815,7 +816,7 @@ impl Sheet {
 fn input(ui: &mut Ui, title: &str, value: &mut String) {
     ui.caption(title);
     ui.add(crate::ui::theme::entry(
-        TextEdit::singleline(value).desired_width(ui.available_width()),
+        crate::ui::theme::line_edit(value).desired_width(ui.available_width()),
     ));
 }
 fn choice(ui: &mut Ui, title: &str, index: &mut usize, options: &[&str]) {
@@ -903,7 +904,7 @@ fn column(ui: &mut Ui, c: &mut Column, driver: &str, only_type: bool, filter: &m
                     .and_then(|(_, args)| args.strip_suffix(')'))
                     .map_or_else(|| rule.hint(), str::to_owned);
                 ui.add(theme::entry(
-                    TextEdit::singleline(&mut c.args)
+                    crate::ui::theme::line_edit(&mut c.args)
                         .desired_width(ui.available_width())
                         .hint_text(hint),
                 ));
@@ -938,7 +939,7 @@ fn column(ui: &mut Ui, c: &mut Column, driver: &str, only_type: bool, filter: &m
         let mut custom = c.default.is_some();
         theme::checkbox(ui, &mut custom, "指定默认值");
         if custom {
-            ui.add(crate::ui::theme::entry(TextEdit::singleline(
+            ui.add(crate::ui::theme::entry(crate::ui::theme::line_edit(
                 c.default.get_or_insert_default(),
             )));
         } else {

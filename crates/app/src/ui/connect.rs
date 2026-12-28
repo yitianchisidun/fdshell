@@ -429,7 +429,7 @@ impl Desktop {
             ui.label(super::tr(self.zh, "完整键名", "Exact key"));
             if ui
                 .add(crate::ui::theme::entry(
-                    egui::TextEdit::singleline(&mut self.redis_key)
+                    crate::ui::theme::line_edit(&mut self.redis_key)
                         .desired_width(310.)
                         .char_limit(1024)
                         .hint_text(super::placeholder(ui, l("搜索键名"))),
@@ -510,7 +510,7 @@ mod tests {
             assert!(locate(&first, l("达梦密钥库")).is_some());
             assert!(locate(&first, l("密钥库密码")).is_some());
             assert!(locate(&first, l("未选择模式，仅可查看元数据。")).is_some());
-            assert!(locate(&first, l("MCP 模式")).is_some());
+            assert!(locate(&first, l("MCP 模式（可选）")).is_some());
             let mut stored = app.draft.as_ref().ok_or("draft")?.clone();
             stored.id = 18;
             app.book.profiles.push(stored.clone());
@@ -545,7 +545,7 @@ mod tests {
             assert!(
                 locate(
                     &updated,
-                    crate::locale::tr(app.zh, "MCP 查询需要启用 TLS。", "MCP queries require TLS.")
+                    l("可授权查看已加载的库列表和摘要。远程查询需开启 TLS。")
                 )
                 .is_some()
             );

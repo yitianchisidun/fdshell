@@ -257,7 +257,13 @@ pub(super) fn list(ui: &mut Ui, h: &mut History) {
         }
     });
 }
-fn detail(ui: &mut Ui, id: u64, e: &Entry, confirm: &mut Option<Option<u64>>) -> bool {
+fn detail(
+    ui: &mut Ui,
+    id: u64,
+    e: &Entry,
+    body: Option<&str>,
+    confirm: &mut Option<Option<u64>>,
+) -> bool {
     let result = if e.ok { 1 } else { 2 };
     let mut close = false;
     ui.painter().vline(
@@ -315,7 +321,13 @@ fn detail(ui: &mut Ui, id: u64, e: &Entry, confirm: &mut Option<Option<u64>>) ->
                     }
                     ui.separator();
                     if let Some(text) = e.command {
-                        ui.caption(l("工具命令"));
+                        let loaded = body.filter(|s| !s.is_empty());
+                        if e.detail.is_some() {
+                            ui.caption(text.split_once('(').map_or(text, |p| p.0));
+                        } else {
+                            ui.caption(l("工具命令"));
+                        }
+                        let text = loaded.unwrap_or(text);
                         egui::Frame::new()
                             .fill(rail_color(ui))
                             .inner_margin(10)
@@ -341,6 +353,19 @@ fn detail(ui: &mut Ui, id: u64, e: &Entry, confirm: &mut Option<Option<u64>>) ->
                                     ui.ctx().copy_text(text.to_owned());
                                 }
                             });
+                        if e.detail.is_some() {
+                            if text.contains("⟦…⟧") {
+                                ui.caption(l("凭据或消息正文已遮蔽。"));
+                            } else if loaded.is_none() {
+                                ui.caption(l("正在加载…"));
+                            }
+                        } else if text.ends_with("(…)") {
+                            ui.caption(l(if text == "fdshell_ssh_exec(…)" {
+                                "自定义 SSH 命令可能包含密钥或密码，未保存原文。"
+                            } else {
+                                "仅记录操作类型，未保存具体参数。"
+                            }));
+                        }
                     }
                     if super::secondary(ui, l("删除记录")) {
                         *confirm = Some(Some(id));
@@ -360,6 +385,7 @@ impl Desktop {
         toolbar(ui, &mut h);
         if let Some(db) = self.journal.as_ref().filter(|db| !db.failed()) {
             h.refresh(ui.ctx(), db);
+            h.command_detail(db);
             if let Some(target) = h.confirm {
                 let r = super::modal(ui.ctx(), "audit-delete").show(ui.ctx(), |ui| {
                     ui.set_width((ui.ctx().content_rect().width() - 54.).clamp(228., 340.));
@@ -460,7 +486,16 @@ impl Desktop {
                                 Layout::top_down(Align::Min),
                                 |ui| {
                                     ui.set_width(drawer);
-                                    detail(ui, *id, e, &mut h.confirm)
+                                    detail(
+                                        ui,
+                                        *id,
+                                        e,
+                                        h.loaded
+                                            .as_ref()
+                                            .filter(|(k, _)| k == id)
+                                            .map(|(_, s)| s.as_str()),
+                                        &mut h.confirm,
+                                    )
                                 },
                             )
                             .inner;
@@ -480,6 +515,69 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "GPU audit details gallery, FDSHELL_GLASS_PATH"]
+    fn command_detail_capture() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+        std::fs::create_dir_all(&folder)?;
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let ctx = egui::Context::default();
+        crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+        super::super::theme::install(&ctx);
+        let mut capture = super::super::test_frame::Capture::new(&rt, &ctx)?;
+        for (driver, tool, cmd) in [
+            ("SSH / SFTP", "fdshell_ssh_exec(…)", "pwd | head -n 1"),
+            (
+                "PostgreSQL",
+                "fdshell_sql_query(…)",
+                "SELECT id, total\nFROM public.orders\nWHERE id = 42 LIMIT 1",
+            ),
+        ] {
+            let event = Entry {
+                at: std::time::UNIX_EPOCH + std::time::Duration::from_secs(1672510010),
+                client: "Codex #1024".into(),
+                target: Some(2),
+                service: driver,
+                action: "执行完成",
+                command: Some(tool),
+                ok: true,
+                detail: Some(String::new()),
+            };
+            for scale in [100, 125, 150, 175, 200] {
+                let dark = driver == "PostgreSQL";
+                ctx.set_theme(if dark {
+                    egui::Theme::Dark
+                } else {
+                    egui::Theme::Light
+                });
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(330., 540.))),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .entry(egui::ViewportId::ROOT)
+                    .or_default()
+                    .native_pixels_per_point = Some(scale as f32 / 100.);
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        detail(ui, 1, &event, Some(cmd), &mut None);
+                    });
+                });
+                assert!(
+                    out.shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==cmd))
+                );
+                let file = folder.join(format!(
+                    "audit-{}-{scale}.png",
+                    if dark { "postgres" } else { "ssh" }
+                ));
+                capture.push(&ctx, &out, Some(&file))?;
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn audit_switch_preserves_filters_and_stays_in_bounds() -> Result<(), &'static str> {
         for (width, scale) in [(336., 1.), (740., 1.25), (960., 2.)] {

@@ -107,9 +107,8 @@ impl Console {
                             ui.add_sized(
                                 vec2(ui.available_width().clamp(140., 216.), theme::CONTROL),
                                 crate::ui::theme::entry(
-                                    TextEdit::singleline(val)
+                                    crate::ui::theme::line_edit(val)
                                         .char_limit(128)
-                                        .vertical_align(Align::Center)
                                         .margin(Margin::symmetric(9, 0))
                                         .hint_text(hint),
                                 ),

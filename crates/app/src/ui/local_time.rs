@@ -31,11 +31,11 @@ pub(super) fn format(ms: u64, date: bool, fraction: bool) -> String {
 #[cfg(all(windows, test))]
 #[test]
 fn local_clock_tracks_windows_and_preserves_precision() {
+    // GetLocalTime and GetSystemTimeAsFileTime use the same Windows clock.
+    // SystemTime::now uses the precise clock and can be one tick ahead at
+    // second boundaries, even between two identical GetLocalTime results.
     let before = winsafe::GetLocalTime();
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
+    let ms = u64::from(winsafe::GetSystemTimeAsFileTime()) / 10_000 - 11_644_473_600_000;
     let after = winsafe::GetLocalTime();
     let shown = format(ms, true, false);
     assert!([before, after].iter().any(|t| shown

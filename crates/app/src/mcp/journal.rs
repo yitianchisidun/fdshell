@@ -23,6 +23,7 @@ enum Job {
         String,
         mpsc::Sender<Option<Rows>>,
     ),
+    Detail(u64, mpsc::Sender<Option<String>>),
     Delete(Option<u64>, mpsc::Sender<Option<Rows>>),
 }
 #[derive(Clone)]
@@ -72,6 +73,12 @@ impl Journal {
                             let _ = reply.send(rows.ok());
                             ok
                         }
+                        Job::Detail(id, reply) => {
+                            let value = db.detail(id);
+                            let ok = value.is_ok();
+                            let _ = reply.send(value.ok().flatten());
+                            ok
+                        }
                         Job::Delete(id, reply) => {
                             let ok = db.delete(id).is_ok();
                             revision.fetch_add(1, Ordering::Release);
@@ -113,6 +120,11 @@ impl Journal {
     ) -> Reply {
         let (tx, rx) = mpsc::channel();
         self.send(Job::Page(before, service, ok, term, tx));
+        rx
+    }
+    pub fn detail(&self, id: u64) -> mpsc::Receiver<Option<String>> {
+        let (tx, rx) = mpsc::channel();
+        self.send(Job::Detail(id, tx));
         rx
     }
     pub fn delete(&self, id: Option<u64>) -> Reply {

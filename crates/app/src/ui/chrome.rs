@@ -92,14 +92,34 @@ pub(crate) fn file_window(
         && window.GetWindowText().as_deref() == Ok(title)
     {
         let _ = window.DwmExtendFrameIntoClientArea(&winsafe::MARGINS {
+            cxLeftWidth: 1,
+            cxRightWidth: 1,
+            cyTopHeight: 1,
             cyBottomHeight: 1,
-            ..Default::default()
         });
     }
     file_title(ctx, title, dirty, hint);
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(ctx.style().visuals.window_fill))
         .show(ctx, show);
+    // Unframed windows still need a visible boundary with OS shadows off.
+    if !ctx.input(|i| i.viewport().maximized == Some(true)) {
+        let palette = super::theme::palette(ctx.style().visuals.dark_mode);
+        let stroke = palette.bg.lerp_to_gamma(
+            palette.edge,
+            if ctx.input(|i| i.focused) { 0.74 } else { 0.54 },
+        );
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("file-edge"),
+        ))
+        .rect_stroke(
+            ctx.viewport_rect(),
+            0.,
+            Stroke::new(1_f32, stroke),
+            StrokeKind::Inside,
+        );
+    }
     resize(ctx);
 }
 
@@ -109,7 +129,7 @@ pub(super) fn file_title(ctx: &egui::Context, title: &str, dirty: bool, hint: Op
     let palette = super::theme::palette(ctx.style().visuals.dark_mode);
     egui::TopBottomPanel::top("file-caption")
         .exact_height(BUTTON_HEIGHT)
-        .frame(egui::Frame::NONE.fill(palette.side.lerp_to_gamma(palette.line, 0.45)))
+        .frame(egui::Frame::NONE.fill(palette.side.lerp_to_gamma(palette.line, 0.70)))
         .show(ctx, |ui| {
             let rect = ui.max_rect();
             let end = rect.right() - 3. * BUTTON_WIDTH - 10.;

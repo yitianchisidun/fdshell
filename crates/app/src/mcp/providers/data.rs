@@ -514,6 +514,7 @@ async fn queue_call(
         tags: get("tags"),
         exchange: get("exchange"),
         payload: get("payload"),
+        ..Default::default()
     };
     let items = crate::queue::run(p, secret, &r)
         .await

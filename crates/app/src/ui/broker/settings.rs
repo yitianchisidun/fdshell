@@ -39,11 +39,10 @@ fn presets(ui: &mut Ui, s: &mut mqtt::Settings) {
                     ui.horizontal(|ui| {
                         glyph(ui, "mqtt-sub", 16.);
                         let input = ui.add(crate::ui::theme::entry(
-                            TextEdit::singleline(entry)
+                            crate::ui::theme::line_edit(entry)
                                 .font(egui::TextStyle::Monospace)
                                 .desired_width(ui.available_width() - 40.)
                                 .min_size(vec2(0., 30.))
-                                .vertical_align(Align::Center)
                                 .char_limit(16384)
                                 .hint_text("lab/+/state"),
                         ));

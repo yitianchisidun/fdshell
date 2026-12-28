@@ -99,9 +99,12 @@ def check_components(page):
         code = path.read_text(encoding="utf8")
         # Inline secret/search/cell editors and numeric groups have one
         # compound shell. A new bare editor elsewhere needs an explicit owner.
-        for match in re.finditer(r"TextEdit::singleline\(|DragValue::new\(|\.text_edit_singleline\(", code):
+        for match in re.finditer(r"TextEdit::singleline\(|(?:crate::ui::)?theme::line_edit\(|DragValue::new\(|\.text_edit_singleline\(", code):
             prefix = code[max(0, match.start() - 96):match.start()]
             if re.search(r"theme::(?:entry|number)\(\s*(?:egui::)?$", prefix):
+                continue
+            if (path == src / "ui/theme/fields.rs" and match[0] == "TextEdit::singleline("
+                    and re.search(r"fn line_edit\([^{}]+\{\s*egui::$", prefix)):
                 continue
             if path == src / "ui/theme/fields.rs" and re.search(r"inline_number\(\s*egui::$", prefix):
                 continue

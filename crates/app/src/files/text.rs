@@ -1,4 +1,5 @@
 //! Guarded same-directory replacement for complete or paged UTF-8 snapshots.
+pub(crate) mod compare;
 use super::{
     Channel, Entry, Frame, Result,
     directory::Checkout,
@@ -507,6 +508,7 @@ pub(crate) struct Draft {
     pub text: String,
     pub confirm: Confirm,
     pub notice: Option<Result<()>>,
+    pub review: Option<Box<compare::Review>>,
     original: String,
     crlf: bool,
     pending: Option<Saving>,
@@ -538,6 +540,7 @@ impl Draft {
             pending: None,
             save_again: false,
             notice: None,
+            review: None,
             confirm: Confirm::None,
         })
     }
@@ -558,6 +561,9 @@ impl Draft {
         }
         true
     }
+    pub fn uses_crlf(&self) -> bool {
+        self.crlf
+    }
     fn encode(&self, text: &str) -> String {
         if self.crlf {
             text.replace('\n', "\r\n")
@@ -571,7 +577,8 @@ impl Draft {
     // Only full snapshots can stay editable. A paged save can change
     // the page boundaries and cannot safely rebase a second edit.
     pub fn can_type(&self) -> bool {
-        !self.replacing()
+        !self.comparing()
+            && !self.replacing()
             && self.confirm == Confirm::None
             && self.pending.as_ref().is_none_or(|s| s.full)
     }
@@ -594,7 +601,9 @@ impl Draft {
         !self.replacing() && (shortcut || queued)
     }
     pub fn saving(&self) -> bool {
-        self.pending.is_some() || self.replacing()
+        self.pending.is_some()
+            || self.replacing()
+            || self.review.as_ref().is_some_and(|r| r.export.is_some())
     }
     pub fn replacing(&self) -> bool {
         self.rewriting.is_some()
@@ -680,7 +689,7 @@ impl Draft {
         Ok(())
     }
     pub fn request_save(&mut self) -> bool {
-        if self.confirm != Confirm::None || self.saving() || !self.dirty() {
+        if self.confirm != Confirm::None || self.saving() || self.comparing() || !self.dirty() {
             return false;
         }
         if let Err(e) = self.validate() {
@@ -703,6 +712,7 @@ impl Draft {
         browser: &super::Browser,
     ) {
         if self.saving()
+            || self.comparing()
             || self.confirm != Confirm::Save
             || !self.dirty()
             || self.validate().is_err()
@@ -769,6 +779,7 @@ impl Draft {
         self.save_again = ok && pending.queued;
         match outcome {
             Ok(saved) => {
+                self.review = None;
                 let same_page = saved.index == *index;
                 *source = saved.source;
                 *index = saved.index;
@@ -818,7 +829,12 @@ impl Draft {
                 }
                 *page = Some(Ok(Page::new(saved.text)));
             }
-            Err(e) => self.notice = Some(Err(e)),
+            Err(e) => {
+                self.notice = Some(Err(e));
+                if pending.full && self.wide.is_none() {
+                    self.review = Some(Default::default());
+                }
+            }
         }
         Some(ok)
     }
@@ -988,7 +1004,23 @@ pub(crate) async fn loopback(cmd: std::process::Command) -> Result<()> {
     assert!(c.rounds - rounds <= 17);
     assert_eq!(target.read(&mut c, 0).await?, "更新\r\n");
     assert!(c.replace_text(&s, "before", "stale").await.is_err());
+    let (snapshot, bytes) = c.read_revision(&s).await?;
+    assert_eq!(bytes, "更新\r\n");
+    let mut draft = Draft::new("before")?;
+    draft.text = "my edits\n".into();
+    draft.review = Some(Box::new(compare::Review {
+        view: Some(compare::Comparison::new(snapshot, &draft.text, &bytes)?),
+        ..Default::default()
+    }));
+    assert!(!draft.can_type());
+    let mut base = s.clone();
+    let mut page = None;
+    draft.adopt(&mut base, &mut page);
+    assert!(draft.dirty() && draft.can_type());
+    assert_eq!(draft.encode(&draft.text), "my edits\r\n");
     let empty = c.replace_text(&target, "更新\r\n", "").await?;
+    assert!(c.replace_text(&base, "更新\r\n", "my edits").await.is_err());
+    assert_eq!(empty.read(&mut c, 0).await?, "");
     let max = "🚀".repeat(LIMIT / 4);
     let large = c.replace_text(&empty, "", &max).await?;
     assert_eq!(large.read(&mut c, 0).await?, max);
@@ -1085,6 +1117,7 @@ mod tests {
             tx.send(result).map_err(|_| FAILED)?;
             assert_eq!(draft.poll(&mut source, &mut page, &mut index), Some(ok));
             assert_eq!(draft.dirty(), !ok);
+            assert_eq!(draft.review.is_some(), !ok);
             assert_eq!(draft.instance, id);
             assert_eq!(draft.text, "edit");
             assert!(!draft.saving());

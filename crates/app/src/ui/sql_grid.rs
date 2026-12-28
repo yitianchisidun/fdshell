@@ -22,11 +22,13 @@ pub(super) struct Grid<'a> {
     id: Option<egui::Id>,
     hits: &'a [usize],
     current: Option<usize>,
+    column: Option<usize>,
     seek: bool,
     pub actions: Option<&'a mut crate::catalog::edit::Actions>,
     pub editor: Option<&'a mut crate::catalog::edit::Editor>,
     pub sort: Option<(usize, Option<bool>)>,
     pub writable: bool,
+    pub ansi_quotes: bool,
     pub edit: Option<(usize, usize)>,
     pub leave_editor: bool,
     pub detail: Option<(usize, usize)>,
@@ -43,12 +45,70 @@ fn key_kind(v: &Preview, j: usize) -> Option<KeyKind> {
         .and_then(|info| info.key)
         .or_else(|| v.pk.contains(&j).then_some(KeyKind::Primary))
 }
+fn column_list(v: &Preview, ansi_quotes: bool) -> String {
+    let mut list = String::new();
+    for (name, _) in &v.columns {
+        if !list.is_empty() {
+            list.push_str(", ");
+        }
+        list.push_str(&crate::query::quote(name, ansi_quotes));
+    }
+    list
+}
+// Stored locally per grid schema. Never reorder the backing columns or edit coordinates.
+#[derive(Clone, Copy)]
+struct Frozen {
+    key: egui::Id,
+    requested: usize,
+    limit: usize,
+}
+impl Frozen {
+    fn new(ui: &Ui, id: egui::Id, widths: &[f32]) -> Self {
+        let key = id.with("freeze");
+        let requested = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or_default();
+        let mut spare = ui.available_width() - 48. - 144.;
+        let limit = widths
+            .iter()
+            .take(widths.len().saturating_sub(1))
+            .take_while(|&&w| {
+                spare -= w;
+                spare >= 0.
+            })
+            .count();
+        Self {
+            key,
+            requested,
+            limit,
+        }
+    }
+    fn menu(self, ui: &mut Ui, col: usize, count: usize) {
+        ui.separator();
+        if col + 1 < count && self.requested != col + 1 {
+            let hit = ui
+                .add_enabled_ui(col < self.limit, |ui| {
+                    theme::option(ui, false, l("固定到此列"))
+                })
+                .inner
+                .on_disabled_hover_text(l("请为右侧列保留足够空间"));
+            if hit.clicked() {
+                ui.data_mut(|d| d.insert_temp(self.key, col + 1));
+                ui.close();
+            }
+        }
+        if self.requested > 0 && theme::option(ui, false, l("取消固定列")).clicked() {
+            ui.data_mut(|d| d.remove::<usize>(self.key));
+            ui.close();
+        }
+    }
+}
 fn header_actions(
     hit: &egui::Response,
     v: &Preview,
     j: usize,
     clipped: bool,
     sortable: bool,
+    ansi_quotes: bool,
+    frozen: Frozen,
 ) -> Option<Option<bool>> {
     let (name, ty) = &v.columns[j];
     let mut sort = None;
@@ -56,6 +116,20 @@ fn header_actions(
         if super::menu_item(ui, "copy-path", l("复制字段名")).clicked() {
             ui.ctx().copy_text(name.clone());
             ui.close();
+        }
+        if v.columns.len() > 1 {
+            if super::menu_item(ui, "copy-ddl", l("复制全部列名 · SQL")).clicked() {
+                ui.ctx().copy_text(column_list(v, ansi_quotes));
+                ui.close();
+            }
+            if super::menu_item(ui, "copy", l("复制全部列名 · JSON")).clicked() {
+                let names: Vec<_> = v.columns.iter().map(|(name, _)| name).collect();
+                ui.ctx().copy_text(serde_json::json!(names).to_string());
+                ui.close();
+            }
+        }
+        if frozen.requested > 0 || j + 1 < v.columns.len() {
+            frozen.menu(ui, j, v.columns.len());
         }
         if sortable {
             ui.separator();
@@ -146,8 +220,20 @@ fn header_actions(
     });
     sort
 }
+// The chooser also has a metadata scope. Its hits never represent row offsets.
+const COLUMN_NAMES: Option<usize> = Some(usize::MAX);
 fn locate(v: &Preview, term: &str, field: Option<usize>, hits: &mut Vec<usize>) {
     if term.is_empty() {
+        return;
+    }
+    let lower = term.to_lowercase();
+    if field == COLUMN_NAMES {
+        hits.extend(
+            v.columns
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (name, _))| crate::search::contains(name, &lower).then_some(i)),
+        );
         return;
     }
     let columns = match field {
@@ -155,7 +241,6 @@ fn locate(v: &Preview, term: &str, field: Option<usize>, hits: &mut Vec<usize>) 
         Some(_) => return,
         None => 0..v.columns.len(),
     };
-    let lower = term.to_lowercase();
     for (i, row) in v.rows.iter().enumerate() {
         for j in columns.clone() {
             if let Some(text) = row.get(j)
@@ -191,102 +276,123 @@ pub(super) fn find<'a>(
     let mut at = opened.unwrap_or(0);
     let mut close =
         shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let anchor = ui.available_rect_before_wrap().right_top() - vec2(10., 32.);
-    let width = (ui.available_width() - 34.).clamp(244., 460.);
+    // Reserve the strip so neither the header nor a first-row hit sits under it.
+    let width = (ui.available_width() - 28.).clamp(180., 460.);
     let mut step = None;
-    egui::Area::new(key)
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::RIGHT_TOP)
-        .fixed_pos(anchor)
-        .movable(false)
-        .show(ui.ctx(), |ui| {
-            theme::popup(ui).show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(3., 4.);
-                ui.spacing_mut().interact_size.y = 28.;
-                let field_before = *field;
-                let choose = |ui: &mut Ui, field: &mut Option<usize>| {
-                    let title = field
-                        .and_then(|j| v.columns.get(j))
-                        .map_or(l("全部字段"), |c| c.0.as_str());
-                    theme::combo("field")
-                        .width(if width < 390. { width } else { 112. })
-                        .truncate()
-                        .selected_text(title)
-                        .show_ui(ui, |ui| {
-                            crate::ui::theme::choice(ui, field, None, l("全部字段"));
-                            for (j, col) in v.columns.iter().enumerate() {
-                                crate::ui::theme::choice(ui, field, Some(j), &col.0);
-                            }
-                        });
-                };
-                if width < 390. {
-                    choose(ui, field);
-                }
-                ui.horizontal(|ui| {
-                    if width >= 390. {
-                        choose(ui, field);
-                    }
-                    let n = cache.indices().len();
-                    let count = if term.is_empty() {
-                        String::new()
-                    } else if n == 0 {
-                        "0".into()
-                    } else {
-                        format!("{}/{}", (at + 1).min(n), n)
-                    };
-                    let input = ui
-                        .allocate_ui_with_layout(
-                            vec2((ui.available_width() - 93.).max(108.), 28.),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                super::controls::search_input(
-                                    ui,
-                                    key.with("text"),
-                                    term,
-                                    l("搜索"),
-                                    &count,
-                                    28.,
-                                    256,
-                                )
-                            },
-                        )
-                        .inner;
-                    if focus || field_before != *field {
-                        input.request_focus();
-                    }
-                    if shortcuts
-                        && input.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    {
-                        step = Some(ui.input(|i| i.modifiers.shift));
-                        input.request_focus();
-                    }
-                    if shortcuts && input.has_focus() {
-                        if crate::ui::shortcuts::Action::Previous.take(ui.ctx()) {
-                            step = Some(true);
-                        } else if crate::ui::shortcuts::Action::Next.take(ui.ctx()) {
-                            step = Some(false);
+    ui.push_id(key, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.;
+        ui.add_space(5.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            ui.add_space((ui.available_width() - width - 18.).max(0.));
+            ui.allocate_ui_with_layout(
+                vec2(width + 10., 38.),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    theme::find_panel(ui).show(ui, |ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing = vec2(3., 4.);
+                        ui.spacing_mut().interact_size.y = 28.;
+                        let field_before = *field;
+                        let choose = |ui: &mut Ui, field: &mut Option<usize>| {
+                            let title = if *field == COLUMN_NAMES {
+                                l("查找列名")
+                            } else {
+                                field
+                                    .and_then(|j| v.columns.get(j))
+                                    .map_or(l("全部字段"), |c| c.0.as_str())
+                            };
+                            theme::combo("field")
+                                .width(if width < 390. { width } else { 112. })
+                                .truncate()
+                                .selected_text(title)
+                                .show_ui(ui, |ui| {
+                                    crate::ui::theme::choice(ui, field, None, l("全部字段"));
+                                    if v.table.base || !v.table.name.is_empty() {
+                                        theme::choice(ui, field, COLUMN_NAMES, l("查找列名"));
+                                    }
+                                    ui.separator();
+                                    for (j, col) in v.columns.iter().enumerate() {
+                                        crate::ui::theme::choice(ui, field, Some(j), &col.0);
+                                    }
+                                });
+                        };
+                        if width < 390. {
+                            ui.horizontal(|ui| choose(ui, field));
                         }
-                    }
-                    if cache.update(term, *field, |out| locate(v, term, *field, out)) {
-                        at = 0;
-                        grid.seek = true;
-                    }
-                    let n = cache.indices().len();
-                    at = at.min(n.saturating_sub(1));
-                    if input.changed() || field_before != *field {
-                        ui.ctx().request_repaint();
-                    }
-                    if let Some(back) = super::search_step(ui, n > 0) {
-                        step = Some(back);
-                        input.request_focus();
-                    }
-                    close |= super::icon_button(ui, "dismiss", l("关闭"), crate::ui::TOOL_BUTTON)
-                        .clicked();
-                });
-            });
+                        ui.horizontal(|ui| {
+                            if width >= 390. {
+                                choose(ui, field);
+                            }
+                            let n = cache.indices().len();
+                            let count = if term.is_empty() {
+                                String::new()
+                            } else if n == 0 {
+                                "0".into()
+                            } else {
+                                format!("{}/{}", (at + 1).min(n), n)
+                            };
+                            let input = ui
+                                .allocate_ui_with_layout(
+                                    vec2((ui.available_width() - 93.).max(108.), 28.),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        super::controls::search_input(
+                                            ui,
+                                            key.with("text"),
+                                            term,
+                                            l("搜索"),
+                                            &count,
+                                            28.,
+                                            256,
+                                        )
+                                    },
+                                )
+                                .inner;
+                            if focus || field_before != *field {
+                                input.request_focus();
+                            }
+                            if shortcuts
+                                && input.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                step = Some(ui.input(|i| i.modifiers.shift));
+                                input.request_focus();
+                            }
+                            if shortcuts && input.has_focus() {
+                                if crate::ui::shortcuts::Action::Previous.take(ui.ctx()) {
+                                    step = Some(true);
+                                } else if crate::ui::shortcuts::Action::Next.take(ui.ctx()) {
+                                    step = Some(false);
+                                }
+                            }
+                            if cache.update(term, *field, |out| locate(v, term, *field, out)) {
+                                at = 0;
+                                grid.seek = true;
+                            }
+                            let n = cache.indices().len();
+                            at = at.min(n.saturating_sub(1));
+                            if input.changed() || field_before != *field {
+                                ui.ctx().request_repaint();
+                            }
+                            if let Some(back) = super::search_step(ui, n > 0) {
+                                step = Some(back);
+                                input.request_focus();
+                            }
+                            close |= super::icon_button(
+                                ui,
+                                "dismiss",
+                                l("关闭"),
+                                crate::ui::TOOL_BUTTON,
+                            )
+                            .clicked();
+                        });
+                    });
+                },
+            );
         });
+        ui.add_space(5.);
+    });
     if close {
         ui.data_mut(|d| d.remove::<usize>(key));
         return grid;
@@ -298,9 +404,15 @@ pub(super) fn find<'a>(
     {
         at = if prev { (at + n - 1) % n } else { (at + 1) % n };
         grid.seek = true;
+        ui.ctx().request_repaint();
     }
     grid.seek |= focus;
-    grid.current = grid.hits.get(at).copied();
+    if *field == COLUMN_NAMES {
+        grid.column = grid.hits.get(at).copied();
+        grid.hits = &[];
+    } else {
+        grid.current = grid.hits.get(at).copied();
+    }
     ui.data_mut(|d| d.insert_temp(key, at));
     grid
 }
@@ -313,6 +425,61 @@ impl Grid<'_> {
     }
 }
 
+// Keep just the last schema per grid. The cache stores sizes and alignment,
+// never row values. A key change can add/remove the space for a header glyph.
+fn column_metrics(ui: &Ui, id: egui::Id, v: &Preview) -> (Vec<f32>, Vec<bool>, bool) {
+    let slot = ui.id().with("sql-column-metrics");
+    let mut schema = id.with(&v.pk);
+    for (j, column) in v.info.iter().enumerate() {
+        if column.as_ref().is_some_and(|c| c.key.is_some()) {
+            schema = schema.with(j);
+        }
+    }
+    ui.data_mut(|d| {
+        let manual = d.get_temp::<bool>(id).unwrap_or(false);
+        let cache = d.get_temp_mut_or_default::<Option<(egui::Id, Vec<f32>, Vec<bool>)>>(slot);
+        if cache.as_ref().is_some_and(|(key, _, _)| *key != schema) {
+            *cache = None;
+        }
+        let (_, mut widths, numbers) = cache
+            .get_or_insert_with(|| {
+                let (widths, numbers) = v
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .map(|(j, (name, ty))| {
+                        let min = match super::sql_value::base_type(ty).as_ref() {
+                            "timestamp" | "datetime" => 239.,
+                            "time" | "interval" => 168.,
+                            "timetz" => 212.,
+                            "timestamptz" => 275.,
+                            "bigint" | "int8" | "number" | "decimal" | "dec" | "numeric" => 188.,
+                            "uuid" => 324.,
+                            _ => 120.,
+                        };
+                        let width = (45.
+                            + name
+                                .chars()
+                                .map(|c| if c.is_ascii() { 7.5 } else { 14. })
+                                .sum::<f32>()
+                            + if key_kind(v, j).is_some() { 20. } else { 0. })
+                        .clamp(min, 330.);
+                        (width, super::sql_value::numeric(ty))
+                    })
+                    .unzip();
+                (schema, widths, numbers)
+            })
+            .clone();
+        if manual {
+            for (j, w) in widths.iter_mut().enumerate() {
+                if let Some(value) = d.get_temp::<f32>(id.with(j)) {
+                    *w = value;
+                }
+            }
+        }
+        (widths, numbers, manual)
+    })
+}
 pub(super) fn draw(
     ui: &mut Ui,
     mut scroll: egui::ScrollArea,
@@ -325,66 +492,73 @@ pub(super) fn draw(
     // column metadata even though they cannot be sorted or edited here.
     let statements = !v.table.base && v.table.name.is_empty();
     let id = grid.id.unwrap_or_else(|| ui.id()).with(&v.columns);
-    let mut widths: Vec<f32> = v
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(j, (name, ty))| {
-            let min = match super::sql_value::base_type(ty).as_ref() {
-                "timestamp" | "datetime" => 239.,
-                "time" | "interval" => 168.,
-                "timetz" => 212.,
-                "timestamptz" => 275.,
-                "bigint" | "int8" | "number" | "decimal" | "dec" | "numeric" => 188.,
-                "uuid" => 324.,
-                _ => 120.,
-            };
-            let auto = (45.
-                + name
-                    .chars()
-                    .map(|c| if c.is_ascii() { 7.5 } else { 14. })
-                    .sum::<f32>()
-                + if key_kind(v, j).is_some() { 20. } else { 0. })
-            .clamp(min, 330.);
-            ui.data(|d| d.get_temp::<f32>(id.with(j))).unwrap_or(auto)
-        })
-        .collect();
+    let (mut widths, numbers, manual) = column_metrics(ui, id, v);
     let base = 48. + widths.iter().sum::<f32>();
     let extra = (ui.available_width() - base - 3.).max(0.) / widths.len().max(1) as f32;
-    if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+    if !manual {
         for w in &mut widths {
             *w += extra;
         }
     }
     let width = 48. + widths.iter().sum::<f32>();
+    let frozen = Frozen::new(ui, id, &widths);
+    let pins = frozen.requested.min(frozen.limit);
+    let fixed = if pins == 0 {
+        0.
+    } else {
+        48. + widths[..pins].iter().sum::<f32>()
+    };
+    let seek_column = |col: usize| {
+        let start = 48. + widths[..col].iter().sum::<f32>();
+        let room = (ui.available_width() - fixed - widths[col] - 8.).max(0.);
+        // Start on a complete column when possible. A wide column must keep
+        // its leading text visible, even when it is wider than the viewport.
+        let mut previous = 0.;
+        for &width in widths[pins..col].iter().rev() {
+            if previous + width > room || previous + width * 0.5 > room * 0.5 {
+                break;
+            }
+            previous += width;
+        }
+        if pins == 0 && col == 0 {
+            0.
+        } else {
+            (start - fixed - previous).max(0.)
+        }
+    };
     if let Some(e) = grid.editor.as_mut()
         && std::mem::take(&mut e.reveal)
-        && e.position().0 >= v.rows.len()
+        && e.position().1 < widths.len()
     {
         let (r, c) = e.position();
-        scroll = scroll
-            .vertical_scroll_offset(
+        if c >= pins {
+            scroll = scroll.horizontal_scroll_offset(seek_column(c));
+        }
+        if r >= v.rows.len() {
+            scroll = scroll.vertical_scroll_offset(
                 ((r + 2) as f32 * ROW
                     - grid
                         .viewport_height
                         .unwrap_or_else(|| ui.available_height())
                     + 10.)
                     .max(0.),
-            )
-            .horizontal_scroll_offset(
-                (48. + widths[..c].iter().sum::<f32>() + widths[c] - ui.available_width() + 16.)
-                    .max(0.),
             );
+        }
+    } else if grid.seek
+        && let Some(col) = grid.column
+        && (pins..widths.len()).contains(&col)
+    {
+        scroll = scroll.horizontal_scroll_offset(seek_column(col));
     } else if grid.seek
         && let Some(cell) = grid.current
         && !widths.is_empty()
     {
         let col = cell % widths.len();
-        let x = 48. + widths[..col].iter().sum::<f32>() + widths[col] * 0.5;
+        if col >= pins {
+            scroll = scroll.horizontal_scroll_offset(seek_column(col));
+        }
         let y = ROW * ((cell / widths.len()).saturating_sub(grid.search_offset) as f32 + 1.5);
-        scroll = scroll
-            .horizontal_scroll_offset((x - ui.available_width() * 0.5).max(0.))
-            .vertical_scroll_offset((y - ui.available_height() * 0.45).max(0.));
+        scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.45).max(0.));
     }
     ui.spacing_mut().item_spacing.y = 0.;
     scroll
@@ -397,9 +571,10 @@ pub(super) fn draw(
             let first = (viewport.min.y / ROW).floor() as usize;
             let last = ((viewport.max.y / ROW).ceil() as usize).min(rows.len());
             let head = origin.y + viewport.min.y;
-            let mut left = 48.;
-            let mut first_col = 0;
-            while first_col < widths.len() && left + widths[first_col] < viewport.min.x - 5. {
+            let mut left = fixed.max(48.);
+            let mut first_col = pins;
+            while first_col < widths.len() && left + widths[first_col] < viewport.min.x + fixed - 5.
+            {
                 left += widths[first_col];
                 first_col += 1;
             }
@@ -413,6 +588,8 @@ pub(super) fn draw(
                 ui.ctx().request_repaint();
             }
             let picked = ui.data(|d| d.get_temp::<(usize, usize)>(selected_id));
+            let mut labels = super::cells::GridText::default();
+            let plain_click = ui.input(|s| s.modifiers.is_none());
             // The header shares the horizontal offset, but never scrolls off vertically.
             for visible in (first + 1..=last).chain(std::iter::once(0)) {
                 let (i, y) = if visible == 0 {
@@ -465,7 +642,10 @@ pub(super) fn draw(
                         grid.actions.is_none() && picked.is_some_and(|(r, _)| r == i),
                     );
                 }
-                let gutter = rect.with_max_x(rect.min.x + 48.);
+                let displacement = if pins > 0 { viewport.min.x } else { 0. };
+                let gutter = rect
+                    .with_max_x(rect.min.x + 48.)
+                    .translate(vec2(displacement, 0.));
                 if i > 0
                     && let Some(a) = grid.actions.as_mut()
                     && ui
@@ -504,8 +684,17 @@ pub(super) fn draw(
                         muted
                     },
                 );
-                let mut x = left;
-                for (j, (name, ty)) in v.columns.iter().enumerate().skip(first_col) {
+                let row_clip = ui.clip_rect();
+                let divide = origin.x + displacement + fixed;
+                let mut x = displacement + 48.;
+                for j in (0..pins).chain(first_col..widths.len()) {
+                    if j == first_col {
+                        x = left;
+                        if pins > 0 {
+                            ui.shrink_clip_rect(row_clip.with_min_x(divide));
+                        }
+                    }
+                    let name = &v.columns[j].0;
                     if x > viewport.max.x + 5. {
                         break;
                     }
@@ -542,9 +731,15 @@ pub(super) fn draw(
                             ui.data_mut(|d| d.remove::<f32>(id.with(j)));
                         }
                     }
-                    let numeric = super::sql_value::numeric(ty);
-                    let right = numeric;
                     if i == 0 {
+                        if grid.column == Some(j) {
+                            ui.painter().rect_filled(cell.shrink(1.), 2., p.match_fill);
+                            ui.painter().hline(
+                                cell.x_range(),
+                                cell.bottom() - 1.,
+                                egui::Stroke::new(2_f32, p.indicator),
+                            );
+                        }
                         let mut area = cell;
                         if let Some(kind) = key_kind(v, j) {
                             let pos = cell.left_center() + vec2(16., 0.);
@@ -623,8 +818,18 @@ pub(super) fn draw(
                                     arrow(3., -1.4, muted);
                                 }
                             }
-                            let clipped = super::cells::header(ui, area, name, p.heading, false);
-                            if let Some(direction) = header_actions(&h, v, j, clipped, sortable) {
+                            let visible = area.intersect(ui.clip_rect());
+                            let clipped = visible.width() < 24.
+                                || super::cells::header(ui, visible, name, p.heading, false);
+                            if let Some(direction) = header_actions(
+                                &h,
+                                v,
+                                j,
+                                clipped,
+                                sortable,
+                                grid.ansi_quotes,
+                                frozen,
+                            ) {
                                 grid.sort = Some((j, direction));
                             }
                         } else {
@@ -632,6 +837,7 @@ pub(super) fn draw(
                         }
                     } else {
                         let content = cell;
+                        let right = numbers[j];
                         if let Some(editor) = grid.editor.as_mut()
                             && editor.inline
                             && editor.position() == (i - 1, j)
@@ -665,17 +871,16 @@ pub(super) fn draw(
                             continue;
                         }
                         let draft = grid.editor.as_ref().and_then(|e| e.staged(i - 1, j));
-                        let value = draft.unwrap_or_else(|| {
-                            v.rows.get(i - 1).map_or_else(
-                                || {
-                                    v.info
-                                        .get(j)
-                                        .and_then(Option::as_ref)
-                                        .map_or("", |info| info.hint())
-                                },
-                                |row| row[j].as_str(),
-                            )
-                        });
+                        let original = v.rows.get(i - 1).map_or_else(
+                            || {
+                                v.info
+                                    .get(j)
+                                    .and_then(Option::as_ref)
+                                    .map_or("", |info| info.hint())
+                            },
+                            |row| row[j].as_str(),
+                        );
+                        let value = draft.unwrap_or(original);
                         let n = (i - 1) * widths.len() + j;
                         let selected = grid.current == Some(n);
                         let matched = selected || grid.hits.binary_search(&n).is_ok();
@@ -707,7 +912,7 @@ pub(super) fn draw(
                         }
                         if !removed
                             && grid.editor.as_ref().is_none_or(|e| !e.saving())
-                            && ui.input(|s| s.modifiers.is_none())
+                            && plain_click
                             && super::activate_item(&action, (selected_id, i, j))
                         {
                             if grid.writable
@@ -738,8 +943,11 @@ pub(super) fn draw(
                         } else {
                             ink
                         };
-                        let clipped =
-                            super::cells::styled(ui, cell, value, true, color, right, removed);
+                        let clipped = if removed || draft.is_some() {
+                            super::cells::styled(ui, cell, value, true, color, right, removed)
+                        } else {
+                            labels.draw(ui, cell, original, color, right)
+                        };
                         if !removed && inspecting == Some((i, j)) && picked == inspecting {
                             let more = super::sql_value::field_button(ui, cell, (i - 1, j));
                             if more.clicked() {
@@ -758,6 +966,14 @@ pub(super) fn draw(
                             );
                         }
                     }
+                }
+                ui.set_clip_rect(row_clip);
+                if pins > 0 {
+                    ui.painter().vline(
+                        divide,
+                        rect.y_range(),
+                        egui::Stroke::new(1.5_f32, p.muted.gamma_multiply(0.56)),
+                    );
                 }
                 line(ui, rect);
             }
@@ -778,6 +994,237 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_column_hits_dont_select_the_scrolled_cell_behind_them() {
+        let ctx = crate::ui::ops_lab::scene();
+        let v = Preview::fixture();
+        let rows: Vec<_> = (0..v.rows.len()).collect();
+        let id = egui::Id::new("pinned");
+        let grid_id = id.with(&v.columns);
+        ctx.data_mut(|d| d.insert_temp(grid_id.with("freeze"), 2usize));
+        let mut time = 0.;
+        let mut frame = |events, delay| {
+            time += delay;
+            let mut edited = None;
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000., 300.))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let mut g = Grid {
+                            id: Some(id),
+                            writable: true,
+                            ..Default::default()
+                        };
+                        draw(
+                            ui,
+                            egui::ScrollArea::both().horizontal_scroll_offset(1200.),
+                            &v,
+                            &rows,
+                            0,
+                            &mut g,
+                        );
+                        edited = g.edit;
+                    });
+                },
+            );
+            edited
+        };
+        frame(vec![], 0.05);
+        let mut click = |x, pressed, delay| {
+            let pos = egui::pos2(x, 55.);
+            frame(
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                delay,
+            )
+        };
+        // Separate double-click pairs so the input backend never sees a triple-click.
+        for (x, col) in [(90., 0), (190., 1), (330., 12)] {
+            click(x, true, 0.65);
+            assert_eq!(click(x, false, 0.04), None);
+            click(x, true, 0.04);
+            assert_eq!(click(x, false, 0.04), Some((0, col)));
+        }
+    }
+    #[test]
+    fn freeze_column_menu_and_copy_preserve_source_order() {
+        use egui::PointerButton::{Primary, Secondary};
+        let v = Preview::fixture();
+        let rows: Vec<_> = (0..v.rows.len()).collect();
+        let mut locked = false;
+        let mut unlocked = false;
+        let copied = crate::ui::queries::tests::click_labels(
+            |ui| {
+                let id = ui.id().with(&v.columns);
+                let n = Frozen::new(ui, id, &[120.; 24]).requested;
+                if n == 2 {
+                    locked = true;
+                }
+                if n == 0 && locked {
+                    unlocked = true;
+                }
+                draw(
+                    ui,
+                    egui::ScrollArea::both(),
+                    &v,
+                    &rows,
+                    0,
+                    &mut Grid::default(),
+                );
+            },
+            &[
+                ("field_1", Secondary),
+                (l("固定到此列"), Primary),
+                ("field_0", Secondary),
+                (l("复制全部列名 · SQL"), Primary),
+                ("field_1", Secondary),
+                (l("取消固定列"), Primary),
+                ("field_1", Primary),
+            ],
+        );
+        assert!(locked && unlocked);
+        assert_eq!(copied, [column_list(&v, false)]);
+    }
+
+    #[test]
+    #[ignore = "Temporary loopback PostgreSQL with public.fdshell_columns"]
+    fn postgres_column_navigation() -> crate::ui::ops_lab::TestResult {
+        let mut p = crate::Profile::new("postgres");
+        p.host = "127.0.0.1".into();
+        p.port = std::env::var("FDSHELL_COLUMN_PORT")?.parse()?;
+        p.database = "postgres".into();
+        p.user = "demo".into();
+        p.protect = true;
+        p.tls = false;
+        let table = crate::catalog::Table {
+            schema: "public".into(),
+            name: "fdshell_columns".into(),
+            comment: String::new(),
+            base: true,
+        };
+        let plan = crate::query::read::parse_for(
+            "SELECT * FROM public.fdshell_columns LIMIT 50",
+            &p,
+            std::iter::once(&table),
+        )?;
+        let rt = tokio::runtime::Runtime::new()?;
+        let v =
+            rt.block_on(async { crate::adapter::sql_link(&p, "").await?.execute(plan).await })?;
+        assert_eq!((v.columns.len(), v.rows.len()), (24, 50));
+        assert_eq!(v.rows[0][0], "1");
+        column_frames(v, Some("postgres"))?;
+        Ok(())
+    }
+    #[test]
+    fn find_column_frames() -> crate::ui::ops_lab::TestResult {
+        let mut v = Preview::fixture();
+        v.columns[18].0 = "warehouse_id".into();
+        v.columns[23].0 = "warehouse_name".into();
+        column_frames(v, None)
+    }
+    fn column_frames(v: Preview, prefix: Option<&str>) -> crate::ui::ops_lab::TestResult {
+        use crate::ui::{ops_lab, test_frame::Capture};
+        use egui::{Event, Key, Modifiers};
+        let dir = std::env::var_os("FDSHELL_PICKER_PREVIEW").map(std::path::PathBuf::from);
+        let rt = tokio::runtime::Runtime::new()?;
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+        };
+        for (name, width, scheme, glass) in [
+            ("wide", 850., egui::Theme::Light, true),
+            ("dark", 640., egui::Theme::Dark, true),
+            ("narrow", 368., egui::Theme::Light, false),
+        ] {
+            let ctx = ops_lab::scene();
+            ctx.set_theme(scheme);
+            theme::reduce_motion(&ctx, true);
+            theme::glass::set_enabled(&ctx, glass);
+            let mut cap = dir.as_ref().map(|_| Capture::new(&rt, &ctx)).transpose()?;
+            let name = format!("{}-{name}", prefix.unwrap_or("cols"));
+            let id = egui::Id::new("preview-cols");
+            let pin = id.with(&v.columns).with("freeze");
+            ctx.data_mut(|d| d.insert_temp(pin, 2usize));
+            let mut term = String::new();
+            let mut field = COLUMN_NAMES;
+            let mut cache = Default::default();
+            let rows: Vec<_> = (0..v.rows.len()).collect();
+            for frame in 0..14 {
+                let events = match frame {
+                    1 => vec![key(Key::F, Modifiers::COMMAND)],
+                    3 => vec![Event::Text("WareHouse".into())],
+                    6 => vec![key(Key::Enter, Modifiers::NONE)],
+                    9 => vec![key(Key::F3, Modifiers::SHIFT)],
+                    12 => vec![key(Key::Escape, Modifiers::NONE)],
+                    _ => vec![],
+                };
+                let out = ctx.run(
+                    egui::RawInput {
+                        time: Some(frame as f64 * 0.1),
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(width, 365.),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let mut g = find(ui, id, &v, &mut term, &mut field, &mut cache);
+                            assert_eq!(g.seek_row(v.columns.len()), None);
+                            assert!(g.current.is_none());
+                            if (3..12).contains(&frame) {
+                                assert_eq!(
+                                    g.column,
+                                    Some(if (6..9).contains(&frame) { 23 } else { 18 })
+                                );
+                            }
+                            let scroll = egui::ScrollArea::both().auto_shrink([false, false]);
+                            draw(ui, scroll, &v, &rows, 0, &mut g);
+                        });
+                    },
+                );
+                if let (Some(dir), Some(cap)) = (&dir, &mut cap) {
+                    let path = dir.join(format!("columns-{name}-{frame}.png"));
+                    cap.push(
+                        &ctx,
+                        &out,
+                        ([5, 8, 13].contains(&frame)).then_some(path.as_path()),
+                    )?;
+                }
+                if [5, 8, 11].contains(&frame) {
+                    let visible = |name: &str| {
+                        out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==name && s.clip_rect.contains(t.pos)))
+                    };
+                    assert!(visible("field_0"), "{name} first col");
+                    assert_eq!(visible("field_1"), width > 400., "{name} second col");
+                    let label = if frame == 8 {
+                        "warehouse_name"
+                    } else {
+                        "warehouse_id"
+                    };
+                    assert!(visible(label), "{name} {label}");
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn shortcut_search_preserves_focus_and_wraps() {
         use egui::{Event, Key, Modifiers};

@@ -201,7 +201,7 @@ fn path_bar(
     }
     let input = ui
         .add(crate::ui::theme::entry(
-            egui::TextEdit::singleline(&mut files.path_input)
+            crate::ui::theme::line_edit(&mut files.path_input)
                 .id(id)
                 .desired_width(path_width)
                 .margin(egui::Margin::symmetric(PATH_INSET, 5))
@@ -2233,9 +2233,12 @@ pub(super) fn paint(
     if plain {
         // Stripe the viewport, not just the output. A clear screen keeps the
         // same rhythm. Wrapped rows share one band, prompts draw their own.
-        let shade = super::theme::colors(ui)
-            .focus
-            .gamma_multiply(if dark { 0.075 } else { 0.045 });
+        // Opaque sRGB keeps adjacent rows distinct across translucent themes
+        // and compositor blend modes. Application-provided ANSI colours win.
+        let palette = super::theme::colors(ui);
+        let shade = palette
+            .bg
+            .lerp_to_gamma(palette.line, if dark { 0.44 } else { 0.64 });
         let mut stripe = false;
         let clip = painter.clip_rect();
         for (row, (&continues, &prompt)) in wrapped.iter().zip(&prompts).enumerate() {
@@ -2757,5 +2760,67 @@ fn frame_probe_shell_and_files() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
     });
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "GPU row contrast gallery, FDSHELL_GLASS_PATH"]
+fn terminal_clear_capture() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+    std::fs::create_dir_all(&root)?;
+    let rt = tokio::runtime::Builder::new_current_thread().build()?;
+    let mut t = Terminal::connect(
+        &rt,
+        egui::Context::default(),
+        Profile::new("ssh"),
+        Default::default(),
+    );
+    {
+        let mut parser = t.screen.lock().map_err(|_| "parser")?;
+        parser.set_size(24u16.try_into()?, 80u16.try_into()?);
+        parser.process(b"\x1b[2J\x1b[Huser@demo:~$ ");
+    }
+    for (mode, dark) in [("light", false), ("dark", true)] {
+        let ctx = egui::Context::default();
+        crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+        super::theme::install(&ctx);
+        ctx.set_theme(if dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        let mut cap = super::test_frame::Capture::new(&rt, &ctx)?;
+        for scale in [100, 125, 150, 175, 200] {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(560., 260.),
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale as f32 / 100.);
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let size = ui.available_size();
+                    paint(ui, &mut t, 101, false, size);
+                });
+            });
+            let path = root.join(format!("terminal-clear-{mode}-{scale}.png"));
+            cap.push(&ctx, &out, Some(&path))?;
+            let pixels = image::open(path)?.into_rgb8();
+            let mut rows = Vec::<u8>::new();
+            for y in pixels.height() / 4..pixels.height() - pixels.height() / 10 {
+                let red = pixels.get_pixel(pixels.width() / 2, y)[0];
+                if rows.last().is_none_or(|prev| red.abs_diff(*prev) >= 10) {
+                    rows.push(red);
+                }
+            }
+            assert!(rows.len() >= 6, "{mode} {scale} {rows:?}");
+        }
+    }
     Ok(())
 }

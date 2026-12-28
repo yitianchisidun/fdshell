@@ -884,8 +884,7 @@ fn field_lens_capture() -> Result<(), Box<dyn std::error::Error>> {
                             .add_sized(
                                 [356., 32.],
                                 theme::entry(
-                                    egui::TextEdit::singleline(&mut value)
-                                        .vertical_align(egui::Align::Center)
+                                    crate::ui::theme::line_edit(&mut value)
                                         .margin(egui::Margin::symmetric(8, 0))
                                         .hint_text("连接名称"),
                                 ),
@@ -912,7 +911,7 @@ fn field_lens_capture() -> Result<(), Box<dyn std::error::Error>> {
                         ui.add_enabled(
                             false,
                             theme::entry(
-                                egui::TextEdit::singleline(&mut "localhost").desired_width(340.),
+                                crate::ui::theme::line_edit(&mut "localhost").desired_width(340.),
                             ),
                         );
                         ui.separator();

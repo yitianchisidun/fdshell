@@ -527,6 +527,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "データベースを検索または入力",
             "Find or enter a database",
         ],
+        "搜索标签、连接或数据库" => [
+            "搜尋標籤、連線或資料庫",
+            "タブ、接続、データベースを検索",
+            "Find tabs, connections or databases",
+        ],
         "搜索数据库" => ["搜尋資料庫", "データベースを検索", "Find database"],
         "没有可用的普通表。" => [
             "沒有可用的普通資料表。",
@@ -799,6 +804,26 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "客户端接入" => ["用戶端接入", "クライアント接続", "Client connected"],
         "工具调用" => ["工具呼叫", "ツール呼び出し", "Tool call"],
         "拒绝调用" => ["拒絕呼叫", "呼び出し拒否", "Denied call"],
+        "MCP 仅可查看本地摘要。远程查询需开启 TLS，不影响手动连接。" => [
+            "MCP 僅可查看本機摘要。遠端查詢需開啟 TLS，不影響手動連線。",
+            "MCP はローカル概要のみ。リモート照会には TLS が必要です。手動接続には影響しません。",
+            "MCP can read local summaries only. Live queries require TLS. Manual connections are unchanged.",
+        ],
+        "MCP 访问此服务需开启 TLS，不影响手动连接。" => [
+            "MCP 存取此服務需開啟 TLS，不影響手動連線。",
+            "MCP からのアクセスには TLS が必要です。手動接続には影響しません。",
+            "MCP access requires TLS. Manual connections are unchanged.",
+        ],
+        "自定义 SSH 命令可能包含密钥或密码，未保存原文。" => [
+            "自訂 SSH 命令可能包含金鑰或密碼，未保存原文。",
+            "機密情報を含む可能性があるため、カスタム SSH コマンドの原文は保存されません。",
+            "Custom SSH commands can contain secrets. The command text was not stored.",
+        ],
+        "仅记录操作类型，未保存具体参数。" => [
+            "僅記錄操作類型，未保存具體參數。",
+            "操作の種類のみ記録し、引数は保存しません。",
+            "Only the operation type was logged. Arguments were not stored.",
+        ],
         "工具命令" => ["工具命令", "ツールコマンド", "Tool command"],
         "将删除全部 MCP 记录，包括筛选外的记录。" => [
             "將刪除全部 MCP 記錄，包含篩選外的記錄。",
@@ -1526,6 +1551,120 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Local port → container port",
         ],
         "标签" => ["標籤", "タグ", "Tag"],
+        "回到最新" => ["回到最新", "最新に戻る", "Back to live"],
+        "仅支持比较 1 MiB、32768 行以内的完整文本。" => [
+            "僅支援比較 1 MiB、32768 行以內的完整文字。",
+            "比較は 1 MiB、32768 行以内の全文が対象です。",
+            "Compare complete text up to 1 MiB and 32,768 lines.",
+        ],
+        "无法读取可比较的远端版本，草稿已保留。" => [
+            "無法讀取可比較的遠端版本，已保留草稿。",
+            "比較できません。下書きは保持されています。",
+            "Cannot read a comparable version. Draft retained.",
+        ],
+        "另存失败，请选择新的本地文件。" => [
+            "另存失敗，請選擇新的本機檔案。",
+            "別の新しいローカルファイルを選択してください。",
+            "Save failed. Choose a new local file.",
+        ],
+        "返回编辑" => ["返回編輯", "編集に戻る", "Back to editor"],
+        "上一处差异" => ["上一處差異", "前の差分", "Previous change"],
+        "下一处差异" => ["下一處差異", "次の差分", "Next change"],
+        "内容相同" => ["內容相同", "内容は同じです", "Identical content"],
+        "更新比较基准" => ["更新比較基準", "比較元を更新", "Use remote as baseline"],
+        "草稿已保留" => ["已保留草稿", "下書きを保持", "Draft retained"],
+        "查看差异" => ["檢視差異", "差分を表示", "Compare"],
+        "另存草稿" => ["另存草稿", "下書きを別名で保存", "Save draft as"],
+        "更新基准仅保留草稿，下次保存会替换比较中的远端版本。" => [
+            "更新基準僅保留草稿，下次儲存會取代比較中的遠端版本。",
+            "下書きは保持され、次の保存で比較中のリモート版を置き換えます。",
+            "Updating the baseline keeps the draft. The next save replaces the remote version shown here.",
+        ],
+        "本地草稿" => ["本機草稿", "ローカルの下書き", "Draft"],
+        "远端版本" => ["遠端版本", "リモート版", "Remote"],
+        "复制当前差异" => ["複製目前差異", "現在の差分をコピー", "Copy this change"],
+        "请先关闭复现草稿，再切换主题。" => [
+            "請先關閉重現草稿，再切換主題。",
+            "トピックの変更前に再現用の下書きを閉じてください。",
+            "Close the replay draft before switching topics.",
+        ],
+        "复现草稿" => ["重現草稿", "再現用の下書き", "Replay draft"],
+        "以此新建草稿" => [
+            "以此新增草稿",
+            "これを使って下書きを作成",
+            "Create draft from message",
+        ],
+        "关闭复现草稿" => [
+            "關閉重現草稿",
+            "再現用の下書きを閉じる",
+            "Close replay draft",
+        ],
+        "选择消息头" => ["選擇訊息標頭", "ヘッダーを選択", "Select headers"],
+        "只携带勾选的消息头，请核对追踪和身份信息。" => [
+            "僅攜帶勾選的訊息標頭，請核對追蹤和身分資訊。",
+            "選択したヘッダーのみ送信します。追跡・認証情報を確認してください。",
+            "Only selected headers are sent. Check tracing and credentials.",
+        ],
+        "空消息或超限消息不能复现。" => [
+            "無法重現空訊息或過大的訊息。",
+            "空または上限超過のメッセージは再現できません。",
+            "Cannot replay an empty or oversized message.",
+        ],
+        "复制全部列名 · SQL" => [
+            "複製全部欄名 · SQL",
+            "全列名をコピー · SQL",
+            "Copy all column names · SQL",
+        ],
+        "复制全部列名 · JSON" => [
+            "複製全部欄名 · JSON",
+            "全列名をコピー · JSON",
+            "Copy all column names · JSON",
+        ],
+        "主题与正文" => ["主題與內文", "トピックと本文", "Topic & body"],
+        "消息头名称" => ["訊息標頭名稱", "ヘッダー名", "Header name"],
+        "消息头值" => ["訊息標頭值", "ヘッダー値", "Header value"],
+        "查找列名" => ["尋找欄名", "列名を検索", "Find column name"],
+        "固定到此列" => ["固定至此欄", "この列まで固定", "Freeze through this column"],
+        "取消固定列" => ["取消固定欄", "列の固定を解除", "Unfreeze columns"],
+        "请为右侧列保留足够空间" => [
+            "請為右側欄保留足夠空間",
+            "右側の列に十分な幅が必要です",
+            "Leave room for columns on the right",
+        ],
+        "查找消息正文" => ["尋找訊息本文", "メッセージ本文を検索", "Find in message"],
+        "读取已加载的库名或模式名" => [
+            "讀取已載入的庫名或模式名",
+            "読み込み済みのデータベース名またはスキーマ名",
+            "Read loaded database or schema names",
+        ],
+        "可授权查看已加载的库列表和摘要。远程查询需开启 TLS。" => [
+            "可授權檢視已載入的資料庫清單和摘要。遠端查詢需要 TLS。",
+            "読み込み済みの一覧と概要のみ許可できます。リモート照会には TLS が必要です。",
+            "Approve access to the loaded database list and summary. Live queries require TLS.",
+        ],
+        "操作详情已脱敏，未保存返回内容。" => [
+            "操作詳情已遮蔽敏感值，未儲存回傳內容。",
+            "操作の詳細はマスク済みです。応答は保存されません。",
+            "Sensitive values are masked. Output is not stored.",
+        ],
+        "正在加载…" => ["正在載入…", "読み込み中…", "Loading…"],
+        "凭据或消息正文已遮蔽。" => [
+            "憑證或訊息內容已遮蔽。",
+            "認証情報またはメッセージ本文は非表示です。",
+            "Credentials or message content masked.",
+        ],
+        "SQL 文件超过 2 MiB。批量数据请使用表导入，其他脚本请分段打开。" => {
+            [
+                "SQL 檔案超過 2 MiB。批次資料請使用表匯入，其他指令碼請分段開啟。",
+                "SQL ファイルが 2 MiB を超えています。データはテーブルにインポートし、スクリプトは分割して開いてください。",
+                "SQL file exceeds 2 MiB. Import bulk data into a table or open the script in sections.",
+            ]
+        }
+        "本地库列表与摘要" => [
+            "本機資料庫清單與摘要",
+            "ローカルのデータベース一覧と概要",
+            "Local database list and summary",
+        ],
         "自动刷新" => ["自動重新整理", "自動更新", "Auto refresh"],
         "镜像仓库" => ["映像倉庫", "リポジトリ", "Repository"],
         "新名称" => ["新名稱", "新しい名前", "New name"],
@@ -2193,8 +2332,21 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
                 "Secure DM connection failed. Check encryption mode, certificate, hostname and credentials.",
             ]
         }
-        "MCP 模式" => ["MCP 綱要", "MCP スキーマ", "MCP schema"],
-        "MCP 数据库" => ["MCP 資料庫", "MCP データベース", "MCP database"],
+        "MCP 模式（可选）" => [
+            "MCP 綱要（選填）",
+            "MCP スキーマ（任意）",
+            "MCP schema (optional)",
+        ],
+        "MCP 数据库（可选）" => [
+            "MCP 資料庫（選填）",
+            "MCP データベース（任意）",
+            "MCP database (optional)",
+        ],
+        "留空仅允许 MCP 查看元数据" => [
+            "留空僅允許 MCP 查看中繼資料",
+            "空欄なら MCP はメタデータのみ参照",
+            "Leave blank for metadata only",
+        ],
         "消息队列" => ["訊息佇列", "メッセージキュー", "Message queues"],
         "消费组" => ["消費群組", "コンシューマーグループ", "Consumer groups"],
         "确认后将移除一条消息。" => [

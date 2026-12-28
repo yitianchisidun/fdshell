@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Exe,
     [ValidateRange(1,10)][int]$Runs = 3,
     [ValidateRange(5,120)][int]$Seconds = 10,
-    [string]$Fixture
+    [string]$Fixture,
+    [switch]$Maximized
 )
 $ErrorActionPreference = 'Stop'
 $binary = (Resolve-Path -LiteralPath $Exe).Path
@@ -40,6 +41,12 @@ foreach ($round in 1..($Runs * @($modes).Count)) {
                     throw "Fixture preparation failed $log"
                 }
             } finally { $setup.Dispose() }
+        }
+        if ($Maximized) {
+            # Mirror the initial geometry, changing only the startup state.
+            $cache = [IO.Directory]::CreateDirectory((Join-Path $root.FullName 'fdshell/Cache'))
+            $layout = '{"size":[1240,780],"maximized":true,"navigation":282,"files":288}'
+            [IO.File]::WriteAllText((Join-Path $cache.FullName 'layout-v1.json'), $layout)
         }
         $app = [System.Diagnostics.Process]::Start($start)
         $timer.Restart()
@@ -79,6 +86,7 @@ foreach ($round in 1..($Runs * @($modes).Count)) {
         [pscustomobject]@{
             run = $round
             glass = $mode
+            requested_maximized = [bool]$Maximized
             samples = $Seconds
             mean_working_set = [math]::Round($working / $Seconds)
             mean_private_bytes = [math]::Round($privateSum / $Seconds)

@@ -21,10 +21,17 @@ const EXECUTION_TIMEOUT: &str =
 pub(super) const LIST: &str = "fdshell_connections";
 const PAGE: usize = 16;
 
+pub(crate) fn discoverable(p: &crate::Profile) -> bool {
+    p.mcp_access
+        && p.valid()
+        && (super::providers::snapshot_tool(&p.driver).is_some()
+            || TOOLS.iter().any(|t| t.drivers.contains(&p.driver.as_str())))
+}
 struct Catalog {
     revision: u64,
     profiles: Vec<crate::Profile>,
     updated: RwLock<Instant>,
+    directories: RwLock<HashMap<u64, (Instant, String)>>,
     metrics: RwLock<HashMap<u64, (Instant, Stats)>>,
 }
 #[derive(Clone)]
@@ -47,10 +54,19 @@ impl Access {
                     .is_ok_and(|t| t.elapsed() >= Duration::from_secs(1))
         })
     }
+    #[cfg(test)]
     pub(crate) fn refresh(
         &self,
         profiles: &[crate::Profile],
         snapshot: impl Fn(&crate::Profile) -> Option<Stats>,
+    ) {
+        self.refresh_desktop(profiles, snapshot, |_| None);
+    }
+    pub(crate) fn refresh_desktop(
+        &self,
+        profiles: &[crate::Profile],
+        snapshot: impl Fn(&crate::Profile) -> Option<Stats>,
+        directory: impl Fn(u64) -> Option<String>,
     ) {
         let current = self.0.borrow().clone();
         let catalog = if let Some(c) = current {
@@ -63,20 +79,26 @@ impl Access {
                 revision,
                 profiles: profiles
                     .iter()
-                    .filter(|p| {
-                        p.mcp_access
-                            && p.valid()
-                            && (p.driver == "dm" || TOOLS.iter().any(|t| t.eligible(p)))
-                    })
+                    .filter(|p| discoverable(p))
                     .cloned()
                     .collect(),
                 updated: RwLock::new(Instant::now()),
+                directories: Default::default(),
                 metrics: Default::default(),
             });
             self.0.send_replace(Some(c.clone()));
             c
         };
         let now = Instant::now();
+        let dirs = catalog
+            .profiles
+            .iter()
+            .filter(|p| !p.tls && matches!(p.driver.as_str(), "postgres" | "mysql" | "dm"))
+            .filter_map(|p| Some((p.id, (now, directory(p.id)?))))
+            .collect();
+        if let Ok(mut cache) = catalog.directories.write() {
+            *cache = dirs;
+        }
         let rows = catalog
             .profiles
             .iter()
@@ -153,6 +175,7 @@ pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
 }
 enum Plan<'a> {
     Info(Value),
+    Directory(&'a crate::Profile),
     Snapshot(&'a crate::Profile, &'static str),
     Execute(&'a Tool, &'a crate::Profile, &'a str),
 }
@@ -170,25 +193,34 @@ impl Request {
                 .iter()
                 .skip(offset)
                 .take(PAGE)
-                .filter_map(|p| {
+                .map(|p| {
                     let handle = format!("{prefix}{}", p.id);
                     if let Some(tool) = TOOLS.iter().find(|t| t.eligible(p)) {
-                        return Some(tool.describe(p, handle));
+                        return tool.describe(p, handle);
                     }
-                    // Only the local cached summary remains available without TLS.
-                    (p.driver == "dm").then(|| {
-                        json!({
-                            "approval":"desktop-on-first-use", "connectionId":handle, "ref":p.id,
-                            "driver":"dm", "readOnly":true, "tool":"fdshell_sql_summary",
-                            "commands":[], "tools":["fdshell_sql_summary"]
-                        })
+                    let mut tools: Vec<_>=super::providers::snapshot_tool(&p.driver).into_iter().collect();
+                    let mut commands=vec![];
+                    if tools.contains(&"fdshell_sql_summary") {
+                        tools.push(super::providers::SQL);
+                        commands.push("databases");
+                    }
+                    json!({
+                        "approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,
+                        "driver":p.driver,"readOnly":true,"tool":tools.last(),
+                        "commands":commands,"tools":tools,"source":"desktop",
+                        "restriction":"TLS_REQUIRED: only advertised desktop tools are available. Enable verified TLS in the desktop connection for live access."
                     })
                 })
                 .collect();
             let next = offset.saturating_add(items.len());
-            return Ok(Plan::Info(
-                json!({"connections":items,"nextOffset":(next<c.profiles.len()).then_some(next)}),
-            ));
+            let mut page =
+                json!({"connections":items,"nextOffset":(next<c.profiles.len()).then_some(next)});
+            if offset == 0 && c.profiles.is_empty() {
+                page["hint"] = json!(
+                    "NO_ENABLED_CONNECTIONS: check Allow MCP access on the saved desktop connection and refresh this list."
+                );
+            }
+            return Ok(Plan::Info(page));
         }
         let id = self
             .handle
@@ -202,6 +234,14 @@ impl Request {
             .ok_or(EXPIRED)?;
         *target = Some((p.id, p.label()));
         match &self.action {
+            Action::Run(t, line)
+                if t.name == super::providers::SQL
+                    && line == "databases"
+                    && !p.tls
+                    && t.drivers.contains(&p.driver.as_str()) =>
+            {
+                Ok(Plan::Directory(p))
+            }
             Action::Run(t, line) if t.permitted(p, line) && consent::scope(t, line).is_some() => {
                 Ok(Plan::Execute(t, p, line))
             }
@@ -240,6 +280,18 @@ impl Request {
             service: target.map_or("MCP", |t| t.1),
             action,
             command: Some(self.command),
+            detail: if matches!(
+                action,
+                "按配置执行" | "执行完成" | "执行超时" | "取消执行" | "工具调用"
+            ) {
+                match &self.action {
+                    Action::List(n) => Some(serde_json::json!({"offset":n}).to_string()),
+                    Action::Run(t, line) => Some(super::detail::describe(t.name, line)),
+                    _ => None,
+                }
+            } else {
+                None
+            },
             target: target.map(|t| t.0),
             at: SystemTime::now(),
             ok,
@@ -263,6 +315,7 @@ impl Request {
             .and_then(|c| self.plan(c, &mut target));
         let mut permit = None;
         let need = match &plan {
+            Ok(Plan::Directory(p)) => Some((*p, Some(Scope::Directory))),
             Ok(Plan::Snapshot(p, _)) => Some((*p, Some(Scope::Snapshot))),
             Ok(Plan::Execute(t, p, line)) => Some((*p, consent::scope(t, line))),
             _ => None,
@@ -289,6 +342,12 @@ impl Request {
         }
         let (action, result) = match plan {
             Err(reason) => ("拒绝调用", Err(reason)),
+            Ok(Plan::Directory(p)) => {
+                let page=catalog.as_ref()?.directories.read().ok().and_then(|dirs|{
+                    dirs.get(&p.id).filter(|(at,_)|at.elapsed()<Duration::from_secs(5)).map(|(_,s)|s.clone())
+                }).ok_or("DIRECTORY_NOT_LOADED: open the database list in fdshell and refresh it. No remote request was sent.");
+                ("工具调用", page)
+            }
             Ok(Plan::Snapshot(p, kind)) => {
                 ("工具调用", Self::snapshot(catalog.as_ref()?, p.id, kind))
             }
@@ -439,6 +498,181 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn every_executable_provider_preserves_the_original_command() -> Result<(), String> {
+        for t in TOOLS {
+            let schema = t.schema();
+            let cmd = &schema["inputSchema"]["properties"]["command"];
+            let input = if let Some(options) = cmd["enum"].as_array() {
+                options[0].clone()
+            } else if t.name == EXEC {
+                json!(r#"awk '{print $1}' /var/log/example | sort -u"#)
+            } else {
+                let mut object = json!({});
+                for (key, field) in cmd["properties"].as_object().ok_or(t.name)? {
+                    object[key] = if field["enum"].is_array() {
+                        field["enum"][0].clone()
+                    } else {
+                        match key.as_str() {
+                            "id" if t.name.starts_with("fdshell_docker_") => json!("b".repeat(64)),
+                            "image" => json!(format!("sha256:{}", "a".repeat(64))),
+                            "hostPort" | "containerPort" | "id" | "qos" | "offset"
+                            | "partition" | "limit" | "page" => json!("1"),
+                            "sql" => json!("SELECT f FROM t\nWHERE i=10 LIMIT 1"),
+                            "payload" => json!("private-message"),
+                            _ => json!("sample"),
+                        }
+                    };
+                }
+                object
+            };
+            let params =
+                json!({"name":t.name,"arguments":{"connectionId":"local","command":input}});
+            let req = request(&params, "Codex #19").ok_or(t.name)?;
+            let expected = if let Some(sql) = input["sql"].as_str() {
+                sql.to_owned()
+            } else {
+                t.arguments(&input).ok_or(t.name)?
+            };
+            for action in ["按配置执行", "执行完成", "执行超时", "取消执行"] {
+                let event = req.event(None, action, false);
+                let detail = event.detail.ok_or(t.name)?;
+                if input.get("payload").is_some() {
+                    assert!(!detail.contains("private-message"));
+                    assert!(detail.contains("15 B"));
+                } else {
+                    assert_eq!(detail, expected, "{}", t.name);
+                }
+            }
+            assert!(req.event(None, "拒绝调用", false).detail.is_none());
+        }
+        Ok(())
+    }
+    #[test]
+    fn discovery_covers_every_driver_and_policy() -> Result<(), &'static str> {
+        for driver in [
+            "ssh", "mysql", "postgres", "dm", "redis", "mqtt", "kafka", "rocketmq", "rabbitmq",
+            "docker",
+        ] {
+            for tls in [true, false] {
+                if !tls && driver == "ssh" {
+                    continue;
+                }
+                for protect in [true, false] {
+                    let mut p = crate::Profile::new(driver);
+                    p.host = "localhost".into();
+                    p.id = 8;
+                    p.name = "fixture".into();
+                    if matches!(driver, "ssh" | "mysql" | "postgres" | "dm" | "rabbitmq") {
+                        p.user = "demo".into();
+                    }
+                    if driver == "docker" {
+                        p.user.clear();
+                        p.port = 2376;
+                    }
+                    p.tls = tls;
+                    p.protect = protect;
+                    p.mcp_access = true;
+                    assert!(p.valid(), "{driver} {:?}", p.validation_error());
+                    let mut hidden = p.clone();
+                    hidden.id = 9;
+                    hidden.mcp_access = false;
+                    let a = Access::default();
+                    a.refresh(&[p.clone(), hidden], |_| None);
+                    let c = a.0.borrow().clone().ok_or("catalog")?;
+                    let list = request(&json!({"name":LIST}), "Codex #7").ok_or("list")?;
+                    let Plan::Info(page) = list.plan(&c, &mut None)? else {
+                        return Err("list");
+                    };
+                    let items = page["connections"].as_array().ok_or("items")?;
+                    assert_eq!(items.len(), 1);
+                    assert_eq!(items[0]["driver"], driver);
+                    let advertised = items[0]["tools"].as_array().ok_or("tools")?;
+                    assert_eq!(
+                        advertised.is_empty(),
+                        consent::options(&p).is_empty(),
+                        "{driver} {tls}"
+                    );
+                    for tool in TOOLS {
+                        let available = tool.eligible(&p)
+                            && (tool.name == EXEC
+                                || consent::scope(tool, "").is_some_and(|s| !protect || s.read()));
+                        let cached = !tls
+                            && tool.name == super::super::providers::SQL
+                            && tool.drivers.contains(&driver);
+                        assert_eq!(
+                            advertised.contains(&json!(tool.name)),
+                            available || cached,
+                            "{driver} {tls} {}",
+                            tool.name
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn discovery_explains_missing_scope_and_local_only_services() -> Result<(), &'static str> {
+        let client = "Codex #17";
+        let list = request(&json!({"name":LIST}), client).ok_or("list")?;
+        for driver in ["postgres", "mysql", "redis", "dm"] {
+            let mut p = profile();
+            p.driver = driver.into();
+            p.tls = false;
+            p.protect = false;
+            let mut disabled = p.clone();
+            disabled.mcp_access = false;
+            disabled.id += 1;
+            let a = Access::default();
+            a.refresh(&[disabled], |_| None);
+            let c = a.0.borrow().clone().ok_or("catalog")?;
+            let Plan::Info(r) = list.plan(&c, &mut None)? else {
+                return Err("list");
+            };
+            assert_eq!(r["connections"], json!([]));
+            assert!(r["hint"].is_string());
+            let a = Access::default();
+            a.refresh(&[p.clone()], |_| None);
+            let c = a.0.borrow().clone().ok_or("catalog")?;
+            let Plan::Info(r) = list.plan(&c, &mut None)? else {
+                return Err("list");
+            };
+            let item = &r["connections"][0];
+            assert_eq!(item["driver"], driver);
+            assert_eq!(item["readOnly"], true);
+            assert_eq!(
+                item["tools"],
+                if driver == "redis" {
+                    json!(["fdshell_redis_summary"])
+                } else {
+                    json!(["fdshell_sql_summary", "fdshell_sql_inspect"])
+                }
+            );
+            assert!(
+                item["restriction"]
+                    .as_str()
+                    .is_some_and(|v| v.starts_with("TLS_REQUIRED"))
+            );
+            assert!(!r.to_string().contains("example.org"));
+            assert!(!TOOLS.iter().any(|t| t.eligible(&p)));
+            if driver != "redis" {
+                p.tls = true;
+                let entry = TOOLS
+                    .iter()
+                    .find(|t| t.eligible(&p))
+                    .ok_or("inspect")?
+                    .describe(&p, "handle".to_owned());
+                assert!(
+                    entry["restriction"]
+                        .as_str()
+                        .is_some_and(|v| v.starts_with("MCP_SCOPE_UNSET"))
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn dm_without_tls_is_snapshot_only_even_for_writable_connections() -> Result<(), &'static str> {
         let mut p = profile();
         p.driver = "dm".into();
@@ -455,7 +689,10 @@ mod tests {
         };
         let item = &r["connections"][0];
         assert_eq!(item["readOnly"], true);
-        assert_eq!(item["tools"], json!(["fdshell_sql_summary"]));
+        assert_eq!(
+            item["tools"],
+            json!(["fdshell_sql_summary", "fdshell_sql_inspect"])
+        );
         let handle = &item["connectionId"];
         let summary = request(
             &json!({"name":"fdshell_sql_summary","arguments":{"connectionId":handle}}),

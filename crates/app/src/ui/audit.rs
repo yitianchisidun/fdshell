@@ -48,6 +48,8 @@ pub(super) struct History {
     pub filter: Filter,
     pub rows: Rows,
     pub selected: Option<u64>,
+    pub loading: Option<(u64, std::sync::mpsc::Receiver<Option<String>>)>,
+    pub loaded: Option<(u64, String)>,
     pub confirm: Option<Option<u64>>,
     pub anchors: Vec<u64>,
     pub reset: bool,
@@ -58,6 +60,32 @@ pub(super) struct History {
     last: Option<Instant>,
 }
 impl History {
+    pub fn command_detail(&mut self, db: &Journal) {
+        let Some(id) = self
+            .selected
+            .filter(|id| self.rows.iter().any(|(k, e)| k == id && e.detail.is_some()))
+        else {
+            self.loaded = None;
+            self.loading = None;
+            return;
+        };
+        if self.loaded.as_ref().is_some_and(|(k, _)| *k == id) {
+            return;
+        }
+        self.loaded = None;
+        if let Some((k, rx)) = &self.loading
+            && *k == id
+        {
+            match rx.try_recv() {
+                Ok(value) => self.loaded = Some((id, value.unwrap_or_default())),
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(_) => self.loaded = Some((id, String::new())),
+            }
+            self.loading = None;
+        } else {
+            self.loading = Some((id, db.detail(id)));
+        }
+    }
     pub fn invalidate(&mut self, search: bool) {
         self.revision = None;
         self.selected = None;
@@ -196,9 +224,27 @@ impl Desktop {
         }
         let online = self.mcp.slots.iter().any(|s| !s.client.is_empty());
         if !self.mcp.paused && self.mcp.access.needs_refresh(online) {
-            self.mcp
-                .access
-                .refresh(&self.book.profiles, |p| self.mcp_view(p));
+            self.mcp.access.refresh_desktop(
+                &self.book.profiles,
+                |p| self.mcp_view(p),
+                |id| {
+                    let page = self.db_lists.get(&id)?;
+                    let mut names = Vec::new();
+                    let mut bytes = 0;
+                    for (name, _, _) in &page.rows {
+                        bytes += serde_json::to_string(name).ok()?.len() + 1;
+                        if bytes > 5200 {
+                            break;
+                        }
+                        names.push(name);
+                    }
+                    Some(
+                        serde_json::json!({"source":"desktop","page":page.index+1,"more":page.more,
+                        "truncated":names.len()<page.rows.len(),"databases":names})
+                        .to_string(),
+                    )
+                },
+            );
         }
         self.mcp.listen(&self.runtime, ctx, db);
     }
@@ -266,7 +312,7 @@ impl Desktop {
             .book
             .profiles
             .iter()
-            .filter(|p| p.mcp_access && !crate::mcp::consent::options(p).is_empty())
+            .filter(|p| crate::mcp::operation::discoverable(p))
         {
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(format!("#{}", p.id));

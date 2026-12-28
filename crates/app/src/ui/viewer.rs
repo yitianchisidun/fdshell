@@ -1,4 +1,6 @@
 //! Text windows owned by the live terminal.
+mod compare;
+mod placement;
 use super::{Profile, localize as l};
 use crate::files::preview::{Page, Preview};
 use crate::files::text::{Confirm, Draft};
@@ -21,11 +23,7 @@ pub(super) fn windows(
     views.retain_mut(|v| {
         let id = ViewportId::from_hash_of(("sftp-preview", session, &v.source.path));
         let title = format!("{} · {}", p.target(), v.source.path);
-        let builder = egui::ViewportBuilder::default()
-            .with_title(&title)
-            .with_decorations(false)
-            .with_inner_size([960., 680.])
-            .with_min_inner_size([490., 260.]);
+        let builder = placement::builder(ctx, &mut v.initial_bounds).with_title(&title);
         let mut close = false;
         let focus = std::mem::take(&mut v.focus);
         ctx.show_viewport_immediate(id, builder, |ctx, class| {
@@ -37,7 +35,8 @@ pub(super) fn windows(
                 }
                 egui::Window::new(label)
                     .id(id.0)
-                    .default_size([900., 640.])
+                    .default_pos(placement::fit(ctx.content_rect(), ctx.content_rect()).min)
+                    .default_size(placement::fit(ctx.content_rect(), ctx.content_rect()).size())
                     .open(&mut open)
                     .show(ctx, |ui| {
                         contents(ui, p, v, &mut close, live, (rt, browser))
@@ -69,6 +68,9 @@ pub(super) fn windows(
                 super::feedback::finish(ctx);
             }
         });
+        if !close {
+            placement::shadow(ctx, id);
+        }
         !close
     });
 }
@@ -116,7 +118,8 @@ fn contents(
         );
         return;
     }
-    if matches!(v.result, Some(Ok(_))) {
+    let comparing = compare::panel(ui, p, v, live, rt, browser);
+    if !comparing && matches!(v.result, Some(Ok(_))) {
         super::file_find::bar(ui, id_for_search(ui, p, v), v, rt.handle());
     }
     let text = v.result.as_ref().and_then(|r| r.as_ref().ok());
@@ -137,82 +140,92 @@ fn contents(
         &v.source.path,
         v.draft.as_ref().map(|d| d.instance),
     ));
-    ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
-        ui.set_height(height);
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::ZERO)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                match &v.result {
-                    None => {
-                        super::loading_panel(ui, ui.available_rect_before_wrap(), false);
-                    }
-                    Some(Err(crate::files::preview::UNSUPPORTED)) => {
-                        super::empty_notice(ui, l(crate::files::preview::UNSUPPORTED))
-                    }
-                    Some(Err(reason)) => super::failure_notice(ui, l(reason)),
-                    Some(Ok(body)) => {
-                        if let Some(d) = v.draft.as_mut() {
-                            let area = ui.available_rect_before_wrap();
-                            if d.lines.is_some() || d.wide.is_some() {
-                                super::document::editor(ui, id, d, lang, &mut v.find, rt.handle());
-                            } else {
-                                let response = editor(ui, id, d, lang);
-                                if response.inner.response.changed() {
-                                    d.note_edit();
-                                    v.find.invalidate();
-                                    if d.text.len() > 65536 {
-                                        d.lines = Some(crate::files::document::Lines::new(&d.text));
-                                    }
-                                } else if v.find.hits.len > 0 {
-                                    if v.find.jump
-                                        && let Some(byte) = v.find.selected()
-                                    {
-                                        let cursor = egui::text::CCursor::new(
-                                            d.text[..byte as usize].chars().count(),
-                                        );
-                                        let r = response
-                                            .inner
-                                            .galley
-                                            .pos_from_cursor(cursor)
-                                            .translate(response.inner.galley_pos.to_vec2());
-                                        let mut state = response.state;
-                                        state.offset.y = (state.offset.y + r.center().y
-                                            - response.inner_rect.center().y)
-                                            .max(0.);
-                                        state.offset.x = (state.offset.x + r.center().x
-                                            - response.inner_rect.center().x)
-                                            .max(0.);
-                                        state.store(ui.ctx(), response.id);
-                                        v.find.jump = false;
-                                        ui.ctx().request_repaint();
-                                    }
-                                    super::file_find::marks(
+    if !comparing {
+        ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
+            ui.set_height(height);
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::ZERO)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    match &v.result {
+                        None => {
+                            super::loading_panel(ui, ui.available_rect_before_wrap(), false);
+                        }
+                        Some(Err(crate::files::preview::UNSUPPORTED)) => {
+                            super::empty_notice(ui, l(crate::files::preview::UNSUPPORTED))
+                        }
+                        Some(Err(reason)) => super::failure_notice(ui, l(reason)),
+                        Some(Ok(body)) => {
+                            if let Some(d) = v.draft.as_mut() {
+                                let area = ui.available_rect_before_wrap();
+                                if d.lines.is_some() || d.wide.is_some() {
+                                    super::document::editor(
                                         ui,
+                                        id,
+                                        d,
+                                        lang,
                                         &mut v.find,
-                                        &response.inner,
-                                        0,
-                                        None,
+                                        rt.handle(),
                                     );
+                                } else {
+                                    let response = editor(ui, id, d, lang);
+                                    if response.inner.response.changed() {
+                                        d.note_edit();
+                                        v.find.invalidate();
+                                        if d.text.len() > 65536 {
+                                            d.lines =
+                                                Some(crate::files::document::Lines::new(&d.text));
+                                        }
+                                    } else if v.find.hits.len > 0 {
+                                        if v.find.jump
+                                            && let Some(byte) = v.find.selected()
+                                        {
+                                            let cursor = egui::text::CCursor::new(
+                                                d.text[..byte as usize].chars().count(),
+                                            );
+                                            let r = response
+                                                .inner
+                                                .galley
+                                                .pos_from_cursor(cursor)
+                                                .translate(response.inner.galley_pos.to_vec2());
+                                            let mut state = response.state;
+                                            state.offset.y = (state.offset.y + r.center().y
+                                                - response.inner_rect.center().y)
+                                                .max(0.);
+                                            state.offset.x = (state.offset.x + r.center().x
+                                                - response.inner_rect.center().x)
+                                                .max(0.);
+                                            state.store(ui.ctx(), response.id);
+                                            v.find.jump = false;
+                                            ui.ctx().request_repaint();
+                                        }
+                                        super::file_find::marks(
+                                            ui,
+                                            &mut v.find,
+                                            &response.inner,
+                                            0,
+                                            None,
+                                        );
+                                    }
                                 }
+                                if !saving
+                                    && !d.cache_failed
+                                    && d.wide.is_none()
+                                    && d.text.len() > crate::files::preview::INLINE_BYTES
+                                {
+                                    d.rewrite(rt.handle(), ui.ctx(), None);
+                                }
+                                if d.replacing() || saving {
+                                    super::progress_line(ui, area);
+                                }
+                            } else {
+                                render(ui, body, lang, v.index, &mut v.find);
                             }
-                            if !saving
-                                && !d.cache_failed
-                                && d.wide.is_none()
-                                && d.text.len() > crate::files::preview::INLINE_BYTES
-                            {
-                                d.rewrite(rt.handle(), ui.ctx(), None);
-                            }
-                            if d.replacing() || saving {
-                                super::progress_line(ui, area);
-                            }
-                        } else {
-                            render(ui, body, lang, v.index, &mut v.find);
                         }
                     }
-                }
-            });
-    });
+                });
+        });
+    }
     if v.loading() && text.is_some() && !v.find.open {
         let read = v
             .draft
@@ -268,7 +281,7 @@ fn contents(
         );
     }
     let Some(d) = v.draft.as_mut() else { return };
-    if !*close && d.confirm == Confirm::None && d.save_intent(save_shortcut(ui)) {
+    if !comparing && !*close && d.confirm == Confirm::None && d.save_intent(save_shortcut(ui)) {
         if !live {
             d.notice = Some(Err("连接已断开，请复制草稿后关闭。"));
         } else if d.cache_failed

@@ -20,7 +20,8 @@ def package(exe, destination):
     tools = {name: assets / name for name in
              ("docker.exe", "docker-buildx.exe", "docker-compose.exe")}
     subprocess.run([sys.executable, str(ROOT / "scripts/docker_tools.py"), "--check"], check=True)
-    core = {"fdshell.exe": exe, **{p.name: p for p in sorted(assets.glob("*-LICENSE.txt"))}}
+    core = {"fdshell.exe": exe, "fdshell-mcp.exe": exe.with_name("fdshell-mcp.exe"),
+            **{p.name: p for p in sorted(assets.glob("*-LICENSE.txt"))}}
     # Keeping all license files in core makes it possible to unpack the two
     # archives into a single directory in either order, without losing notices.
     bundles = {"portable": {**core, **tools}, "core": core,

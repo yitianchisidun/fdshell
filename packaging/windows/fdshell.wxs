@@ -66,6 +66,7 @@
             <RegistryValue Root="HKCU" Key="Software\$(var.Name)\Installer" Name="Path"
                            Type="string" Value="[INSTALLFOLDER]" />
             <File Id="Executable" Source="$(var.Executable)" Name="fdshell.exe" Vital="yes" />
+            <File Id="McpBridge" Source="$(var.McpBridge)" Name="fdshell-mcp.exe" Vital="yes" />
             <File Id="DamengLicense" Source="$(var.Bin)\dameng-LICENSE.txt" />
             <File Id="Images" Source="$(var.Bin)\image-LICENSE.txt" />
             <File Id="Devicon" Source="$(var.Bin)\devicon-LICENSE.txt" />

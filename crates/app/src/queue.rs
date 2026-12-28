@@ -15,6 +15,19 @@ const BRIDGE: &[u8] = &BRIDGE_BYTES;
 const BRIDGE_HASH: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/queuebridge.sha256"));
 const FAILED: &str = "消息队列请求失败，请检查地址、协议和权限。";
 const UNKNOWN: &str = "操作结果未知，请先核实服务器状态。";
+#[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub struct KafkaFields {
+    pub key: Option<String>,
+    pub headers: Vec<KafkaHeader>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase")]
+pub struct KafkaHeader {
+    pub name: String,
+    pub value: Option<String>,
+}
+
 #[derive(Default, Clone, Serialize)]
 pub struct Request {
     pub op: String,
@@ -28,6 +41,9 @@ pub struct Request {
     pub tags: String,
     pub exchange: String,
     pub payload: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kafka: Option<KafkaFields>,
+    pub binary: bool,
 }
 impl Request {
     pub fn write(&self) -> bool {
@@ -66,6 +82,10 @@ pub struct Metrics {
 #[derive(Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "PascalCase")]
 pub struct Item {
+    // Headers can contain private tracing and authentication data. Do not
+    // add them to serialized tool results.
+    #[serde(default, skip_serializing)]
+    pub kafka: Option<KafkaFields>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metrics: Option<Metrics>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -173,7 +193,14 @@ pub async fn run(p: &Profile, password: &str, r: &Request) -> Result<Vec<Item>, 
         || p.validation_error().is_some()
         || p.protect && r.write()
         || r.partition > i32::MAX as u32
-        || r.payload.len() > 1 << 20
+        || (r.kafka.is_some() && (p.driver != "kafka" || r.op != "publish" || !r.key.is_empty()))
+        || (r.binary && r.kafka.is_none())
+        || r.payload.len()
+            > if r.binary {
+                (1usize << 20).div_ceil(3) * 4
+            } else {
+                1 << 20
+            }
     {
         return Err(FAILED);
     }

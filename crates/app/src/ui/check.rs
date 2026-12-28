@@ -81,8 +81,7 @@ impl Check {
                     ui.add_sized(
                         vec2(width, 32.),
                         crate::ui::theme::entry(
-                            egui::TextEdit::singleline(&mut p.dm_keystore)
-                                .vertical_align(egui::Align::Center)
+                            crate::ui::theme::line_edit(&mut p.dm_keystore)
                                 .hint_text(super::placeholder(ui, ".keystore")),
                         ),
                     )
@@ -404,6 +403,7 @@ fn field(
                     })
                 };
                 let mut input = egui::TextEdit::singleline(buffer)
+                    .vertical_align(egui::Align::Center)
                     .id(id)
                     .password(masked)
                     .char_limit(if masked { 4096 } else { 253 })

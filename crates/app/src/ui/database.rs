@@ -412,7 +412,7 @@ fn catalog_find(ui: &mut Ui, id: egui::Id, term: &mut String, hint: &str) -> (bo
         .fixed_pos(ui.available_rect_before_wrap().right_top() - vec2(8., 34.))
         .movable(false)
         .show(ui.ctx(), |ui| {
-            theme::popup(ui).show(ui, |ui| {
+            theme::find_panel(ui).show(ui, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
@@ -662,6 +662,9 @@ impl Desktop {
             let writable = !p.protect && !b.target().protect;
             let mut find =
                 super::sql_grid::find(ui, id, v, &mut b.search, &mut b.field, &mut b.matches);
+            find.ansi_quotes = p.driver != "mysql";
+            let height = (ui.available_height() - footer).max(32.);
+            let scroll = scroll.max_height(height);
             find.viewport_height = Some(height);
             find.actions = Some(&mut b.actions);
             find.writable = writable;

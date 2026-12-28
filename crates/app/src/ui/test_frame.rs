@@ -12,7 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub(crate) struct Capture {
     device: Device,
     queue: Queue,
-    renderer: Renderer,
+    renderer: std::sync::Arc<egui::epaint::mutex::RwLock<Renderer>>,
 }
 impl Capture {
     const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
@@ -36,8 +36,12 @@ impl Capture {
                 ..Default::default()
             })
             .await?;
-        super::theme::glass::install(ctx, &device, &queue, Self::FORMAT, background);
-        let renderer = Renderer::new(&device, Self::FORMAT, Default::default());
+        let renderer = std::sync::Arc::new(egui::epaint::mutex::RwLock::new(Renderer::new(
+            &device,
+            Self::FORMAT,
+            Default::default(),
+        )));
+        super::theme::glass::install(ctx, &device, &queue, Self::FORMAT, &renderer, background);
         Ok(Self {
             device,
             queue,
@@ -68,13 +72,14 @@ impl Capture {
     ) -> Result<()> {
         for (id, delta) in &output.textures_delta.set {
             self.renderer
+                .write()
                 .update_texture(&self.device, &self.queue, *id, delta);
         }
         if render {
             self.draw(ctx, output, path)?;
         }
         for id in &output.textures_delta.free {
-            self.renderer.free_texture(id);
+            self.renderer.write().free_texture(id);
         }
         Ok(())
     }
@@ -111,9 +116,13 @@ impl Capture {
         let view = texture.create_view(&Default::default());
         let jobs = ctx.tessellate(output.shapes.clone(), pixels_per_point);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let commands =
-            self.renderer
-                .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
+        let commands = self.renderer.write().update_buffers(
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &jobs,
+            &screen,
+        );
         {
             let mut pass = encoder
                 .begin_render_pass(&RenderPassDescriptor {
@@ -129,7 +138,7 @@ impl Capture {
                     ..Default::default()
                 })
                 .forget_lifetime();
-            self.renderer.render(&mut pass, &jobs, &screen);
+            self.renderer.read().render(&mut pass, &jobs, &screen);
         }
         let Some(path) = path else {
             self.queue
@@ -172,4 +181,62 @@ impl Capture {
         image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8)?;
         Ok(())
     }
+}
+
+/// Compare the production font budget against the full device width.
+/// Check the first upload, new glyphs, DPI changes and a 4096px preview.
+#[test]
+#[ignore = "native GPU and FDSHELL_GLASS_PATH"]
+fn atlas_density_capture() -> Result<()> {
+    let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+    let rt = tokio::runtime::Runtime::new()?;
+    for compact in [false, true] {
+        let ctx = egui::Context::default();
+        crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+        super::theme::install(&ctx);
+        if compact {
+            ctx.add_plugin(crate::graphics::FontSheet::default());
+        }
+        let mut cap = Capture::new(&rt, &ctx)?;
+        let side = cap.device.limits().max_texture_dimension_2d as usize;
+        for (i, scale) in [1., 1.25, 1.5, 2., 1.].into_iter().enumerate() {
+            let mut raw = egui::RawInput {
+                max_texture_side: (i == 0).then_some(side),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(460., 105.),
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .ok_or("missing root viewport")?
+                .native_pixels_per_point = Some(scale);
+            let out = ctx.run(raw, |ctx| {
+                let w = ctx.fonts(|f| f.font_image_size()[0]);
+                assert_eq!(w, side.min(if compact { 4096 } else { 16384 }));
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.heading("数据库 · SQL / 消息队列");
+                    ui.label(format!("订单 {i}   已连接    2026-05-22 09:12:25.000"));
+                    ui.monospace("SELECT id, '上海' FROM orders WHERE id > 12;");
+                    let image = ctx.load_texture(
+                        "preview",
+                        egui::ColorImage::filled([4096, 1], egui::Color32::GREEN),
+                        Default::default(),
+                    );
+                    ui.image((image.id(), egui::vec2(390., 2.)));
+                });
+            });
+            let path = root.join(format!("sheet-{i}-{compact}.png"));
+            cap.push(&ctx, &out, Some(&path))?;
+            if compact {
+                let reference = root.join(format!("sheet-{i}-false.png"));
+                assert!(
+                    std::fs::read(reference)? == std::fs::read(&path)?,
+                    "DPI {scale}"
+                );
+            }
+        }
+    }
+    Ok(())
 }

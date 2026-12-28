@@ -165,8 +165,7 @@ impl ExpiryDialog {
             let input = ui.add_sized(
                 [column, HEIGHT],
                 crate::ui::theme::entry(
-                    egui::TextEdit::singleline(&mut self.duration)
-                        .vertical_align(egui::Align::Center)
+                    crate::ui::theme::line_edit(&mut self.duration)
                         .horizontal_align(egui::Align::Center)
                         .margin(egui::Margin::symmetric(4, 0))
                         // Never turn an invalid paste into a different, valid TTL by truncation.

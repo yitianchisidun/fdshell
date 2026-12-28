@@ -3,6 +3,122 @@ use super::*;
 use egui::{Align2, FontId, Rect, TextFormat, pos2, text::LayoutJob};
 use std::cell::RefCell;
 
+// Repainting a hovered button or stepping through a message must not rescan
+// the whole history. Keep one bounded index per tab. No message bodies are
+// retained, and a new sequence invalidates it even after a front eviction.
+#[derive(Default)]
+pub(super) struct Layout {
+    stamp: Option<(u64, usize, Option<u64>, Option<bool>)>,
+    topic: Topic,
+    field: scope::SearchField,
+    query: String,
+    pub(super) counts: [usize; 2],
+    pub(super) indices: Vec<usize>,
+    pub(super) offsets: Vec<f32>,
+    columns: usize,
+    gap: f32,
+}
+impl Layout {
+    pub(super) fn matches(&self, h: &History) -> bool {
+        self.stamp == Some((h.seq, h.rows.len(), h.paused, h.direction))
+            && self.topic == h.scope
+            && self.field == h.search_field
+            && self.query == h.search
+    }
+}
+
+impl History {
+    pub(super) fn layout_rows(&mut self, metrics: &Metrics, gap: f32) {
+        if !self.layout.matches(self) {
+            let mut layout = std::mem::take(&mut self.layout);
+            layout.stamp = Some((self.seq, self.rows.len(), self.paused, self.direction));
+            layout.field = self.search_field;
+            layout.query.clone_from(&self.search);
+            if layout.topic != self.scope {
+                layout.topic.clone_from(&self.scope);
+            }
+            layout.counts = [0, 0];
+            layout.indices.clear();
+            layout.offsets.clear();
+            for (i, r) in self.rows.iter().enumerate() {
+                if self.in_scope(r) {
+                    layout.counts[usize::from(r.out)] += 1;
+                    if self.direction.is_none_or(|out| r.out == out) {
+                        layout.indices.push(i);
+                    }
+                }
+            }
+            self.layout = layout;
+        }
+        let layout = &mut self.layout;
+        if layout.offsets.is_empty() || layout.columns != metrics.columns || layout.gap != gap {
+            layout.columns = metrics.columns;
+            layout.gap = gap;
+            layout.offsets.clear();
+            layout.offsets.push(0.);
+            let mut total = 0.;
+            for &i in &layout.indices {
+                total += self.rows[i].preview.height(metrics) + gap;
+                layout.offsets.push(total);
+            }
+        }
+    }
+}
+
+#[test]
+fn message_layout_tracks_filter_wrap_pause_and_eviction() {
+    let mut h = History::default();
+    let mut m = Metrics {
+        columns: 80,
+        size: 34.,
+        gutter: 43.,
+        limit: 600.,
+    };
+    let msg = |s: &str| Message {
+        topic: s.into(),
+        body: b"abcdefghij".to_vec(),
+        ..Default::default()
+    };
+    h.push(msg("a"), false);
+    h.push(msg("b"), true);
+    h.layout_rows(&m, 4.);
+    assert_eq!(h.layout.offsets, [0., 66., 132.]);
+    h.direction = Some(true);
+    h.layout_rows(&m, 4.);
+    assert_eq!(h.layout.indices, [1]);
+    assert_eq!(h.counts(), [1, 1]);
+    m.columns = 5;
+    h.layout_rows(&m, 2.);
+    assert_eq!(h.layout.offsets, [0., 84.]);
+    h.paused = Some(1);
+    h.layout_rows(&m, 2.);
+    assert_eq!(h.layout.offsets, [0.]);
+    assert_eq!(h.counts(), [1, 0]);
+    h.paused = None;
+    h.direction = None;
+    h.scope = Topic::Exact("b".into());
+    h.layout_rows(&m, 2.);
+    assert_eq!(h.layout.indices, [1]);
+    h.search = "j".into();
+    h.search_field = scope::SearchField::Key;
+    h.layout_rows(&m, 2.);
+    assert!(h.layout.indices.is_empty());
+    h.search.clear();
+    h.clear_visible();
+    h.scope = Topic::All;
+    for _ in 1..5000 {
+        h.push(msg("c"), true);
+    }
+    h.layout_rows(&m, 2.);
+    assert_eq!(h.counts(), [1, 4999]);
+    h.push(msg("d"), true);
+    h.layout_rows(&m, 2.);
+    assert_eq!(h.counts(), [0, 5000]);
+    h.search = "zzz".into();
+    h.layout_rows(&m, 2.);
+    assert!(h.layout.indices.is_empty());
+}
+
 // Keep a record and an intra-message offset so history eviction never moves
 // the reader. Only live arrivals at the tail use easing, never wheel input.
 #[derive(Default)]
@@ -15,8 +131,8 @@ impl Position {
     pub(super) fn target(
         &self,
         ui: &Ui,
-        rows: &[&Record],
-        offsets: &[f32],
+        rows: &VecDeque<Record>,
+        layout: &Layout,
         bottom: f32,
         reveal: bool,
         live: bool,
@@ -27,7 +143,8 @@ impl Position {
         if reveal {
             return bottom;
         }
-        let y = match rows.binary_search_by_key(&seq, |r| r.seq) {
+        let offsets = &layout.offsets;
+        let y = match layout.indices.binary_search_by_key(&seq, |&i| rows[i].seq) {
             Ok(i) => offsets[i] + local,
             Err(i) => offsets[i],
         }
@@ -46,14 +163,18 @@ impl Position {
 
     pub(super) fn track(
         &mut self,
-        rows: &[&Record],
-        offsets: &[f32],
+        rows: &VecDeque<Record>,
+        layout: &Layout,
         y: f32,
         target: f32,
         bottom: f32,
     ) {
+        let offsets = &layout.offsets;
         let i = offsets.partition_point(|top| *top <= y).saturating_sub(1);
-        self.anchor = rows.get(i).map(|r| (r.seq, y - offsets[i]));
+        self.anchor = layout
+            .indices
+            .get(i)
+            .map(|&idx| (rows[idx].seq, y - offsets[i]));
         self.following = y >= bottom - 0.5 || (self.following && (y - target).abs() < 0.01);
     }
 }
@@ -65,7 +186,7 @@ pub(super) struct Metrics {
     size: f32,
     gutter: f32,
     limit: f32,
-    columns: usize,
+    pub(super) columns: usize,
 }
 impl Metrics {
     pub(super) fn new(ui: &Ui) -> Self {
@@ -181,6 +302,22 @@ impl Preview {
         CHROME + count as f32 * LINE
     }
 
+    // Reuse the same soft wrap boundaries for display, scrolling and highlights.
+    pub(super) fn hit_center(&self, metrics: &Metrics, byte: usize) -> f32 {
+        let row = if self.indexed(metrics.columns) {
+            self.wrap
+                .borrow()
+                .starts
+                .partition_point(|&b| b as usize <= byte)
+                .saturating_sub(1)
+        } else {
+            self.text.as_bytes()[..byte]
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count()
+        };
+        32. + (row as f32 + 0.5) * LINE
+    }
     fn visible_text(&self, columns: usize, start: usize, end: usize) -> std::borrow::Cow<'_, str> {
         if !self.indexed(columns) {
             return self.text.as_str().into();
@@ -246,7 +383,13 @@ impl Record {
         let (rect, _) = ui.allocate_exact_size(self.badge_size(), egui::Sense::hover());
         self.badge(ui, rect);
     }
-    pub(super) fn row(&self, ui: &mut Ui, selected: bool, metrics: &Metrics) -> egui::Response {
+    pub(super) fn row(
+        &self,
+        ui: &mut Ui,
+        selected: bool,
+        metrics: &Metrics,
+        find: Option<&find::BodyFind>,
+    ) -> egui::Response {
         let p = theme::colors(ui);
         let m = &self.msg;
         let stamp = self.stamp();
@@ -409,7 +552,19 @@ impl Record {
             meta,
             p.muted,
         );
-        brush.galley(pos2(left, body_y + first as f32 * LINE), body, p.ink);
+        let pos = pos2(left, body_y + first as f32 * LINE);
+        if let Some(find) = find
+            && find.hits.len > 0
+        {
+            let wrap = self.preview.wrap.borrow();
+            let starts = if self.preview.indexed(columns) {
+                &wrap.starts[..]
+            } else {
+                &[]
+            };
+            find.paint(ui, &brush, pos, &body, starts, first);
+        }
+        brush.galley(pos, body, p.ink);
         let caption = format!(
             "{} · {} · {} · {} B · {}",
             self.label(),

@@ -306,7 +306,7 @@ fn prompt(ui: &mut Ui, c: &mut Console, db: &str) -> bool {
                 .color(super::hash::tones(ui).1),
         );
         let mut out = crate::ui::theme::entry(
-            egui::TextEdit::singleline(&mut *c.text)
+            crate::ui::theme::line_edit(&mut *c.text)
                 .id(id)
                 .font(egui::TextStyle::Monospace)
                 .char_limit(1025)

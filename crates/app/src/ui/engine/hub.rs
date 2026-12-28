@@ -648,13 +648,13 @@ impl Hub {
                     cols[0].add_sized(
                         vec2(cols[0].available_width(), theme::CONTROL),
                         crate::ui::theme::entry(
-                            TextEdit::singleline(&mut self.username).hint_text(l("用户名")),
+                            crate::ui::theme::line_edit(&mut self.username).hint_text(l("用户名")),
                         ),
                     );
                     cols[1].add_sized(
                         vec2(cols[1].available_width(), theme::CONTROL),
                         crate::ui::theme::entry(
-                            TextEdit::singleline(&mut *self.token)
+                            crate::ui::theme::line_edit(&mut *self.token)
                                 .password(true)
                                 .hint_text(l("访问令牌")),
                         ),
@@ -669,9 +669,8 @@ impl Hub {
                     ui.add_sized(
                         vec2(width, theme::CONTROL),
                         crate::ui::theme::entry(
-                            TextEdit::singleline(&mut self.image)
+                            crate::ui::theme::line_edit(&mut self.image)
                                 .desired_width(width)
-                                .vertical_align(Align::Center)
                                 .margin(Margin::symmetric(9, 0))
                                 .hint_text("nginx:alpine / registry.example.com/app:1.0"),
                         ),

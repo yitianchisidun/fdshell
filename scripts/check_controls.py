@@ -11,7 +11,7 @@ WIDGETS = re.compile(
     r"\b(?:ComboBox|Checkbox|CollapsingHeader|Modal|RadioButton|SelectableLabel|Slider|Button)::(?:new|from_\w+|selectable)\b"
     r"|\b(?:ui|col|slot|child)\s*\.\s*(?:button|small_button|selectable_label|selectable_value|checkbox|radio_value|radio|toggle_value|collapsing|text_edit_singleline|text_edit_multiline)\s*\("
 )
-EDITS = re.compile(r"\b(?:TextEdit::(?:singleline|multiline)|DragValue::new)\s*\(")
+EDITS = re.compile(r"\b(?:TextEdit::(?:singleline|multiline)|(?:crate::ui::)?theme::line_edit|DragValue::new)\s*\(")
 WRAPPED = re.compile(r"(?:entry|number|inline_number)\(\s*(?:egui::)?$|form_lines\(\s*ui,\s*(?:egui::)?$")
 # Editors supply their own cursor, scroll area, selection or syntax colouring.
 # Require frame(false) as well as a known owner. New forms must use theme::entry.
@@ -30,6 +30,9 @@ def inspect(name, source):
             continue  # QuietAction keeps native keyboard activation.
         yield match
     for match in EDITS.finditer(source):
+        if match[0].startswith("TextEdit::singleline") and name not in COMPOUND:
+            yield match
+            continue
         if WRAPPED.search(source[max(0, match.start()-240):match.start()]):
             continue
         if name in COMPOUND and match[0].startswith("TextEdit"):

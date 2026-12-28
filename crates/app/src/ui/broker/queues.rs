@@ -6,6 +6,7 @@ mod lab;
 mod panels;
 #[cfg(test)]
 mod publish_tests;
+mod replay;
 use crate::queue::{self, Item, Request};
 use tokio::sync::oneshot;
 
@@ -43,6 +44,7 @@ pub(crate) struct Workspace {
     read_tag: String,
     read_key: String,
     filter_draft: (String, String),
+    replay: Option<Box<replay::Draft>>,
     compose: bool,
     format: bool,
     valid_json: Option<bool>,
@@ -66,8 +68,7 @@ fn input(ui: &mut Ui, label: &str, value: &mut String, w: f32) -> bool {
     ui.add_sized(
         vec2(w, theme::CONTROL),
         crate::ui::theme::entry(
-            TextEdit::singleline(value)
-                .vertical_align(egui::Align::Center)
+            crate::ui::theme::line_edit(value)
                 .margin(egui::Margin::symmetric(9, 0))
                 .hint_text(label)
                 .char_limit(512),
@@ -76,22 +77,27 @@ fn input(ui: &mut Ui, label: &str, value: &mut String, w: f32) -> bool {
     .on_hover_text(label)
     .changed()
 }
+// Keep the first line aligned with a single-line code field at any
+// configured font size. Leave room for one over-limit character so the
+// validation path never sends a silently truncated payload.
+fn payload_edit<'a>(ui: &Ui, value: &'a mut String, limit: usize) -> impl egui::Widget + 'a {
+    let line = ui.text_style_height(&egui::TextStyle::Monospace);
+    let pad = ((theme::CONTROL - line) * 0.5).round().max(0.) as i8;
+    theme::entry(
+        TextEdit::multiline(value)
+            .desired_rows(1)
+            .margin(egui::Margin::symmetric(9, pad))
+            .font(egui::TextStyle::Monospace)
+            .char_limit(limit + 1),
+    )
+}
 fn icon(ui: &mut Ui, name: &str, title: &str) -> bool {
     icon_button(ui, name, l(title), vec2(28., 28.)).clicked()
 }
 // Reserve the translated button width before a horizontal_wrapped row positions it.
 // A nested add_enabled_ui alone inherits the remaining width, then overflows it.
 fn primary_action(ui: &mut Ui, text: &str, enabled: bool) -> bool {
-    let width = ui
-        .painter()
-        .layout_no_wrap(
-            text.into(),
-            egui::FontId::proportional(theme::BODY),
-            ui.visuals().text_color(),
-        )
-        .size()
-        .x
-        + 32.;
+    let width = crate::ui::controls::action_width(ui, text, Role::Primary);
     ui.allocate_ui_with_layout(
         vec2(width, theme::CONTROL),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -129,6 +135,7 @@ impl Workspace {
     pub(crate) fn live(&self) -> bool {
         self.pending.is_some()
             || self.confirm.is_some()
+            || self.replay.is_some()
             || !self.drafts.is_empty()
             || (!self.request.payload.is_empty() && self.request.payload != TEMPLATE)
     }
@@ -137,6 +144,19 @@ impl Workspace {
             return;
         }
         // Recheck the final bytes, including any edits in the button frame.
+        if op == "publish"
+            && let Some(draft) = self.replay.as_ref()
+        {
+            if p.protect || p.driver != "kafka" || draft.target != self.request.target {
+                return;
+            }
+            if let Some(request) = draft.request() {
+                self.dispatch(ui, p, rt, request);
+            } else {
+                self.error = "格式无效";
+            }
+            return;
+        }
         if op == "publish" {
             self.valid_json = None;
             if !self.valid_payload() {
@@ -260,6 +280,7 @@ impl Workspace {
                     let sent = req.op == "publish";
                     if !sent {
                         self.history = History {
+                            search_field: self.history.search_field,
                             // Never hide the one message just removed by an explicit ACK.
                             search: if req.op == "ack" {
                                 String::new()
@@ -332,7 +353,7 @@ impl Workspace {
             properties.push((l("位点").to_owned(), item.offset.to_string()));
             properties.push(("Broker".into(), self.request.broker.clone()));
         }
-        if !(self.rabbit() && sent && !item.info.is_empty()) {
+        if item.kafka.is_none() && !(self.rabbit() && sent && !item.info.is_empty()) {
             properties.push((
                 if self.rabbit() { "Routing key" } else { "Key" }.into(),
                 item.key.clone(),
@@ -349,6 +370,15 @@ impl Workspace {
             .into(),
             item.info.clone(),
         ));
+        let packet = item.kafka.map(|fields| {
+            Box::new(Packet {
+                target: item.name.clone(),
+                partition: item.partition,
+                offset: item.offset,
+                null_body: item.body.is_none(),
+                fields,
+            })
+        });
         let mut topic = item.name;
         if !self.rabbit() && item.partition >= 0 {
             topic += &format!("  ·  {}  /  {}", item.partition, item.offset);
@@ -370,7 +400,7 @@ impl Workspace {
             self.error = "格式无效";
             return;
         };
-        self.history.push(
+        self.history.push_with_packet(
             Message {
                 topic,
                 body,
@@ -379,6 +409,7 @@ impl Workspace {
                 ..Default::default()
             },
             sent,
+            packet,
         );
         if item.time > 0
             && let Some(last) = self.history.rows.back_mut()
@@ -393,6 +424,11 @@ impl Workspace {
     fn switch(&mut self, target: String) -> bool {
         if target == self.request.target {
             return true;
+        }
+        if self.replay.is_some() {
+            self.error = "请先关闭复现草稿，再切换主题。";
+            self.compose = true;
+            return false;
         }
         // Test the final size before moving either draft. Opening a saved
         // destination frees its slot even when the cache is full.
@@ -501,8 +537,7 @@ impl Workspace {
                         ui.add_sized(
                             vec2(145., theme::CONTROL),
                             crate::ui::theme::entry(
-                                TextEdit::singleline(&mut *self.password)
-                                    .vertical_align(egui::Align::Center)
+                                crate::ui::theme::line_edit(&mut *self.password)
                                     .margin(egui::Margin::symmetric(9, 0))
                                     .password(true)
                                     .hint_text(l("密码")),
@@ -788,6 +823,22 @@ impl Workspace {
         }
     }
 
+    fn message_search(&mut self, ui: &mut Ui, kafka: bool, reserve: f32) {
+        if kafka {
+            self.history.search_field.picker(ui);
+        }
+        let w = (ui.available_width() - reserve).clamp(65., 340.);
+        ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
+            search_box(
+                ui,
+                &mut self.history.search,
+                l("搜索消息"),
+                "",
+                theme::CONTROL,
+            );
+        });
+    }
+
     fn console(&mut self, ui: &mut Ui, p: &Profile, rt: &Runtime, blocked: bool) {
         let rabbit = self.rabbit();
         let mut cmd = "";
@@ -908,67 +959,77 @@ impl Workspace {
             self.rabbit_snapshot(ui);
         }
         ui.separator();
-        control_row(ui, |ui| {
-            let w = (ui.available_width()
-                - if self.history.current().is_some() {
-                    242.
+        self.history.reconcile();
+        if !self.history.find_bar(ui) {
+            let kafka_search = p.driver == "kafka";
+            let stacked =
+                (kafka_search && ui.available_width() < 540.) || ui.available_width() < 370.;
+            if stacked {
+                control_row(ui, |ui| self.message_search(ui, kafka_search, 0.));
+            }
+            control_row(ui, |ui| {
+                let reserve = if self.history.current().is_some() {
+                    278.
                 } else {
                     132.
-                })
-            .clamp(65., 340.);
-            ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
-                search_box(
-                    ui,
-                    &mut self.history.search,
-                    l("搜索消息"),
-                    "",
-                    theme::CONTROL,
-                );
-            });
-            self.history.reconcile();
-            if let Some(r) = self.history.current() {
-                panels::inspect(ui, r);
-                if icon(ui, "copy", "复制") {
-                    ui.ctx().copy_text(
-                        String::from_utf8(r.msg.body.clone())
-                            .unwrap_or_else(|_| STANDARD.encode(&r.msg.body)),
-                    );
+                };
+                if !stacked {
+                    self.message_search(ui, kafka_search, reserve);
                 }
-                if !p.protect
-                    && !r.preview.binary
-                    && icon(ui, "paste", "填入发布区")
-                    && let Ok(body) = std::str::from_utf8(&r.msg.body)
-                {
-                    self.request.payload = body.to_owned();
-                    self.format = serde_json::from_str::<serde_json::Value>(body).is_ok();
-                    self.valid_json = Some(self.format);
-                    self.compose = true;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !p.protect
-                    && action(
+                self.history.reconcile();
+                self.history.find_button(ui);
+                if let Some(r) = self.history.current() {
+                    if let Some(draft) = panels::inspect(
                         ui,
-                        l(if self.compose {
-                            "收起发布区"
-                        } else {
-                            "写消息"
-                        }),
-                        Role::SubtleIcon(if self.compose { "collapse" } else { "publish" }),
-                    )
-                    .clicked()
-                {
-                    self.compose = !self.compose;
+                        r,
+                        !p.protect && !blocked && self.replay.is_none() && p.driver == "kafka",
+                    ) {
+                        self.replay = Some(Box::new(draft));
+                        self.compose = true;
+                    }
+                    if icon(ui, "copy", "复制") {
+                        ui.ctx().copy_text(
+                            String::from_utf8(r.msg.body.clone())
+                                .unwrap_or_else(|_| STANDARD.encode(&r.msg.body)),
+                        );
+                    }
+                    if !p.protect
+                        && self.replay.is_none()
+                        && !r.preview.binary
+                        && icon(ui, "paste", "填入发布区")
+                        && let Ok(body) = std::str::from_utf8(&r.msg.body)
+                    {
+                        self.request.payload = body.to_owned();
+                        self.format = serde_json::from_str::<serde_json::Value>(body).is_ok();
+                        self.valid_json = Some(self.format);
+                        self.compose = true;
+                    }
                 }
-                let total = self.history.rows.len();
-                if self.history.search.is_empty() {
-                    ui.caption(total.to_string());
-                } else {
-                    let visible: usize = self.history.counts().iter().sum();
-                    ui.caption(format!("{visible}/{total}"));
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !p.protect
+                        && action(
+                            ui,
+                            l(if self.compose {
+                                "收起发布区"
+                            } else {
+                                "写消息"
+                            }),
+                            Role::SubtleIcon(if self.compose { "collapse" } else { "publish" }),
+                        )
+                        .clicked()
+                    {
+                        self.compose = !self.compose;
+                    }
+                    let total = self.history.rows.len();
+                    if self.history.search.is_empty() {
+                        ui.caption(total.to_string());
+                    } else {
+                        let visible: usize = self.history.counts().iter().sum();
+                        ui.caption(format!("{visible}/{total}"));
+                    }
+                });
             });
-        });
+        }
         let area = ui.available_rect_before_wrap();
         let mut log = area;
         if self.compose && !p.protect {
@@ -994,6 +1055,17 @@ impl Workspace {
                     .id_salt("queue-payload")
                     .show(ui, |ui| {
                         ui.add_enabled_ui(!blocked, |ui| {
+                            if let Some(draft) = &mut self.replay {
+                                match draft.editor(ui, editor.height()) {
+                                    replay::Intent::Close => {
+                                        self.replay = None;
+                                        self.error = "";
+                                    }
+                                    replay::Intent::Publish => cmd = "publish",
+                                    replay::Intent::None => {}
+                                }
+                                return;
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 if rabbit {
                                     input(ui, "Exchange", &mut self.request.exchange, 136.);
@@ -1073,14 +1145,7 @@ impl Workspace {
                             if ui
                                 .add_sized(
                                     vec2(ui.available_width(), (editor.height() - 54.).max(68.)),
-                                    crate::ui::theme::entry(
-                                        TextEdit::multiline(&mut self.request.payload)
-                                            .margin(9)
-                                            .font(egui::TextStyle::Monospace)
-                                            // Keep an overflow character: truncating ASCII
-                                            // exactly at the wire limit could send a prefix.
-                                            .char_limit(PAYLOAD_BYTES + 1),
-                                    ),
+                                    payload_edit(ui, &mut self.request.payload, PAYLOAD_BYTES),
                                 )
                                 .changed()
                             {

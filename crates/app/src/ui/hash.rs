@@ -194,7 +194,7 @@ fn line(
         let id = ui.id().with(("hash-input", index));
         let mut layout = super::value_format::layout;
         let edit = crate::ui::theme::entry(
-            egui::TextEdit::singleline(&mut *d.text)
+            crate::ui::theme::line_edit(&mut *d.text)
                 .id(id)
                 .layouter(&mut layout)
                 .font(font)

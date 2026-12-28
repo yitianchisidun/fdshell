@@ -89,6 +89,8 @@ pub(super) fn overview(ui: &mut Ui, counts: &[usize; 5], current: &mut usize) {
 }
 #[derive(Default)]
 pub(super) struct Logs {
+    pub(super) held: bool,
+    latest: bool,
     query: String,
     issues: bool,
     matches: crate::search::Rows<bool>,
@@ -134,13 +136,22 @@ impl Logs {
         })
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, text: &str) {
+    pub(super) fn resume(&mut self) {
+        self.held = false;
+        self.latest = true;
+    }
+    pub(super) fn show(&mut self, ui: &mut Ui, text: &str, follow: bool) {
+        let mut searching = false;
         ui.horizontal_wrapped(|ui| {
             ui.allocate_ui(vec2((ui.available_width() - 154.).max(134.), 28.), |ui| {
-                search_box(ui, &mut self.query, l("搜索日志"), "", 28.)
+                searching = search_box(ui, &mut self.query, l("搜索日志"), "", 28.).changed()
             });
-            theme::checkbox(ui, &mut self.issues, l("仅警告和错误"));
+            searching |= theme::checkbox(ui, &mut self.issues, l("仅警告和错误")).changed();
         });
+        // A tail snapshot can change every row without moving the scrollbar.
+        if follow && searching {
+            self.held = true;
+        }
         self.filter(text);
         let pal = theme::colors(ui);
         let count = self.lines.len();
@@ -165,10 +176,11 @@ impl Logs {
             ui.caption(l("暂无数据"));
             return;
         }
-        ScrollArea::vertical()
+        let latest = std::mem::take(&mut self.latest);
+        let view = ScrollArea::vertical()
             .id_salt("docker-log")
             .auto_shrink([false, true])
-            .stick_to_bottom(self.query.is_empty())
+            .stick_to_bottom(!self.held && (follow || self.query.is_empty()))
             .show(ui, |ui| {
                 for &i in rows {
                     let n = i + 1;
@@ -190,7 +202,19 @@ impl Logs {
                         );
                     });
                 }
+                if latest {
+                    ui.scroll_to_cursor_animation(
+                        Some(Align::BOTTOM),
+                        egui::style::ScrollAnimation::none(),
+                    );
+                }
             });
+        if follow
+            && !latest
+            && view.content_size.y - view.inner_rect.height() - view.state.offset.y > 1.
+        {
+            self.held = true;
+        }
     }
 }
 // Parse argv only. No implicit shell, variable expansion, pipes or redirects.
@@ -311,4 +335,55 @@ fn exec_uses_argv_without_implicit_shell() {
         Some(r#"["busybox","df","-h"]"#)
     );
     assert!(argv("echo 'open").is_none() && argv("[]").is_none() && argv("  ").is_none());
+}
+
+// A rotating tail can have the same length on every poll.
+#[test]
+fn reading_history_freezes_the_snapshot_and_rejects_late_replies() {
+    let ctx = crate::ui::ops_lab::scene();
+    let mut w = Workspace {
+        follow: true,
+        ..Default::default()
+    };
+    let numbered = |start| {
+        (start..start + 200)
+            .map(|i| format!("event {i:04}\n"))
+            .collect::<String>()
+    };
+    w.record_detail("logs", numbered(1));
+    let show = |w: &mut Workspace, events| {
+        crate::ui::ops_lab::frame(&ctx, events, |ui| w.logs.show(ui, &w.content, w.follow));
+    };
+    for _ in 0..4 {
+        show(&mut w, vec![]);
+    }
+    assert!(!w.logs.held);
+    show(
+        &mut w,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(160., 210.)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0., 260.),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..20 {
+        show(&mut w, vec![]);
+    }
+    assert!(w.logs.held);
+    for i in 2..=4 {
+        w.record_detail("logs", numbered(i));
+        assert_eq!(w.content, numbered(1));
+    }
+    w.logs.resume();
+    w.record_detail("logs", numbered(5));
+    for _ in 0..6 {
+        show(&mut w, vec![]);
+    }
+    assert!(!w.logs.held);
+    assert_eq!(w.content, numbered(5));
+    w.select("other".into());
+    assert!(!w.logs.held && w.content.is_empty());
 }

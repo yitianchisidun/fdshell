@@ -44,18 +44,73 @@ fn trend_cache_tracks_pause_clear_and_message_direction() {
     assert_eq!(history.trend.values, [202.]);
 }
 
+// Topics are immutable within a record. An append changes the sequence even
+// when eviction keeps the row count constant. A selective clear changes len.
+// Retain only the first row index and count per topic, never payloads or names.
+#[derive(Default)]
+pub(super) struct TopicCounts {
+    stamp: Option<(u64, usize, Option<u64>)>,
+    entries: Vec<(usize, usize)>,
+}
+
+impl TopicCounts {
+    fn update(&mut self, rows: &VecDeque<Record>, seq: u64, paused: Option<u64>) {
+        let stamp = Some((seq, rows.len(), paused));
+        if self.stamp == stamp {
+            return;
+        }
+        let mut counts = BTreeMap::new();
+        for (i, r) in rows.iter().enumerate() {
+            if paused.is_some_and(|end| r.seq > end) {
+                break;
+            }
+            counts.entry(r.msg.topic.as_str()).or_insert((i, 0)).1 += 1;
+        }
+        self.entries.clear();
+        self.entries.extend(counts.into_values());
+        self.stamp = stamp;
+    }
+}
+
+#[test]
+fn topic_counts_track_pause_clear_and_rolling_history() {
+    let mut h = History::default();
+    let msg = |name: &str| Message {
+        topic: name.into(),
+        ..Default::default()
+    };
+    let check = |h: &mut History, expected: &[(usize, usize)]| {
+        h.topic_counts.update(&h.rows, h.seq, h.paused);
+        assert_eq!(h.topic_counts.entries, expected);
+    };
+    h.push(msg("b"), true);
+    h.push(msg("a"), false);
+    h.push(msg("a"), false);
+    check(&mut h, &[(1, 2), (0, 1)]);
+    h.paused = Some(2);
+    check(&mut h, &[(1, 1), (0, 1)]);
+    h.direction = Some(true);
+    h.clear_visible();
+    check(&mut h, &[(0, 1)]);
+    h.paused = None;
+    check(&mut h, &[(0, 2)]);
+    for _ in 2..5000 {
+        h.push(msg("b"), true);
+    }
+    check(&mut h, &[(0, 2), (2, 4998)]);
+    h.push(msg("b"), true);
+    check(&mut h, &[(0, 1), (1, 4999)]);
+    check(&mut h, &[(0, 1), (1, 4999)]);
+}
+
 impl History {
     pub(super) fn topic_tree(&mut self, ui: &mut Ui) -> Option<Topic> {
-        let mut counts = BTreeMap::<&str, usize>::new();
-        for r in &self.rows {
-            if self.paused.is_none_or(|n| r.seq <= n) {
-                *counts.entry(&r.msg.topic).or_default() += 1;
-            }
-        }
+        self.topic_counts.update(&self.rows, self.seq, self.paused);
         // Flat visual rows prevent recursion on very deep, untrusted topics.
         let mut entries = Vec::new();
         let mut last = "";
-        for (name, n) in counts {
+        for &(index, n) in &self.topic_counts.entries {
+            let name = self.rows[index].msg.topic.as_str();
             let mut start = 0;
             let mut depth = 0;
             let mut hidden = false;

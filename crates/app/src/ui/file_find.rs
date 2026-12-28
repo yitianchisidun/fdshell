@@ -111,7 +111,7 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
         .movable(false)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
-            super::theme::popup(ui).show(ui, |ui| {
+            super::theme::find_panel(ui).show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(4., 5.);
                 ui.horizontal(|ui| {
@@ -171,7 +171,7 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
                 if f.replace && writable {
                     ui.horizontal(|ui| {
                         ui.add(crate::ui::theme::entry(
-                            egui::TextEdit::singleline(&mut f.replacement)
+                            crate::ui::theme::line_edit(&mut f.replacement)
                                 .id(replacement_id)
                                 .char_limit(2048)
                                 .desired_width((width - 196.).max(60.))

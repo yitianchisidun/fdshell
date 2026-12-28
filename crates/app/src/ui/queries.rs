@@ -9,7 +9,7 @@ use crate::{
     model::Book,
     query::{self, Document, Draft, Workspace},
 };
-use egui::{Align, Key, Layout, Modifiers, Ui, vec2};
+use egui::{Align, Layout, Ui, vec2};
 
 pub(super) enum Command {
     New(u64, Option<Table>, bool),
@@ -86,6 +86,8 @@ impl Desktop {
                 return true;
             }
             self.studio.structures.remove(&key);
+            self.studio.objects.editors.remove(&key);
+            w.alternate.remove(&key);
             self.shell.tabs.close(Tab::Query(key));
             if w.active == Some(key) {
                 w.active = None;
@@ -190,7 +192,7 @@ impl Desktop {
         }
     }
     pub(super) fn focus_query(&mut self, key: u64) {
-        let Some(d) = self.queries.open.get_mut(&key) else {
+        let Some(d) = self.queries.visit(key) else {
             return;
         };
         let owner = d.doc.owner;
@@ -235,6 +237,7 @@ impl Desktop {
         let mut target = base.target().clone();
         if database == target.database {
             d.retarget(&target);
+            self.shell.tabs.invalidate_filter();
             w.alternate.remove(&key);
             return;
         }
@@ -248,6 +251,7 @@ impl Desktop {
             return;
         }
         target.database = database;
+        w.pending_tasks.insert(key);
         d.switching = Some(crate::task::Task::start(
             &self.runtime,
             ctx,
@@ -265,7 +269,11 @@ impl Desktop {
     }
     pub(crate) fn poll_queries(&mut self, ctx: &egui::Context) {
         let w = &mut self.queries;
-        for d in w.open.values_mut() {
+        w.alternate.retain(|key, _| w.open.contains_key(key));
+        w.pending_tasks.retain(|&key| {
+            let Some(d) = w.open.get_mut(&key) else {
+                return false;
+            };
             if let Some(result) = d.insert.as_mut().and_then(crate::task::Task::poll) {
                 d.insert = None;
                 d.busy = false;
@@ -280,20 +288,19 @@ impl Desktop {
                 }
                 ctx.request_repaint();
             }
-        }
-        w.alternate.retain(|key, _| w.open.contains_key(key));
-        for (&key, d) in &mut w.open {
             if let Some(result) = d.switching.as_mut().and_then(crate::task::Task::poll) {
                 d.switching = None;
                 match result {
                     Ok(b) => {
                         d.retarget(b.target());
+                        self.shell.tabs.invalidate_filter();
                         w.alternate.insert(key, b);
                     }
                     Err(msg) => d.notice = Some(msg),
                 }
             }
-        }
+            d.switching.is_some() || d.insert.is_some()
+        });
         for b in w.alternate.values_mut() {
             let _ = b.poll(ctx);
         }
@@ -317,6 +324,9 @@ impl Desktop {
                     Ok(v) => {
                         d.view = Some(query::Results::new(&v));
                         d.result = Some(v);
+                        if w.active != Some(key) {
+                            d.park_result(&mut Default::default());
+                        }
                         d.error = None;
                     }
                     Err(e) => {
@@ -351,6 +361,7 @@ impl Desktop {
     pub(in crate::ui) fn dismiss_query(&mut self, key: u64) {
         self.studio.structures.remove(&key);
         self.studio.objects.editors.remove(&key);
+        self.queries.alternate.remove(&key);
         self.queries.open.remove(&key);
         self.shell.tabs.close(Tab::Query(key));
         if self.queries.active == Some(key) {
@@ -446,7 +457,7 @@ impl Desktop {
         let Some(d) = self.queries.open.get_mut(&key) else {
             return;
         };
-        let Some(p) = self.book.profiles.iter().find(|p| p.id == d.doc.owner) else {
+        let Some(p) = self.shell.profile(&self.book, d.doc.owner) else {
             return;
         };
         let protected = p.protect;
@@ -704,6 +715,7 @@ impl Desktop {
                 d.risk = None;
                 d.busy = true;
                 d.started = Some(std::time::Instant::now());
+                self.queries.pending_tasks.insert(key);
                 d.insert = Some(crate::task::Task::start(
                     &self.runtime,
                     ui.ctx(),
@@ -807,20 +819,7 @@ fn database_picker(
             ui.set_width(inner);
             ui.spacing_mut().item_spacing.y = 3.;
             let search_id = id.with("search");
-            let (direction, enter) = if ui.memory(|m| m.has_focus(search_id)) {
-                ui.input_mut(|i| {
-                    let direction = if i.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                        -1
-                    } else if i.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                        1
-                    } else {
-                        0
-                    };
-                    (direction, i.consume_key(Modifiers::NONE, Key::Enter))
-                })
-            } else {
-                (0, false)
-            };
+            let (direction, enter) = super::picker_keys(ui, search_id);
             let search = super::search_input(
                 ui,
                 search_id,
@@ -1249,6 +1248,7 @@ fn editor(
         }
         view.page = view.page.min(pages - 1);
         let start = view.page * size;
+        find.ansi_quotes = p.driver != "mysql";
         find.search_offset = start;
         find.actions = Some(&mut view.selection);
         let end = (start + size).min(count);
@@ -1413,6 +1413,44 @@ pub(super) mod tests {
             &[("field_0", Secondary), (l("复制字段名"), Primary)],
         );
         assert_eq!(copied, ["field_0"]);
+        let mut v = v;
+        v.columns.truncate(3);
+        v.columns[1].0 = "select".into();
+        v.columns[2].0 = "a\"b\x60c".into();
+        for (label, ansi, expected) in [
+            (
+                "复制全部列名 · SQL",
+                false,
+                "\x60field_0\x60, \x60select\x60, \x60a\"b\x60\x60c\x60",
+            ),
+            (
+                "复制全部列名 · SQL",
+                true,
+                "\"field_0\", \"select\", \"a\"\"b\x60c\"",
+            ),
+            (
+                "复制全部列名 · JSON",
+                false,
+                "[\"field_0\",\"select\",\"a\\\"b\x60c\"]",
+            ),
+        ] {
+            let copied = click_labels(
+                |ui| {
+                    let mut grid = super::super::sql_grid::Grid::default();
+                    grid.ansi_quotes = ansi;
+                    super::super::sql_grid::draw(
+                        ui,
+                        egui::ScrollArea::both(),
+                        &v,
+                        &[],
+                        0,
+                        &mut grid,
+                    );
+                },
+                &[("field_0", Secondary), (l(label), Primary)],
+            );
+            assert_eq!(copied, [expected]);
+        }
         Ok(())
     }
     #[test]

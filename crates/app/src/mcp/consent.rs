@@ -28,6 +28,7 @@ pub enum Scope {
     QueueRead,
     Requeue,
     Snapshot,
+    Directory,
     Inspect,
     Query,
     Update,
@@ -62,6 +63,7 @@ impl Scope {
             Self::QueueRead => "读取消息",
             Self::Requeue => "取出并重新入队",
             Self::Snapshot => "桌面摘要",
+            Self::Directory => "读取已加载的库名或模式名",
             Self::Inspect => "连接诊断",
             Self::Query => "查询数据",
             Self::Update => "条件更新单个字段",
@@ -113,15 +115,14 @@ pub(super) fn scope(tool: &super::providers::Tool, line: &str) -> Option<Scope> 
 }
 pub fn options(p: &crate::Profile) -> Vec<Scope> {
     // An audit label alone must never grant a new driver desktop snapshots.
-    let mut all = if p.mcp_access
-        && matches!(
-            p.driver.as_str(),
-            "ssh" | "mysql" | "postgres" | "dm" | "redis"
-        ) {
+    let mut all = if p.mcp_access && super::providers::snapshot_tool(&p.driver).is_some() {
         vec![Scope::Snapshot]
     } else {
         Vec::new()
     };
+    if p.mcp_access && !p.tls && matches!(p.driver.as_str(), "postgres" | "mysql" | "dm") {
+        all.push(Scope::Directory);
+    }
     for t in super::providers::TOOLS.iter().filter(|t| t.eligible(p)) {
         if t.name == EXEC {
             all.extend(t.presets().map(Scope::Command));
@@ -402,7 +403,7 @@ mod tests {
             vec![Scope::Snapshot, Scope::Inspect, Scope::Query]
         );
         dm.tls = false;
-        assert_eq!(options(&dm), vec![Scope::Snapshot]);
+        assert_eq!(options(&dm), vec![Scope::Snapshot, Scope::Directory]);
         dm.mcp_access = false;
         assert!(options(&dm).is_empty());
         let mut disabled = target("mysql", false);
@@ -434,6 +435,8 @@ mod tests {
                     options(&p),
                     if driver == "mqtt" {
                         vec![]
+                    } else if driver != "redis" {
+                        vec![Scope::Snapshot, Scope::Directory]
                     } else {
                         vec![Scope::Snapshot]
                     }

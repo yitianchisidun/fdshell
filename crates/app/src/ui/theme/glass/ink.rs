@@ -3,10 +3,6 @@
 use crate::egui::{Pos2, Rect, Shape, Vec2, epaint::ClippedShape, vec2};
 use std::sync::Arc;
 
-/// The offscreen renderer is private to the lens. Never register a user
-/// texture with the main renderer or retain text from unrelated workspaces.
-pub(super) const SOURCE: crate::egui::TextureId = crate::egui::TextureId::User(1);
-
 /// Avoid replacing the environment or warning colour with the selection tint.
 pub(super) fn ordinary(t: &crate::egui::epaint::TextShape, p: &super::super::Palette) -> bool {
     let c = t
@@ -79,7 +75,6 @@ pub(super) fn segment_plane(
                         v.color = title;
                     }
                 }
-                mesh.texture_id = SOURCE;
             }
             Shape::Mesh(m) if m.vertices.len() == 4 && marks.contains(&m.texture_id) => {
                 mesh = (**m).clone()
@@ -143,7 +138,6 @@ pub(super) fn light_field(
                 if t.angle == 0. && t.galley.rows.len() == 1 && t.galley.num_vertices <= 512 =>
             {
                 tess.tessellate_text(t, &mut mesh);
-                mesh.texture_id = SOURCE;
             }
             Shape::Mesh(m)
                 if m.vertices.len() == 4

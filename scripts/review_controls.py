@@ -131,7 +131,7 @@ figure{margin:22px 0}article{overflow:auto;text-align:center;border:1px solid va
 img{display:block;max-width:100%;margin:10px auto}article.full img{max-width:none}
 input[type=range]{width:100%;margin:14px 0}figcaption,small{font-variant-numeric:tabular-nums;color:light-dark(#595962,#bbb)}
 </style>
-<main><header><h1>fdshell　视觉核对</h1><small>0.1.62　·　原生 GPU 画面　　<a href="controls.json">组件清单</a>　<a href="sha256.json">文件校验</a></small></header>
+<main><header><h1>fdshell　视觉核对</h1><small>0.1.63　·　原生 GPU 画面　　<a href="controls.json">组件清单</a>　<a href="sha256.json">文件校验</a></small></header>
 <nav><select id="group" aria-label="组件"></select>
 <button id="prev">← 上一帧</button><button id="next">下一帧 →</button>
 <button id="scale">原始尺寸</button><span id="position"></span></nav>

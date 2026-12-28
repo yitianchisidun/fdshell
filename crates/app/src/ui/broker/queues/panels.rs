@@ -3,7 +3,7 @@ use super::*;
 use crate::ui::local_time;
 use egui::{Align, Layout};
 
-fn panel(
+pub(super) fn panel(
     anchor: &egui::Response,
     ui: &Ui,
     title: &str,
@@ -23,33 +23,33 @@ fn panel(
     {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(anchor));
     }
-    egui::Popup::from_toggle_button_response(anchor)
-        .layout(Layout::top_down(Align::Min))
-        .frame(theme::popup(ui).inner_margin(14))
-        .gap(6.)
-        .width(width + 28.)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing = vec2(7., 7.);
-            ui.spacing_mut().interact_size.y = 24.;
-            egui::ScrollArea::vertical()
-                .id_salt(anchor.id)
-                .min_scrolled_height(height.max(110.))
-                .max_height(height.max(110.))
-                .show(ui, |ui| {
-                    control_row(ui, |ui| {
-                        ui.strong(title);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon(ui, "dismiss", "关闭") {
-                                ui.close();
-                            }
-                        });
+    theme::anchored_panel(
+        ui,
+        egui::Popup::from_toggle_button_response(anchor),
+        anchor.rect,
+        width,
+    )
+    .show(|ui| {
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = vec2(7., 7.);
+        ui.spacing_mut().interact_size.y = 24.;
+        egui::ScrollArea::vertical()
+            .id_salt(anchor.id)
+            .min_scrolled_height(height.max(110.))
+            .max_height(height.max(110.))
+            .show(ui, |ui| {
+                control_row(ui, |ui| {
+                    ui.strong(title);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon(ui, "dismiss", "关闭") {
+                            ui.close();
+                        }
                     });
-                    ui.separator();
-                    contents(ui);
                 });
-        });
+                ui.separator();
+                contents(ui);
+            });
+    });
 }
 fn footer(ui: &mut Ui, enabled: bool, title: &str) -> bool {
     let mut apply = false;
@@ -289,17 +289,28 @@ impl Workspace {
         });
     }
 }
-pub(super) fn inspect(ui: &mut Ui, r: &Record) {
+pub(super) fn inspect(ui: &mut Ui, r: &Record, writable: bool) -> Option<replay::Draft> {
+    let mut draft = None;
     let anchor = icon_button(ui, "mqtt-details", l("消息详情"), vec2(28., 28.));
-    panel(&anchor, ui, l("消息详情"), 360., |ui| {
-        details::value(ui, l("时间"), &local_time::format(r.time, true, true));
-        details::value(ui, l("大小"), &format!("{} B", r.msg.body.len()));
-        for (k, v) in &r.msg.properties {
-            if !v.is_empty() {
-                details::value(ui, k, v);
+    panel(
+        &anchor,
+        ui,
+        l("消息详情"),
+        if r.packet.is_some() { 420. } else { 360. },
+        |ui| {
+            details::value(ui, l("时间"), &local_time::format(r.time, true, true));
+            details::value(ui, l("大小"), &format!("{} B", r.msg.body.len()));
+            for (k, v) in &r.msg.properties {
+                if !v.is_empty() {
+                    details::value(ui, k, v);
+                }
             }
-        }
-    });
+            if let Some(packet) = r.packet.as_ref() {
+                draft = replay::inspect(ui, packet, &r.msg.body, writable);
+            }
+        },
+    );
+    draft
 }
 
 #[test]

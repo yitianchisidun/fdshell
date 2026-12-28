@@ -4,6 +4,7 @@ mod bulk;
 mod ddl;
 pub(in crate::catalog) mod precision;
 pub(super) use precision::pg_scale;
+mod pg_export;
 mod rows;
 mod script;
 pub(in crate::catalog) mod wire;
@@ -335,24 +336,23 @@ async fn write_table(
             Dialect::Mysql
         };
         let mut encoder = Encoder::new(cols, plan.json, dialect, start)?;
-        macro_rules! stream {
-            ($c:expr) => {{
-                let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch($c);
-                while let Some(row) = rows.try_next().await.map_err(failure)? {
-                    let line =
-                        encoder.row(|i| row.try_get::<Option<&str>, _>(i).map_err(|_| FORMAT))?;
-                    writer.write_all(line).await.map_err(|_| FILE)?;
-                    if count % 512 == 511 {
-                        tokio::task::yield_now().await;
-                    }
-                    count += 1;
-                }
-            }};
-        }
-        match link {
+        // This is the text-only SELECT built by select() from quoted names.
+        // The transfer owns this connection, including on cancellation.
+        let c = match link {
+            Link::Pg(c) => {
+                return pg_export::export(c, &sql, cols.len(), &mut encoder, writer).await;
+            }
+            Link::My(c) => c,
             Link::Dm(_) => return Err(INVALID),
-            Link::My(c) => stream!(c),
-            Link::Pg(c) => stream!(c),
+        };
+        let mut rows = sqlx::query(AssertSqlSafe(sql)).fetch(c);
+        while let Some(row) = rows.try_next().await.map_err(failure)? {
+            let line = encoder.row(|i| row.try_get::<Option<&str>, _>(i).map_err(|_| FORMAT))?;
+            writer.write_all(line).await.map_err(|_| FILE)?;
+            if count % 512 == 511 {
+                tokio::task::yield_now().await;
+            }
+            count += 1;
         }
     }
     Ok(count)
