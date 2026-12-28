@@ -428,7 +428,12 @@ async fn timed_reads(p: &Profile, password: &str) -> Check {
     let scalar = args("SELECT 72");
     assert_eq!(
         client
-            .call(name, scalar.clone(), Some(vec![Scope::Query]), true)
+            .call(
+                name,
+                scalar.clone(),
+                Some(vec![Scope::Query, Scope::Inspect]),
+                true
+            )
             .await?,
         "result\n72"
     );
@@ -466,6 +471,52 @@ async fn timed_reads(p: &Profile, password: &str) -> Check {
         );
     }
     client.audited("fdshell_sql_query(…)", p.id, true, "执行完成")?;
+    let inspect =
+        |command: &str| json!({"connectionId": rows[0]["connectionId"], "command":command});
+    for command in ["time", "databases"] {
+        let mut samples = Vec::new();
+        let first = client.call(SQL, inspect(command), None, true).await?;
+        assert!(!first.is_empty());
+        if command == "databases" {
+            assert!(first.lines().any(|v| v == p.database));
+        }
+        // A new TLS handshake without the lab CA would fail. Repetitions must
+        // reuse the authorized transport, including directory-only MySQL.
+        for _ in 0..32 {
+            let start = std::time::Instant::now();
+            let result = adapter::SQL_LAB_CA
+                .scope(
+                    (0, PathBuf::new()),
+                    client.call(SQL, inspect(command), None, true),
+                )
+                .await?;
+            samples.push(start.elapsed());
+            assert!(!result.is_empty());
+            if command == "databases" {
+                assert_eq!(first, result);
+            }
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "{driver} {command} MCP median {:?} p95 {:?}",
+            samples[15], samples[30]
+        );
+    }
+    // MySQL just listed databases on an unbound connection. It cannot be
+    // returned for a bound query. PostgreSQL stayed in the configured DB.
+    let query = args("SELECT label FROM demo WHERE id=1 LIMIT 1");
+    let answer = adapter::SQL_LAB_CA
+        .scope(
+            (0, PathBuf::new()),
+            client.call(name, query.clone(), None, driver == "postgres"),
+        )
+        .await?;
+    if driver == "mysql" {
+        assert!(answer.starts_with("CONNECTION_FAILED"));
+    } else {
+        assert_eq!(answer, "label\nsample");
+    }
+    assert_eq!(client.call(name, query, None, true).await?, "label\nsample");
     let session = client.peer.consent.clone();
     let grant = session.live().into_iter().next().ok_or("grant")?;
     assert!(session.revoke(p.id, grant.id, false));

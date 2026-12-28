@@ -384,7 +384,9 @@ impl Request {
                 };
                 let lease = match (tool.name, p.driver.as_str()) {
                     (super::providers::REDIS | "fdshell_redis_get", "redis")
-                    | ("fdshell_sql_query", "postgres" | "mysql") => Some(session.reads(grant)),
+                    | (super::providers::SQL | "fdshell_sql_query", "postgres" | "mysql") => {
+                        Some(session.reads(grant))
+                    }
                     _ => None,
                 };
                 let execution = async {

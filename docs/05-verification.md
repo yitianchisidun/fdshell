@@ -46,7 +46,7 @@
 
 - 在同一台机器上分别运行两个待比较版本的 scripts/test_mcp_stdio.py。使用独立的临时桌面和 16 个 stdio 客户端同时发送各 24 次状态请求。核对 384 个回执的会话身份、数据库新增事件数、中位数、P95、P99 和最大耗时。该测试包含客户端、命名管道和持久审计，不含远端服务。
 - 设置 FDSHELL_MCP_TIMING 后用 scripts/test_redis_mcp.py 运行隔离 TLS 用例。每个命令交替调用桌面控制台提交至回执和进程内 MCP 请求各 48 次。检查 PING、GET、新值、TTL、连接计数与撤销。以 16 个独立会话各执行 24 次 GET，核对 384 个真实返回值和 768 条执行前后记录。分别报告冷连接与热连接，不将窗口绘制或审批等待混入内部计时。
-- 运行忽略用例 tls_read_lease 时使用一次性 MySQL 和 PostgreSQL 实例。FDSHELL_SQL_FIXTURE 指定 mysql 或 postgres，LOOP_PORT 指定回环端口，FDSHELL_SQL_LAB 指向只含临时证书 ca.pem 与临时口令文件 password 的测试目录。账户 lab_user 在 lab 库可读取 demo 表的 id 与 label，样本为 1 和 sample。校验信任隔离、表目录边界与撤权，再各对测 32 次整数查询和按主键查询。测试专用 CA 仅在指定回环目标和测试任务内生效。
+- 运行忽略用例 tls_read_lease 时使用一次性 MySQL 和 PostgreSQL 实例。FDSHELL_SQL_FIXTURE 指定 mysql 或 postgres，LOOP_PORT 指定回环端口，FDSHELL_SQL_LAB 指向只含临时证书 ca.pem 与临时口令文件 password 的测试目录。账户 lab_user 在 lab 库可读取 demo 表的 id 与 label，样本为 1 和 sample。校验信任隔离、表目录边界与撤权，再各对测 32 次整数查询和按主键查询。测试专用 CA 仅在指定回环目标和测试任务内生效。首次查询后临时撤除测试 CA，连续读取时间和库列表各 32 次以验证复用。MySQL 由无默认库返回指定库时必须重新握手，缺少可信 CA 时失败，恢复后重试只读查询。PostgreSQL 应保持在同一个配置库。
 - 大输出测试保持原 5 秒超时，分别检查超限中断和下一条命令。不得用放宽超时、降低并发、跳过授权或提前返回替代性能改进。
 
 ## 更新检测

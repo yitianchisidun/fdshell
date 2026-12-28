@@ -572,7 +572,7 @@ async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String,
                 .map(|t| t.label(p.driver == "dm"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            ReadLease::release_sql(link);
+            ReadLease::release_sql(p, link);
             return Ok(names);
         }
         query::read::parse_for(sql, p, tables).map_err(|_| INVALID)?
@@ -622,7 +622,7 @@ async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String,
             }
         }
     }
-    ReadLease::release_sql(link);
+    ReadLease::release_sql(p, link);
     Ok(text)
 }
 async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'static str> {

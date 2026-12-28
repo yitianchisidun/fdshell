@@ -708,28 +708,29 @@ pub(crate) async fn approved_ssh(
 ) -> Result<(Command, Option<crate::askpass::Lease>), &'static str> {
     ssh_command(p, password, Mode::Approved).await
 }
-pub(crate) async fn server_time(p: &Profile, password: &str) -> Result<String, &'static str> {
-    if p.driver == "dm" {
-        return crate::catalog::dm::Session::open(p, password)
-            .await?
-            .rows("SELECT CURRENT_TIMESTAMP FROM DUAL", &[])
-            .await?
-            .into_iter()
-            .next()
-            .and_then(|row| row.into_iter().next().flatten())
-            .filter(|stamp| !stamp.is_empty())
-            .ok_or(AUTH);
-    }
-    if p.driver == "postgres" {
-        sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP::text")
-            .fetch_one(&mut postgres(p, password).await?)
-            .await
-    } else if p.driver == "mysql" {
-        sqlx::query_scalar::<_, String>("SELECT CAST(CURRENT_TIMESTAMP AS CHAR)")
-            .fetch_one(&mut mysql(p, password).await?)
-            .await
-    } else {
-        return Err(AUTH);
+pub(crate) async fn server_time(link: &mut crate::catalog::Link) -> Result<String, &'static str> {
+    use crate::catalog::Link;
+    match link {
+        Link::Dm(conn) => {
+            return conn
+                .rows("SELECT CURRENT_TIMESTAMP FROM DUAL", &[])
+                .await?
+                .into_iter()
+                .next()
+                .and_then(|row| row.into_iter().next().flatten())
+                .filter(|stamp| !stamp.is_empty())
+                .ok_or(AUTH);
+        }
+        Link::Pg(conn) => {
+            sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP::text")
+                .fetch_one(conn)
+                .await
+        }
+        Link::My(conn) => {
+            sqlx::query_scalar::<_, String>("SELECT CAST(CURRENT_TIMESTAMP AS CHAR)")
+                .fetch_one(conn)
+                .await
+        }
     }
     .map_err(|_| AUTH)
 }

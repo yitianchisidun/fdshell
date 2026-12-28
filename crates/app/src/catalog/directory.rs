@@ -44,6 +44,9 @@ impl Cursor {
         }
     }
     pub async fn fetch(self, mut link: Link) -> Result<Page> {
+        self.fetch_on(&mut link).await
+    }
+    pub(crate) async fn fetch_on(self, link: &mut Link) -> Result<Page> {
         let skip = if self.edge.is_none() {
             self.index.checked_mul(LIMIT).ok_or(super::FAIL)?
         } else {
@@ -54,7 +57,7 @@ impl Cursor {
         } else {
             (">", "ASC")
         };
-        let mut rows=match &mut link{
+        let mut rows=match link{
             Link::Dm(c)=>Ok(c.schema_page(self.edge.as_deref(),self.reverse,"",skip).await?.into_iter().map(|s|(s,String::new(),String::new())).collect()),Link::Pg(conn)=>{
                 let sql=format!("SELECT datname::text,pg_catalog.pg_encoding_to_char(encoding)::text,datcollate::text
                   FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate

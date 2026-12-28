@@ -13,7 +13,7 @@ const IDLE: Duration = Duration::from_secs(15);
 
 enum Transport {
     Redis(Link),
-    Sql(Box<catalog::Link>),
+    Sql(String, Box<catalog::Link>),
 }
 
 struct Idle {
@@ -111,14 +111,18 @@ impl ReadLease {
         p: &crate::Profile,
         password: &str,
     ) -> Result<catalog::Link, &'static str> {
-        if let Ok(Some(Transport::Sql(link))) = CURRENT.try_with(Self::take) {
+        // A MySQL directory request can use the same grant as a query but
+        // deliberately connects without selecting the configured database.
+        if let Ok(Some(Transport::Sql(database, link))) = CURRENT.try_with(Self::take)
+            && database == p.database
+        {
             return Ok(*link);
         }
         crate::adapter::sql_link(p, password).await
     }
-    pub(in crate::mcp) fn release_sql(link: catalog::Link) {
+    pub(in crate::mcp) fn release_sql(p: &crate::Profile, link: catalog::Link) {
         if !matches!(link, catalog::Link::Dm(_)) {
-            Self::save(Transport::Sql(Box::new(link)));
+            Self::save(Transport::Sql(p.database.clone(), Box::new(link)));
         }
     }
     // Only after a complete successful, stateless read. Errors and cancellation

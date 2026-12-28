@@ -317,28 +317,26 @@ async fn ssh(p: &mut Profile, password: &str, line: &str) -> Result<String, &'st
     run_command(cmd, line).await
 }
 async fn sql(p: &mut Profile, password: &str, command: &str) -> Result<String, &'static str> {
-    match command {
-        "databases" => {
-            // PostgreSQL authenticates against an actual database. The role may
-            // have CONNECT on the configured one but no access to postgres.
-            if p.driver != "postgres" {
-                p.database.clear();
-            }
-            let link = adapter::sql_link(p, password).await.map_err(|_| FAILED)?;
-            let page = crate::catalog::directory::Cursor::default()
-                .fetch(link)
-                .await
-                .map_err(|_| FAILED)?;
-            Ok(page
-                .rows
-                .into_iter()
-                .map(|r| r.0)
-                .collect::<Vec<_>>()
-                .join("\n"))
-        }
-        "time" => adapter::server_time(p, password).await.map_err(|_| FAILED),
-        _ => Err(FAILED),
+    // PostgreSQL roles may have CONNECT on the configured database only.
+    if command == "databases" && p.driver != "postgres" {
+        p.database.clear();
     }
+    let mut link = ReadLease::sql(p, password).await.map_err(|_| FAILED)?;
+    let answer = match command {
+        "databases" => crate::catalog::directory::Cursor::default()
+            .fetch_on(&mut link)
+            .await
+            .map_err(|_| FAILED)?
+            .rows
+            .into_iter()
+            .map(|r| r.0)
+            .collect::<Vec<_>>()
+            .join("\n"),
+        "time" => adapter::server_time(&mut link).await.map_err(|_| FAILED)?,
+        _ => return Err(FAILED),
+    };
+    ReadLease::release_sql(p, link);
+    Ok(answer)
 }
 async fn redis_query(
     p: &mut Profile,
