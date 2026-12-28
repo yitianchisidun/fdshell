@@ -1,0 +1,159 @@
+//! One idle, read-only transport per attached client. The watch channel
+//! identifies one grant on one profile revision. Never cache replies or secrets.
+use super::{Permit, Scope, Session, State};
+use crate::catalog;
+use crate::keys::wire::{self, Link};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+const IDLE: Duration = Duration::from_secs(15);
+
+enum Transport {
+    Redis(Link),
+    Sql(Box<catalog::Link>),
+}
+
+struct Idle {
+    grant: watch::Receiver<State>,
+    link: Transport,
+    until: Instant,
+    _alarm: Alarm,
+}
+
+struct Alarm(tokio::task::JoinHandle<()>);
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Cache(Arc<Mutex<Option<Idle>>>);
+impl Cache {
+    pub(super) fn reset(&self) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = None;
+        }
+    }
+    pub(super) fn clear_for(&self, tx: &watch::Sender<State>) {
+        if let Ok(mut slot) = self.0.lock()
+            && slot
+                .as_ref()
+                .is_some_and(|v| v.grant.same_channel(&tx.subscribe()))
+        {
+            *slot = None;
+        }
+    }
+}
+
+pub(in crate::mcp) struct ReadLease {
+    cache: Cache,
+    grant: watch::Receiver<State>,
+    scope: Scope,
+}
+
+impl Session {
+    pub(in crate::mcp) fn reads(&self, permit: &Permit) -> ReadLease {
+        ReadLease {
+            cache: self.1.clone(),
+            grant: permit.rx.clone(),
+            scope: permit.scope,
+        }
+    }
+}
+
+tokio::task_local! {
+    // Limited to the current tool future. Spawned jobs and other clients do not inherit it.
+    static CURRENT: ReadLease;
+}
+
+impl ReadLease {
+    pub(in crate::mcp) async fn run<F: std::future::Future>(self, task: F) -> F::Output {
+        CURRENT.scope(self, task).await
+    }
+    fn left(&self) -> Duration {
+        if matches!(self.scope, Scope::Get | Scope::Inspect | Scope::Query)
+            && self.grant.has_changed().is_ok()
+            && let State::Allowed(scopes, window) = &*self.grant.borrow()
+            && scopes.contains(&self.scope)
+        {
+            return window.left().min(IDLE);
+        }
+        Duration::ZERO
+    }
+    fn take(&self) -> Option<Transport> {
+        let mut slot = self.cache.0.lock().ok()?;
+        if self.left().is_zero() || !slot.as_ref()?.grant.same_channel(&self.grant) {
+            return None;
+        }
+        let Idle { link, until, .. } = slot.take()?;
+        if Instant::now() >= until {
+            return None;
+        }
+        Some(link)
+    }
+    pub(in crate::mcp) async fn connect(
+        p: &crate::Profile,
+        password: &str,
+    ) -> Result<Link, &'static str> {
+        if let Ok(Some(Transport::Redis(link))) = CURRENT.try_with(Self::take)
+            && !link.closed()
+        {
+            link.begin_batch();
+            return Ok(link);
+        }
+        wire::connect(p, password).await
+    }
+    pub(in crate::mcp) async fn sql(
+        p: &crate::Profile,
+        password: &str,
+    ) -> Result<catalog::Link, &'static str> {
+        if let Ok(Some(Transport::Sql(link))) = CURRENT.try_with(Self::take) {
+            return Ok(*link);
+        }
+        crate::adapter::sql_link(p, password).await
+    }
+    pub(in crate::mcp) fn release_sql(link: catalog::Link) {
+        if !matches!(link, catalog::Link::Dm(_)) {
+            Self::save(Transport::Sql(Box::new(link)));
+        }
+    }
+    // Only after a complete successful, stateless read. Errors and cancellation
+    // drop the owned link, and WATCH/SET always use a separate connection.
+    pub(in crate::mcp) fn release(link: Link) {
+        if !link.closed() {
+            Self::save(Transport::Redis(link));
+        }
+    }
+    fn save(link: Transport) {
+        let _ = CURRENT.try_with(|lease| {
+            let Ok(mut slot) = lease.cache.0.lock() else {
+                return;
+            };
+            let left = lease.left();
+            if left.is_zero() {
+                return;
+            }
+            let until = Instant::now() + left;
+            let weak = Arc::downgrade(&lease.cache.0);
+            let alarm = Alarm(tokio::spawn(async move {
+                tokio::time::sleep_until(until.into()).await;
+                if let Some(cache) = weak.upgrade()
+                    && let Ok(mut slot) = cache.lock()
+                    && slot.as_ref().is_some_and(|v| v.until <= Instant::now())
+                {
+                    *slot = None;
+                }
+            }));
+            *slot = Some(Idle {
+                grant: lease.grant.clone(),
+                link,
+                until,
+                _alarm: alarm,
+            });
+        });
+    }
+}

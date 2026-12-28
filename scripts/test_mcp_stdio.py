@@ -191,7 +191,37 @@ def activation(gui, launch):
     print("PASS second launch restores original minimized desktop")
     return hwnd
 
-def capacity(launch,gui,hwnd):
+def burst(clients, root):
+    # Measure the actual stdio -> pipe -> GUI server -> encrypted audit -> stdio
+    # round trip. No synthetic sleeps in the timed path or shared client objects.
+    gate = threading.Barrier(len(clients), timeout=5)
+
+    def events():
+        with closing(sqlite3.connect(root / "mcp-audit.sqlite3")) as db:
+            return db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+    def measure(child, session):
+        timings = []
+        gate.wait()
+        for req in range(10, 34):
+            start = time.perf_counter_ns()
+            data = invoke(child, {}, "fdshell_status", {}, req)
+            timings.append((time.perf_counter_ns() - start) / 1e6)
+            assert json.loads(data["content"][0]["text"])["session"] == session
+        return timings
+
+    before = events()
+    with ThreadPoolExecutor(len(clients)) as pool:
+        jobs = [pool.submit(measure, *client) for client in clients]
+        samples = sorted(ms for job in jobs for ms in job.result())
+    n = len(clients) * 24
+    assert events() - before == n == len(samples)
+    print(f"Concurrent stdio {len(clients)} x 24, {n} durable events, "
+          f"median {samples[n//2]:.2f} ms p95 {samples[(95*n-1)//100]:.2f} ms "
+          f"p99 {samples[(99*n-1)//100]:.2f} ms max {samples[-1]:.2f} ms")
+
+
+def capacity(launch,gui,hwnd,root):
     params = dict(protocolVersion="2025-11-25",clientInfo=dict(name="codex",version="1"),capabilities={})
     def connect():
         child=launch("--mcp")
@@ -202,6 +232,7 @@ def capacity(launch,gui,hwnd):
     ctypes.windll.user32.ShowWindow(hwnd,6)
     clients=[connect() for _ in range(16)]
     assert len({session for child,session in clients})==16
+    burst(clients, root)
     full=launch("--mcp")
     assert full.wait(timeout=4)==0 and b"SESSION_LIMIT" in full.stderr.read()
     clients[0][0].stdin.close()
@@ -268,7 +299,7 @@ def main(exe, profile):
         hwnd = activation(gui, launch)
         exercise(launch("--mcp"), launch("--mcp"), root)
         time.sleep(1.5)
-        capacity(launch,gui,hwnd)
+        capacity(launch,gui,hwnd,root)
     finally:
         timer.cancel()
         stop()
@@ -280,5 +311,18 @@ def main(exe, profile):
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory() as directory:
-        main(Path(sys.argv[1]).resolve(strict=True), Path(directory))
+    fixture = TemporaryDirectory()
+    try:
+        main(Path(sys.argv[1]).resolve(strict=True), Path(fixture.name))
+    finally:
+        # capacity() deliberately kills the isolated desktop. Windows can
+        # keep its background helper mapped briefly after the parent exits.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fixture.cleanup()
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)

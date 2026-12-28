@@ -124,7 +124,7 @@ impl Endpoint {
                             changed.store(true, Ordering::Release);
                             ctx.request_repaint();
                         }
-                        if !db.commit(entries) {
+                        if !db.persist(entries).await {
                             return Some(vec![]);
                         }
                         if let Some(wait) = wait {
@@ -142,7 +142,7 @@ impl Endpoint {
                     changed.store(true, Ordering::Release);
                     ctx.request_repaint();
                     departed.log("客户端断开", None, true);
-                    if !db.commit(departed.queue) {
+                    if !db.persist(departed.queue).await {
                         break;
                     }
                 } else {

@@ -25,8 +25,24 @@ pub(crate) struct Cursor {
     pub skip: usize,
     pub total: usize,
 }
+enum Ack {
+    Shutdown(mpsc::Sender<bool>),
+    Request(tokio::sync::oneshot::Sender<bool>),
+}
+impl Ack {
+    fn finish(self, ok: bool) {
+        match self {
+            Self::Shutdown(tx) => {
+                let _ = tx.send(ok);
+            }
+            Self::Request(tx) => {
+                let _ = tx.send(ok);
+            }
+        }
+    }
+}
 enum Job {
-    Save(VecDeque<Entry>, Option<mpsc::Sender<bool>>),
+    Save(VecDeque<Entry>, Option<Ack>),
     Page(
         Option<Cursor>,
         &'static str,
@@ -68,14 +84,35 @@ impl Journal {
                     let _ = seed.set(key);
                 }
                 ctx.request_repaint();
-                while let Ok(job) = rx.recv() {
+                let mut pending = None;
+                let mut replies = Vec::with_capacity(16);
+                while let Some(job) = pending.take().or_else(|| rx.recv().ok()) {
+                    let saving = matches!(job, Job::Save(..));
                     let ok = match job {
-                        Job::Save(entries, reply) => {
-                            let ok = entries.iter().all(|e| db.append(e).is_ok());
-                            if let Some(reply) = reply {
-                                let _ = reply.send(ok);
+                        Job::Save(mut entries, reply) => {
+                            // Coalesce only consecutive, already waiting writes. Never
+                            // add a delay, or overtake a page, detail or delete request.
+                            replies.extend(reply);
+                            for _ in 1..16 {
+                                match rx.try_recv() {
+                                    Ok(Job::Save(more, ack)) => {
+                                        entries.extend(more);
+                                        replies.extend(ack);
+                                    }
+                                    Ok(other) => {
+                                        pending = Some(other);
+                                        break;
+                                    }
+                                    Err(_) => break,
+                                }
                             }
-                            revision.fetch_add(1, Ordering::Release);
+                            let ok = db.append_batch(&entries).is_ok();
+                            if ok {
+                                revision.fetch_add(1, Ordering::Release);
+                            }
+                            for reply in replies.drain(..) {
+                                reply.finish(ok);
+                            }
                             ok
                         }
                         Job::Page(before, svc, result, term, reply) => {
@@ -100,7 +137,13 @@ impl Journal {
                     if !ok {
                         failed.store(true, Ordering::Release);
                     }
-                    ctx.request_repaint();
+                    if saving && ok {
+                        // Coalesce log-only notifications. Replies, prompts and
+                        // history reads are independent of the next GUI frame.
+                        ctx.request_repaint_after(Duration::from_millis(100));
+                    } else {
+                        ctx.request_repaint();
+                    }
                     if !ok {
                         break;
                     }
@@ -146,13 +189,25 @@ impl Journal {
     pub fn submit(&self, entries: VecDeque<Entry>) -> bool {
         entries.is_empty() || self.send(Job::Save(entries, None))
     }
-    // Only the pipe task may use this path. Never send a result before commit.
+    // A slow disk must not park a runtime worker or release a reply before COMMIT.
+    pub(super) async fn persist(&self, entries: VecDeque<Entry>) -> bool {
+        if entries.is_empty() {
+            return !self.failed();
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send(Job::Save(entries, Some(Ack::Request(tx))))
+            && matches!(
+                tokio::time::timeout(Duration::from_secs(4), rx).await,
+                Ok(Ok(true))
+            )
+    }
+    // Shutdown can run outside a Tokio runtime.
     pub(super) fn commit(&self, entries: VecDeque<Entry>) -> bool {
         if entries.is_empty() {
             return !self.failed();
         }
         let (tx, rx) = mpsc::channel();
-        self.send(Job::Save(entries, Some(tx)))
+        self.send(Job::Save(entries, Some(Ack::Shutdown(tx))))
             && tokio::task::block_in_place(|| rx.recv_timeout(Duration::from_secs(4)) == Ok(true))
     }
 }

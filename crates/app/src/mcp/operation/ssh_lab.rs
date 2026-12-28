@@ -30,7 +30,7 @@ impl Lab {
             .peer
             .handle(&serde_json::to_vec(&packet)?)
             .ok_or("reply")?;
-        assert!(self.db.commit(std::mem::take(&mut self.peer.queue)));
+        assert!(self.db.persist(std::mem::take(&mut self.peer.queue)).await);
         let bytes = if let Some(req) = self.peer.wait.take() {
             req.complete(
                 &self.db,

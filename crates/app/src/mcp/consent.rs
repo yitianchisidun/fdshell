@@ -179,12 +179,14 @@ impl Prompt {
         self.wait.left().as_secs() + 1
     }
 }
+mod reads;
+pub(super) use reads::ReadLease;
 struct Slot {
     prompt: Prompt,
     tx: watch::Sender<State>,
 }
 #[derive(Default, Clone)]
-pub struct Session(Arc<Mutex<BTreeMap<u64, Slot>>>);
+pub struct Session(Arc<Mutex<BTreeMap<u64, Slot>>>, reads::Cache);
 pub struct Permit {
     rx: watch::Receiver<State>,
     scope: Scope,
@@ -228,6 +230,7 @@ impl Session {
     pub fn clear(&self) {
         if let Ok(mut slots) = self.0.lock() {
             slots.clear();
+            self.1.reset();
         }
     }
     pub fn pending(&self) -> Option<Prompt> {
@@ -277,6 +280,7 @@ impl Session {
             slots.remove(&target);
         } else {
             slot.tx.send_replace(State::Blocked);
+            self.1.clear_for(&slot.tx);
         }
         true
     }
@@ -344,7 +348,9 @@ impl Session {
                 wait: Window::new(DECIDE),
             };
             let (tx, rx) = watch::channel(State::Pending);
-            slots.insert(p.id, Slot { prompt, tx });
+            if let Some(old) = slots.insert(p.id, Slot { prompt, tx }) {
+                self.1.clear_for(&old.tx);
+            }
             rx
         };
         ctx.request_repaint();

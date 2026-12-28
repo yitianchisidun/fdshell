@@ -557,18 +557,26 @@ async fn broker(p: &Profile, secret: &str, line: &str, kind: Kind) -> Result<Str
 async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'static str> {
     let args = Kind::Query.parse(line).ok_or(INVALID)?;
     let sql = args["sql"].as_str().ok_or(INVALID)?;
-    let mut link = adapter::sql_link(p, secret).await.map_err(|_| FAILED)?;
-    let page = link.list(0, None, false, "").await.map_err(|_| FAILED)?;
-    let tables = page.tables.iter().filter(|t| t.base);
-    if sql.trim().is_empty() {
-        return Ok(tables
-            // DM8 exposes exactly one configured schema. Its name may match
-            // the account and be redacted, so list usable unqualified names.
-            .map(|t| t.label(p.driver == "dm"))
-            .collect::<Vec<_>>()
-            .join("\n"));
-    }
-    let plan = query::read::parse_for(sql, p, tables).map_err(|_| INVALID)?;
+    let mut link = ReadLease::sql(p, secret).await.map_err(|_| FAILED)?;
+    // A number-only plan has no table references. The same parser builds
+    // the plan and the normal executor still runs it on the authorized server.
+    let plan = if let Ok(n @ query::read::Plan::Numbers(_)) =
+        query::read::parse_for(sql, p, std::iter::empty())
+    {
+        n
+    } else {
+        let page = link.query_tables().await.map_err(|_| FAILED)?;
+        let tables = page.iter().filter(|t| t.base);
+        if sql.trim().is_empty() {
+            let names = tables
+                .map(|t| t.label(p.driver == "dm"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ReadLease::release_sql(link);
+            return Ok(names);
+        }
+        query::read::parse_for(sql, p, tables).map_err(|_| INVALID)?
+    };
     let limit = match &plan {
         query::read::Plan::Numbers(n) => n.len(),
         query::read::Plan::Table(t) => t.limit,
@@ -614,6 +622,7 @@ async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String,
             }
         }
     }
+    ReadLease::release_sql(link);
     Ok(text)
 }
 async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'static str> {
@@ -671,7 +680,12 @@ async fn string(
     let k = if write { Kind::Set } else { Kind::Get };
     let args = k.parse(line).ok_or(INVALID)?;
     let key = args["key"].as_str().ok_or(INVALID)?;
-    let mut link = keys::wire::connect(p, secret).await.map_err(|_| FAILED)?;
+    let mut link = if write {
+        keys::wire::connect(p, secret).await
+    } else {
+        ReadLease::connect(p, secret).await
+    }
+    .map_err(|_| FAILED)?;
     let mut read = redis::pipe();
     if write {
         read.cmd("WATCH").arg(key);
@@ -704,6 +718,7 @@ async fn string(
     }
     let current = String::from_utf8(value).map_err(|_| INVALID)?;
     if !write {
+        ReadLease::release(link);
         return Ok(current);
     }
     if args["expected"].as_str() != Some(current.as_str()) {

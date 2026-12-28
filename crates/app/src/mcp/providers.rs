@@ -1,5 +1,6 @@
 //! Static provider registry. No dynamic loading, credentials or connection lookup on the wire.
 //! All executors run only after connection policy validation and a durable audit write.
+use super::consent::ReadLease;
 use crate::{Profile, adapter};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
@@ -344,10 +345,8 @@ async fn redis_query(
     password: &str,
     command: &str,
 ) -> Result<String, &'static str> {
-    let mut c = crate::keys::wire::connect(p, password)
-        .await
-        .map_err(|_| FAILED)?;
-    match command {
+    let mut c = ReadLease::connect(p, password).await.map_err(|_| FAILED)?;
+    let result = match command {
         "PING" => {
             let r = redis::cmd("PING")
                 .query_async::<String>(&mut c.inner)
@@ -364,7 +363,11 @@ async fn redis_query(
             .map(|n| n.to_string())
             .map_err(|_| FAILED),
         _ => Err(FAILED),
+    };
+    if result.is_ok() {
+        ReadLease::release(c);
     }
+    result
 }
 #[cfg(test)]
 mod tests {
@@ -385,13 +388,15 @@ mod tests {
                 "for /L %i in (1,1,1000000) do @echo 1234567890123456789012345678901234567890",
             ),
         )
-        .await?;
+        .await
+        .map_err(|_| "timed out waiting for the 64 KiB output guard")?;
         assert!(answer.is_err_and(|s| s.contains("64 KiB")));
         let next = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             run_command(cmd(), "echo completed"),
         )
-        .await??;
+        .await
+        .map_err(|_| "timed out waiting for the command after overflow")??;
         assert!(next.contains("completed"));
         Ok(())
     }

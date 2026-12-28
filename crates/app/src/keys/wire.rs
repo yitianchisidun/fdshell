@@ -29,11 +29,11 @@ pub(crate) struct Link {
     next: Arc<AtomicBool>,
 }
 impl Link {
-    pub(super) fn closed(&self) -> bool {
+    pub(crate) fn closed(&self) -> bool {
         self.driver.is_finished()
     }
     // Called only after a completed batch, while the sole connection is owned by its next reader.
-    pub(super) fn begin_batch(&self) {
+    pub(crate) fn begin_batch(&self) {
         self.next.store(true, Ordering::Release);
     }
 }

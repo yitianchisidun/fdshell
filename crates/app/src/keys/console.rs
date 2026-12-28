@@ -250,6 +250,15 @@ pub(crate) struct Console {
     pending: Option<Pending>,
 }
 impl Console {
+    #[cfg(test)]
+    pub(crate) fn start_warm(&mut self, link: Link) {
+        self.live = Some((link, Instant::now()));
+    }
+    #[cfg(test)]
+    pub(crate) async fn wait_for_reply(&mut self) -> Result<(), &'static str> {
+        let request = self.pending.as_mut().ok_or("no pending command")?;
+        (&mut request.task).await.map_err(|_| FAILED)
+    }
     pub fn connected(&self) -> bool {
         self.live.is_some()
     }

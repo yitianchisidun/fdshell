@@ -29,6 +29,10 @@ pub(crate) type Answer = Result<Report, &'static str>;
 pub(crate) mod ssh_vm;
 const AUTH: &str = "登录失败。请检查账号、权限、证书和加密设置，不会自动降级。";
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static SQL_LAB_CA: (u16, std::path::PathBuf);
+}
 async fn postgres(p: &Profile, secret: &str) -> Result<sqlx::PgConnection, &'static str> {
     if [
         "PGHOSTADDR",
@@ -42,7 +46,13 @@ async fn postgres(p: &Profile, secret: &str) -> Result<sqlx::PgConnection, &'sta
     {
         return Err("检测到外部 PostgreSQL 目标或证书设置，为防止错连已取消。");
     }
-    PgConnectOptions::new_without_pgpass()
+    let options = PgConnectOptions::new_without_pgpass();
+    #[cfg(test)]
+    let options = match SQL_LAB_CA.try_with(Clone::clone) {
+        Ok((port, ca)) if p.host == "127.0.0.1" && p.port == port => options.ssl_root_cert(ca),
+        _ => options,
+    };
+    options
         .host(&p.host)
         .port(p.port)
         .username(&p.user)
@@ -89,6 +99,11 @@ async fn mysql(p: &Profile, secret: &str) -> Result<sqlx::MySqlConnection, &'sta
         .port(p.port)
         .username(&p.user)
         .password(secret);
+    #[cfg(test)]
+    let options = match SQL_LAB_CA.try_with(Clone::clone) {
+        Ok((port, ca)) if p.host == "127.0.0.1" && p.port == port => options.ssl_ca(ca),
+        _ => options,
+    };
     let options = if p.database.is_empty() {
         options
     } else {

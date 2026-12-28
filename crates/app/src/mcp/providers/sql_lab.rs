@@ -70,7 +70,7 @@ impl Client {
             .peer
             .handle(&serde_json::to_vec(&rpc)?)
             .ok_or("no reply")?;
-        assert!(self.db.commit(std::mem::take(&mut self.peer.queue)));
+        assert!(self.db.persist(std::mem::take(&mut self.peer.queue)).await);
         let wait = self.peer.wait.take().ok_or("request")?;
         let session = &self.peer.consent;
         let approve = async {
@@ -78,6 +78,7 @@ impl Client {
                 let pending = session.pending().ok_or("no prompt")?;
                 let expected = match name {
                     SUMMARY => Scope::Snapshot,
+                    "fdshell_sql_query" => Scope::Query,
                     SQL if scopes.contains(&Scope::Directory) => Scope::Directory,
                     SQL => Scope::Inspect,
                     _ => return Err("unexpected first tool"),
@@ -392,6 +393,87 @@ async fn approved_local_directory_never_executes_sql() -> Check {
         c.call(SQL, args, None, false)
             .await?
             .contains("DIRECTORY_NOT_LOADED")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated MySQL or PostgreSQL with a synthetic TLS CA and table"]
+async fn tls_read_lease() -> Check {
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    assert!(matches!(driver.as_str(), "postgres" | "mysql"));
+    let mut p = profile(&driver, 81);
+    p.host = "127.0.0.1".into();
+    p.port = std::env::var("LOOP_PORT")?.parse()?;
+    p.database = "lab".into();
+    p.user = "lab_user".into();
+    let path = PathBuf::from(std::env::var_os("FDSHELL_SQL_LAB").ok_or("lab")?);
+    let password = zeroize::Zeroizing::new(fs::read_to_string(path.join("password"))?);
+    p.set_password(password.trim())?;
+    assert!(adapter::sql_link(&p, password.trim()).await.is_err());
+    adapter::SQL_LAB_CA
+        .scope(
+            (p.port, path.join("ca.pem")),
+            timed_reads(&p, password.trim()),
+        )
+        .await
+}
+async fn timed_reads(p: &Profile, password: &str) -> Check {
+    let driver = &p.driver;
+    let mut client = Client::open()?;
+    client.access.refresh(std::slice::from_ref(p), |_| None);
+    let rows = client.discover().await?;
+    let name = "fdshell_sql_query";
+    let args = |sql: &str| json!({"connectionId": rows[0]["connectionId"], "command":{"sql":sql}});
+    let scalar = args("SELECT 72");
+    assert_eq!(
+        client
+            .call(name, scalar.clone(), Some(vec![Scope::Query]), true)
+            .await?,
+        "result\n72"
+    );
+    let mut link = adapter::sql_link(p, password).await?;
+    let page = link.list(0, None, false, "").await?;
+    let lean = link.query_tables().await?;
+    assert!(
+        page.tables
+            .iter()
+            .map(|t| (&t.schema, &t.name, t.base))
+            .eq(lean.iter().map(|t| (&t.schema, &t.name, t.base)))
+    );
+    for (text, expected) in [
+        ("SELECT 72", "result\n72"),
+        ("SELECT label FROM demo WHERE id=1 LIMIT 1", "label\nsample"),
+    ] {
+        let mut mcp = Vec::new();
+        let mut direct = Vec::new();
+        for _ in 0..32 {
+            let start = std::time::Instant::now();
+            let plan =
+                crate::query::read::parse_for(text, p, page.tables.iter().filter(|t| t.base))?;
+            let value = link.execute(plan).await?;
+            direct.push(start.elapsed());
+            assert_eq!(value.rows[0][0], expected.lines().nth(1).ok_or("data")?);
+            let start = std::time::Instant::now();
+            assert_eq!(client.call(name, args(text), None, true).await?, expected);
+            mcp.push(start.elapsed());
+        }
+        direct.sort_unstable();
+        mcp.sort_unstable();
+        eprintln!(
+            "{driver} {text} desktop executor median {:?} p95 {:?}, MCP median {:?} p95 {:?}",
+            direct[15], direct[30], mcp[15], mcp[30]
+        );
+    }
+    client.audited("fdshell_sql_query(…)", p.id, true, "执行完成")?;
+    let session = client.peer.consent.clone();
+    let grant = session.live().into_iter().next().ok_or("grant")?;
+    assert!(session.revoke(p.id, grant.id, false));
+    assert!(
+        client
+            .call(name, scalar, None, false)
+            .await?
+            .starts_with("ACCESS_DENIED")
     );
     Ok(())
 }

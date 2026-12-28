@@ -283,12 +283,30 @@ impl Store {
         }
         let seq = high_water(&tx)?;
         tx.commit()?;
+        // Only enter WAL after validation/migration. One local worker owns all
+        // writes and checkpoints. Keep synchronous=EXTRA for both modes.
+        if path != Path::new(":memory:") && !path.to_string_lossy().starts_with(r"\\") {
+            let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+            if mode == "wal" {
+                db.pragma_update(None, "wal_autocheckpoint", 512)?;
+            }
+        }
         Ok(Self(db, keys, seq))
     }
-    pub fn append(&mut self, e: &Entry) -> Result<()> {
-        let next = self.2.checked_add(1).ok_or(Error::InvalidQuery)?;
+    #[cfg(test)]
+    fn append(&mut self, e: &Entry) -> Result<()> {
+        self.append_batch([e])
+    }
+    pub(super) fn append_batch<'a>(
+        &mut self,
+        entries: impl IntoIterator<Item = &'a Entry>,
+    ) -> Result<()> {
+        let mut next = self.2;
         let tx = self.0.transaction()?;
-        self.1.insert(&tx, next, e)?;
+        for e in entries {
+            next = next.checked_add(1).ok_or(Error::InvalidQuery)?;
+            self.1.insert(&tx, next, e)?;
+        }
         tx.commit()?;
         self.2 = next;
         Ok(())
@@ -304,6 +322,15 @@ impl Store {
             self.0.execute("DELETE FROM events WHERE id=?", [id])?;
         } else {
             self.0.execute("DELETE FROM events", [])?;
+        }
+        // A deleted event should not remain in an older encrypted WAL frame.
+        let (busy, _, _): (i64, i64, i64) =
+            self.0
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+        if busy != 0 {
+            return Err(Error::InvalidQuery);
         }
         Ok(())
     }
@@ -598,6 +625,22 @@ mod tests {
         assert_eq!(count, 0);
         drop(db);
         std::fs::remove_file(path)?;
+        Ok(())
+    }
+    #[test]
+    fn batch_failure_rolls_back_rows_details_and_sequence() -> Result<()> {
+        let mut db = Store::open(Path::new(":memory:"))?;
+        let mut first = sample();
+        first.detail = Some("one".into());
+        let mut bad = sample();
+        bad.detail = Some("X".repeat(8193));
+        assert!(db.append_batch([&first, &bad]).is_err());
+        assert_eq!(db.2, 0);
+        assert!(db.page(None, "", None, "")?.is_empty());
+        assert!(db.detail(1)?.is_none());
+        db.append_batch([&first, &sample()])?;
+        assert_eq!(db.2, 2);
+        assert_eq!(db.detail(1)?, first.detail);
         Ok(())
     }
     #[test]

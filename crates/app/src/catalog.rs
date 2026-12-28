@@ -1369,6 +1369,40 @@ impl Link {
     ) -> Result<List> {
         self.list_in(index, anchor, reverse, term, "").await
     }
+    // Same first page as list(0, None, false, ""), including views in
+    // the page boundary. A tool needs identity and kind, not row estimates,
+    // comments, index sizes, key aggregation or per-table column counts.
+    pub(crate) async fn query_tables(&mut self) -> Result<Vec<Table>> {
+        type Identity = (String, String, String);
+        let pg = matches!(self, Self::Pg(_));
+        let rows = match self {
+            Self::Pg(c) => sqlx::query_as::<_,Identity>(
+                "SELECT t.table_schema::text COLLATE \"C\" AS ns,t.table_name::text COLLATE \"C\" AS name,t.table_type::text
+                 FROM information_schema.tables t
+                 JOIN pg_catalog.pg_namespace n ON n.nspname=t.table_schema
+                 JOIN pg_catalog.pg_class c ON c.relnamespace=n.oid AND c.relname=t.table_name
+                 WHERE t.table_schema NOT IN ('pg_catalog','information_schema')
+                 ORDER BY ns,name LIMIT $1"
+            ).bind(LIMIT as i64).fetch_all(c).await,
+            Self::My(c) => sqlx::query_as::<_,Identity>(
+                "SELECT TABLE_SCHEMA,TABLE_NAME,TABLE_TYPE FROM information_schema.tables
+                 WHERE TABLE_SCHEMA=DATABASE() ORDER BY CAST(TABLE_NAME AS BINARY) LIMIT ?"
+            ).bind(LIMIT as i64).fetch_all(c).await,
+            Self::Dm(_) => return Ok(self.list(0, None, false, "").await?.tables),
+        }.map_err(|e| catalog_error(&e))?;
+        rows.into_iter()
+            .map(|(schema, name, kind)| {
+                ident(&schema, pg)?;
+                ident(&name, pg)?;
+                Ok(Table {
+                    schema,
+                    name,
+                    comment: String::new(),
+                    base: kind == "BASE TABLE",
+                })
+            })
+            .collect()
+    }
     async fn schema_names(&mut self) -> Result<Vec<String>> {
         let Self::Pg(c) = self else {
             return Ok(Vec::new());

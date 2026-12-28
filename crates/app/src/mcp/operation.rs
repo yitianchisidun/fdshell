@@ -329,7 +329,11 @@ impl Request {
             };
             match auth {
                 Ok((grant, fresh)) => {
-                    if fresh && !db.commit([self.event(target, grant.audit(p), true)].into()) {
+                    if fresh
+                        && !db
+                            .persist([self.event(target, grant.audit(p), true)].into())
+                            .await
+                    {
                         return Some(vec![]);
                     }
                     if !grant.valid() || revision.has_changed().unwrap_or(true) {
@@ -353,14 +357,17 @@ impl Request {
             }
             Ok(Plan::Info(value)) => ("工具调用", Ok(value.to_string())),
             Ok(Plan::Execute(tool, p, line)) => {
-                if !db.commit([self.event(target, "按配置执行", true)].into()) {
-                    return Some(vec![]);
-                }
                 let grant = permit.as_mut()?;
                 let mut guard = Canceled {
                     db,
                     entry: Some(self.event(target, "取消执行", false)),
                 };
+                if !db
+                    .persist([self.event(target, "按配置执行", true)].into())
+                    .await
+                {
+                    return Some(vec![]);
+                }
                 // A cold DM runtime may need a download. Keep that wait
                 // cancellable without extending the execution budget of any tool.
                 let ready = if p.driver == "dm" {
@@ -375,6 +382,19 @@ impl Request {
                 } else {
                     Ok(())
                 };
+                let lease = match (tool.name, p.driver.as_str()) {
+                    (super::providers::REDIS | "fdshell_redis_get", "redis")
+                    | ("fdshell_sql_query", "postgres" | "mysql") => Some(session.reads(grant)),
+                    _ => None,
+                };
+                let execution = async {
+                    let call = tool.execute(p.clone(), line);
+                    if let Some(read) = lease {
+                        read.run(call).await
+                    } else {
+                        call.await
+                    }
+                };
                 let outcome = if let Err(reason) = ready {
                     ("取消执行", Err(reason))
                 } else if !grant.valid() {
@@ -384,7 +404,7 @@ impl Request {
                         biased;
                         _ = revision.changed() => ("取消执行", Err(EXPIRED)),
                         _ = grant.ended() => ("取消执行", Err(consent::ENDED)),
-                        r = tokio::time::timeout(Duration::from_secs(15), tool.execute(p.clone(), line)) => match r {
+                        r = tokio::time::timeout(Duration::from_secs(15), execution) => match r {
                             Ok(output) => ("执行完成", output),
                             Err(_) => ("执行超时", Err(EXECUTION_TIMEOUT)),
                         }
@@ -394,7 +414,10 @@ impl Request {
                 outcome
             }
         };
-        if !db.commit([self.event(target, action, result.is_ok())].into()) {
+        if !db
+            .persist([self.event(target, action, result.is_ok())].into())
+            .await
+        {
             return Some(vec![]);
         }
         let result = if permit.as_ref().is_some_and(|g| !g.valid()) {
