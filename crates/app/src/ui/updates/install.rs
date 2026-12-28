@@ -9,7 +9,7 @@ use tokio::{runtime::Runtime, sync::oneshot};
 
 const FAILED: &str = "无法启动更新程序，请重试或手动安装";
 pub(super) const MANUAL: &str = "未找到匹配的安装目录，请手动安装";
-const CANCELLED: &str = "安装已取消，请先保存修改并关闭活动会话";
+const CANCELLED: &str = "安装已取消，会话或编辑状态已变化，请重新确认。";
 type Ready = Result<ChildStdin, &'static str>;
 
 #[derive(Default)]

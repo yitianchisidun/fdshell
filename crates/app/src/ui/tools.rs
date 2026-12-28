@@ -50,26 +50,19 @@ impl Desktop {
         self.shell
             .settings
             .as_ref()
-            .is_some_and(|d| self.can_install(d))
+            .is_some_and(|d| self.shell.updates.permits(&self.install_gate(d)))
     }
-    fn can_install(&self, d: &Settings) -> bool {
-        !(self.shell.tabs.pending.is_some()
-            || self.shell.pending_glass.is_some()
-            || self.draft.is_some()
-            || d.glass_enabled != self.glass_choice()
-            || self.any_session()
-            || self.committing
-            || self.saving.is_some()
-            || self
-                .book
-                .profiles
-                .iter()
-                .any(|p| self.save_blocker(p.id).is_some())
-            || self
-                .studio
-                .structures
-                .values()
-                .any(|s| s.writing() || s.dirty())
+
+    fn install_gate(&self, d: &Settings) -> super::updates::Gate {
+        use super::updates::Gate;
+        if self.shell.tabs.pending.is_some() || self.draft.is_some() || self.studio.open() {
+            return Gate::Blocked(l("请先完成当前对话框中的操作。").into());
+        }
+        if self.shell.pending_glass.is_some() || self.committing || self.saving.is_some() {
+            return Gate::Blocked(l("正在保存，请稍候。").into());
+        }
+        if d.glass_enabled != self.glass_choice()
+            || d.keys.recording()
             || d.keys.save() != self.book.shortcuts
             || d.dark != self.book.dark
             || d.language != self.language
@@ -77,7 +70,53 @@ impl Desktop {
             || d.hide_latency != self.book.hide_latency
             || d.ssh_idle_minutes != self.book.ssh_idle_minutes()
             || d.auto_updates == self.book.disable_updates
-            || d.mono_font != self.book.mono_font)
+            || d.mono_font != self.book.mono_font
+        {
+            return Gate::Blocked(l("设置尚未保存，请先应用或取消修改。").into());
+        }
+        if self
+            .studio
+            .structures
+            .values()
+            .any(|s| s.writing() || s.dirty())
+            || self
+                .studio
+                .objects
+                .editors
+                .keys()
+                .any(|&k| self.studio.objects.writing(k))
+        {
+            return Gate::Blocked(l("请先完成数据库结构编辑。").into());
+        }
+        for p in &self.book.profiles {
+            if let Some(reason) = self.save_blocker(p.id) {
+                return Gate::Blocked(format!("{} · {}", p.name, l(reason)));
+            }
+        }
+        if self.brokers.values().any(|b| b.protected()) {
+            return Gate::Blocked(l("请先处理 MQTT 草稿或正在进行的文件操作。").into());
+        }
+        if self.consoles.values().any(|c| c.busy()) {
+            return Gate::Blocked(l("请等待 Redis 命令完成。").into());
+        }
+        for &id in self.terminals.keys() {
+            if let Some(reason) = self.file_blocker(id) {
+                return Gate::Blocked(l(reason).into());
+            }
+        }
+        let clients: Vec<_> = self
+            .mcp
+            .slots
+            .iter()
+            .filter(|s| !s.client.is_empty())
+            .map(|s| s.client.clone())
+            .collect();
+        let workspace = self.workspace_session();
+        if clients.is_empty() && !workspace {
+            Gate::Ready
+        } else {
+            Gate::Disconnect { clients, workspace }
+        }
     }
     fn glass_choice(&self) -> bool {
         self.shell
@@ -118,6 +157,7 @@ impl Desktop {
         }
     }
     pub(super) fn show_settings(&mut self) {
+        self.shell.updates.reset_confirmation();
         self.shell.settings = Some(Settings {
             language: self.language,
             keys: super::shortcuts::Editor::load(&self.book.shortcuts),
@@ -561,10 +601,16 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
             || matches("fdshell"))
     {
         found = true;
-        let blocked = app.shell.updates.ready() && !app.can_install(d);
+        let gate = if app.shell.updates.ready() {
+            app.install_gate(d)
+        } else {
+            super::updates::Gate::Ready
+        };
         app.shell
             .updates
-            .show(ui, &app.runtime, &mut d.auto_updates, blocked);
+            .show(ui, &app.runtime, &mut d.auto_updates, gate);
+    } else {
+        app.shell.updates.reset_confirmation();
     }
     if d.section == 1 || !query.is_empty() {
         found |= d.keys.show(ui, &query);
@@ -692,5 +738,30 @@ fn live_glass_survives_close_reopen_and_overlapping_saves() -> Result<(), Box<dy
     std::fs::remove_file(root.join("connections.fds"))?;
     std::fs::remove_file(root.join("writer.lock"))?;
     std::fs::remove_dir(root)?;
+    Ok(())
+}
+
+#[test]
+fn online_client_needs_consent_but_does_not_lock_install() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::updates::Gate;
+    let ctx = Context::default();
+    let rt = tokio::runtime::Builder::new_current_thread().build()?;
+    let mut app = Desktop::from_book(rt, &ctx, None, Book::default(), String::new());
+    app.show_settings();
+    let mut d = app.shell.settings.take().ok_or("settings")?;
+    assert!(matches!(app.install_gate(&d), Gate::Ready));
+    app.mcp.slots[0].attach_fixture("Codex", 42);
+    assert!(
+        matches!(app.install_gate(&d),Gate::Disconnect{clients,workspace:false} if clients==["Codex #42"])
+    );
+    d.auto_updates = !d.auto_updates;
+    assert!(matches!(app.install_gate(&d), Gate::Blocked(_)));
+    d.auto_updates = !d.auto_updates;
+    app.draft = Some(super::Profile::new("postgres"));
+    assert!(matches!(app.install_gate(&d), Gate::Blocked(_)));
+    app.draft = None;
+    app.mcp.slots[0].disconnect();
+    assert!(matches!(app.install_gate(&d), Gate::Ready));
     Ok(())
 }

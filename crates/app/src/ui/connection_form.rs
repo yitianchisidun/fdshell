@@ -1,9 +1,8 @@
 //! Edit a profile draft without mutating the live connection.
 use super::*;
 
-fn mcp_level(ui: &mut Ui, p: &mut Profile) {
+fn mcp_level(ui: &mut Ui, p: &mut Profile, confirm: &mut bool) {
     let ssh = p.driver == "ssh";
-    let locked = !ssh && p.protect;
     let current = if !p.mcp_access {
         0
     } else if p.mcp_protected() {
@@ -13,12 +12,42 @@ fn mcp_level(ui: &mut Ui, p: &mut Profile) {
     };
     let mut level = current;
     ui.label(localize("MCP 权限上限"));
-    theme::limited_segments(
+    theme::segments(
         ui,
         &mut level,
         &[localize("不开放"), localize("只读"), localize("所有权限")],
-        if locked { 2 } else { 3 },
     );
+    if !ssh && p.protect && level == 2 {
+        *confirm = true;
+    }
+    if *confirm && !ssh && p.protect {
+        let mut allow = false;
+        let mut cancel = false;
+        let dialog =
+            theme::dialog(ui.ctx(), ui.id().with("confirm-mcp-full")).show(ui.ctx(), |ui| {
+                ui.set_width((ui.ctx().content_rect().width() - 60.).clamp(230., 368.));
+                ui.spacing_mut().item_spacing = vec2(8., 10.);
+                ui.heading(localize("关闭只读保护？"));
+                ui.label(localize(
+                    "保存后，本地可写入，MCP 可申请所有权限。每次新会话仍需授权。",
+                ));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    allow = primary(ui, localize("关闭保护"));
+                    cancel = secondary(ui, localize("取消"));
+                });
+            });
+        if cancel || dialog.should_close() {
+            *confirm = false;
+        } else if allow {
+            *confirm = false;
+            p.protect = false;
+            level = 2;
+        }
+        if p.protect {
+            return;
+        }
+    }
+    *confirm = false;
     if current != level {
         p.mcp_access = level != 0;
         // SSH uses protect only for MCP, independent of the interactive terminal.
@@ -27,11 +56,7 @@ fn mcp_level(ui: &mut Ui, p: &mut Profile) {
         }
         p.mcp_read_only = !ssh && level == 1;
     }
-    if locked && !p.mcp_access {
-        ui.caption(localize("只读保护已开启，不能授予写入权限。"));
-    }
 }
-
 impl Desktop {
     pub(super) fn cancel_profile(&mut self) {
         self.draft = None;
@@ -542,7 +567,7 @@ impl Desktop {
                             if !ssh && original.protect && !p.protect && p.mcp_access {
                                 p.mcp_read_only = true;
                             }
-                            mcp_level(ui, p);
+                            mcp_level(ui, p, &mut self.check.confirm_full);
                         }
                         if p.mcp_access {
                             if p.tls && matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
@@ -848,15 +873,34 @@ fn connection_mcp_roles_are_independent_of_manual_writes() -> Result<(), Box<dyn
         if matches!(driver, "mysql" | "postgres" | "dm") {
             p.database = "demo".into();
         }
+        let mut confirm = false;
         if driver != "ssh" {
             p.protect = true;
-            click(&ctx, localize("所有权限"), |ui| mcp_level(ui, &mut p))?;
-            assert!(!p.mcp_access && p.protect);
-            p.protect = false;
+            click(&ctx, localize("所有权限"), |ui| {
+                mcp_level(ui, &mut p, &mut confirm)
+            })?;
+            assert!(confirm && !p.mcp_access && p.protect);
+            click(&ctx, localize("取消"), |ui| {
+                mcp_level(ui, &mut p, &mut confirm)
+            })?;
+            assert!(!confirm && !p.mcp_access && p.protect);
+            click(&ctx, localize("只读"), |ui| {
+                mcp_level(ui, &mut p, &mut confirm)
+            })?;
+            click(&ctx, localize("所有权限"), |ui| {
+                mcp_level(ui, &mut p, &mut confirm)
+            })?;
+            assert!(confirm && p.mcp_protected());
+            click(&ctx, localize("关闭保护"), |ui| {
+                mcp_level(ui, &mut p, &mut confirm)
+            })?;
+            assert!(!confirm && p.mcp_access && !p.mcp_protected());
         }
         for (label, expected) in [("只读", 1), ("所有权限", 2), ("只读", 1), ("不开放", 0)]
         {
-            click(&ctx, localize(label), |ui| mcp_level(ui, &mut p))?;
+            click(&ctx, localize(label), |ui| {
+                mcp_level(ui, &mut p, &mut confirm)
+            })?;
             assert!(driver == "ssh" || !p.protect);
             assert_eq!(p.mcp_access, expected != 0, "{driver} {label}");
             let saved: Profile = serde_json::from_slice(&serde_json::to_vec(&p)?)?;

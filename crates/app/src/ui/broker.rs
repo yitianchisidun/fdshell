@@ -285,9 +285,10 @@ impl Workspace {
     }
 
     pub(super) fn live(&self) -> bool {
+        self.session.is_some() || self.retry.is_some() || self.protected()
+    }
+    pub(super) fn protected(&self) -> bool {
         self.file.is_some()
-            || self.session.is_some()
-            || self.retry.is_some()
             || self.use_will
             || !self.drafts.is_empty()
             || self.draft.edited(&self.draft_scope, self.interval)

@@ -9,6 +9,7 @@ type Pending = crate::task::Task<(u128, Option<String>)>;
 #[derive(Default)]
 pub(crate) struct Check {
     pub(super) connection_page: usize,
+    pub(super) confirm_full: bool,
     pending: Option<Pending>,
     dm_picker: Option<crate::files::picker::Selection>,
     dm_preview: Option<Zeroizing<String>>,

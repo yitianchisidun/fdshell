@@ -1074,10 +1074,11 @@ impl Desktop {
             || self.brokers.iter().any(|(&id, b)| matches(id) && b.live())
             || self.redis_live(owner)
     }
+    pub(super) fn workspace_session(&self) -> bool {
+        self.session_live(None) || self.consoles.values().any(|c| c.connected() || c.busy())
+    }
     pub(super) fn any_session(&self) -> bool {
-        self.session_live(None)
-            || self.consoles.values().any(|c| c.connected() || c.busy())
-            || self.mcp.slots.iter().any(|slot| !slot.client.is_empty())
+        self.workspace_session() || self.mcp.slots.iter().any(|slot| !slot.client.is_empty())
     }
     pub(super) fn request_close(&mut self, ctx: &egui::Context, t: Tab) {
         if self.shell.tabs.pending.is_some() || !self.shell.tabs.opened.contains(&t) {

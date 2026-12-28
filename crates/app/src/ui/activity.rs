@@ -446,15 +446,21 @@ impl Desktop {
                 if self.mcp.slots.iter().all(|ep| ep.client.is_empty()) {
                     empty(ui, "当前没有在线的 MCP 客户端");
                 } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        super::approval::live_access(
-                            ui,
-                            &mut self.mcp,
-                            &self.book.profiles,
-                            self.journal.as_ref(),
-                        );
-                        super::agent::sessions(ui, &mut self.mcp)
-                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt("online-sessions")
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(14, 0))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(ui.available_width().min(940.));
+                                    super::agent::sessions(
+                                        ui,
+                                        &mut self.mcp,
+                                        &self.book.profiles,
+                                        self.journal.as_ref(),
+                                    );
+                                });
+                        });
                 }
             } else {
                 if ui.is_enabled()

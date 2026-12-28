@@ -357,12 +357,11 @@ impl Desktop {
         ui.caption(l(
             "按应用分组，空闲 30 分钟后断开。退出应用会结束全部会话。",
         ));
-        super::approval::live_access(
+        super::agent::sessions(
             ui,
             &mut self.mcp,
             &self.book.profiles,
             self.journal.as_ref(),
         );
-        super::agent::sessions(ui, &mut self.mcp);
     }
 }

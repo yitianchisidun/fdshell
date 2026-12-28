@@ -231,8 +231,19 @@ fn window_icon(badge: bool) -> egui::IconData {
     icon
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum Gate {
+    Ready,
+    Disconnect {
+        clients: Vec<String>,
+        workspace: bool,
+    },
+    Blocked(String),
+}
+
 #[derive(Default)]
 pub(crate) struct Updates {
+    confirmation: Option<Gate>,
     due: Option<Instant>,
     pending: Option<oneshot::Receiver<Answer>>,
     status: &'static str,
@@ -247,6 +258,20 @@ pub(crate) struct Updates {
     badged: bool,
 }
 impl Updates {
+    pub(super) fn permits(&self, gate: &Gate) -> bool {
+        match gate {
+            Gate::Ready => true,
+            Gate::Blocked(_) => false,
+            Gate::Disconnect { .. } => {
+                self.confirmation.as_ref() == Some(gate) && self.install.busy()
+            }
+        }
+    }
+    pub(super) fn reset_confirmation(&mut self) {
+        if !self.install.busy() {
+            self.confirmation = None;
+        }
+    }
     pub(super) fn ready(&self) -> bool {
         self.available
             .as_ref()
@@ -260,6 +285,7 @@ impl Updates {
         if self.pending.is_some() || self.install.busy() {
             return;
         }
+        self.reset_confirmation();
         let expected = if download {
             let Some(r) = &self.available else { return };
             if r.digest.is_empty() || r.installer.is_some() {
@@ -342,6 +368,8 @@ impl Updates {
                     let status = if r.installer.is_some() {
                         "安装包已校验"
                     } else if r.digest.is_empty() {
+                        // The tag and its public assets may become visible at different times.
+                        self.due = Some(now + RETRY);
                         "暂无可校验的 Windows 安装包"
                     } else {
                         "发现新版本"
@@ -382,10 +410,16 @@ impl Updates {
         }
     }
     pub(super) fn prepared(&mut self) -> bool {
-        self.install.poll(&mut self.status)
+        let waiting = self.install.busy();
+        let ready = self.install.poll(&mut self.status);
+        if waiting && !self.install.busy() {
+            self.confirmation = None;
+        }
+        ready
     }
     pub(super) fn cancel_install(&mut self) {
         self.install.cancel(&mut self.status);
+        self.confirmation = None;
     }
     pub(super) fn announcement(&self) -> Option<&str> {
         self.available
@@ -398,7 +432,16 @@ impl Updates {
             self.dismissed.clone_from(&r.version);
         }
     }
-    pub(super) fn show(&mut self, ui: &mut Ui, rt: &Runtime, auto: &mut bool, blocked: bool) {
+    pub(super) fn show(&mut self, ui: &mut Ui, rt: &Runtime, auto: &mut bool, gate: Gate) {
+        if self.panel(ui, rt, auto, gate)
+            && let Some(r) = &self.available
+        {
+            self.status = "正在准备安装…";
+            self.install.start(rt, ui.ctx(), r);
+        }
+    }
+    fn panel(&mut self, ui: &mut Ui, rt: &Runtime, auto: &mut bool, gate: Gate) -> bool {
+        let mut install = false;
         ui.heading(l("版本信息"));
         ui.add_space(10.);
         ui.horizontal(|ui| {
@@ -445,12 +488,37 @@ impl Updates {
                 super::inline_loading(ui);
                 return;
             }
+            if self.confirmation.as_ref() != Some(&gate) {
+                self.confirmation = None;
+            }
             if ready && self.status != install::MANUAL {
-                ui.caption(l(if blocked {
-                    "请先保存修改并关闭活动会话"
-                } else {
-                    "安装完成后将自动重新打开 fdshell"
-                }));
+                match &gate {
+                    Gate::Blocked(reason) => {
+                        ui.label(reason);
+                    }
+                    Gate::Ready => {
+                        ui.caption(l("安装完成后将自动重新打开 fdshell"));
+                    }
+                    Gate::Disconnect { clients, workspace } => {
+                        if !clients.is_empty() {
+                            ui.caption(format!("MCP · {} {}", l("在线客户端"), clients.len()));
+                        }
+                        if *workspace {
+                            ui.caption(l("工作区有活动会话。"));
+                        }
+                        if self.confirmation.is_some() {
+                            ui.label(l("将断开活动会话并结束本次授权。安装完成后自动重开。"));
+                            ui.horizontal_wrapped(|ui| {
+                                if secondary(ui, l("取消")) {
+                                    self.confirmation = None;
+                                } else if primary(ui, l("确认断开并安装")) {
+                                    install = true;
+                                }
+                            });
+                            return;
+                        }
+                    }
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 if let Some(r) = &self.available
@@ -462,11 +530,18 @@ impl Updates {
                                 self.status = "无法打开安装包目录";
                             }
                         } else if ui
-                            .add_enabled_ui(!blocked, |ui| primary(ui, l("退出并安装")))
+                            .add_enabled_ui(!matches!(gate, Gate::Blocked(_)), |ui| {
+                                primary(ui, l("退出并安装"))
+                            })
                             .inner
                         {
-                            self.status = "正在准备安装…";
-                            self.install.start(rt, ui.ctx(), r);
+                            if matches!(gate, Gate::Disconnect { .. }) {
+                                self.confirmation = Some(gate);
+                                ui.ctx().request_repaint();
+                            } else {
+                                install = true;
+                            }
+                            return;
                         }
                     } else if primary(ui, l("下载更新")) {
                         self.start(rt, ui.ctx(), true);
@@ -484,6 +559,7 @@ impl Updates {
                 ui.caption(format!("{}  {at}", l("上次检查")));
             }
         });
+        install
     }
     pub(super) fn finish(&mut self) {
         self.install.commit();
@@ -495,6 +571,94 @@ mod tests {
     use super::*;
     use crate::ui::{Desktop, test_frame::Capture, theme};
     use egui::{Event, PointerButton, Pos2, Rect, pos2};
+    fn verified_update() -> std::io::Result<Updates> {
+        let path = std::env::current_exe()?;
+        Ok(Updates {
+            status: "安装包已校验",
+            available: Some(Release {
+                version: "1.2.3".into(),
+                tag: "v1.2.3".into(),
+                digest: "a".repeat(64),
+                size: 92400000,
+                installer: Some((path.clone(), File::open(path)?)),
+            }),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn install_requires_confirmation_only_for_current_clients()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::ui::ops_lab::{click, scene};
+        let ctx = scene();
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let mut update = verified_update()?;
+        let mut auto = true;
+        let press = |update: &mut Updates,
+                     label: &str,
+                     client: &str,
+                     auto: &mut bool|
+         -> Result<bool, Box<dyn std::error::Error>> {
+            let mut install = false;
+            click(&ctx, l(label), |ui| {
+                let gate = match client {
+                    "blocked" => Gate::Blocked("draft".to_string()),
+                    "" => Gate::Ready,
+                    id => Gate::Disconnect {
+                        clients: vec![id.into()],
+                        workspace: false,
+                    },
+                };
+                install |= update.panel(ui, &rt, auto, gate);
+            })?;
+            Ok(install)
+        };
+        assert!(!press(&mut update, "退出并安装", "blocked", &mut auto)?);
+        assert!(!press(&mut update, "退出并安装", "one", &mut auto)?);
+        assert!(update.confirmation.is_some());
+        assert!(!press(&mut update, "取消", "one", &mut auto)?);
+        assert!(update.confirmation.is_none());
+        assert!(!press(&mut update, "退出并安装", "one", &mut auto)?);
+        assert!(!press(&mut update, "退出并安装", "two", &mut auto)?);
+        assert!(press(&mut update, "确认断开并安装", "two", &mut auto)?);
+        assert!(press(&mut update, "退出并安装", "", &mut auto)?);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "GPU capture of the session confirmation before handing off to the installer"]
+    fn install_confirmation_capture() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+        let ctx = crate::ui::ops_lab::scene();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let mut update = verified_update()?;
+        let mut auto = true;
+        let mut cap = Capture::new(&rt, &ctx)?;
+        let gate = || Gate::Disconnect {
+            clients: vec!["Codex #42".into()],
+            workspace: false,
+        };
+        for i in 0..4 {
+            if i == 2 {
+                update.confirmation = Some(gate());
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(565., 380.))),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(!update.panel(ui, &rt, &mut auto, gate()));
+                });
+            });
+            let path = root.join(format!("install-{i}.png"));
+            cap.push(&ctx, &out, (i % 2 == 1).then_some(path.as_path()))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn releases_never_downgrade_or_switch_channels() -> Result<(), &'static str> {
         assert!(numbers("1.10.0") > numbers("1.9.16"));

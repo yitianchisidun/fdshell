@@ -1,10 +1,7 @@
 //! Per-attachment desktop consent. Widget state is keyed by a local request id.
 use super::{Desktop, Profile, Ui, egui, localize as l, theme::Caption as _};
-use crate::mcp::{
-    Entry,
-    consent::{MINUTES, Prompt, Scope, Session},
-};
-use std::time::{Duration, SystemTime};
+use crate::mcp::consent::{MINUTES, Prompt, Scope, Session};
+use std::time::Duration;
 
 #[derive(Clone)]
 struct Choice {
@@ -67,7 +64,14 @@ pub(super) fn level(p: &Profile) -> &'static str {
     })
 }
 
-fn scope_names(target: &Profile, items: &[Scope]) -> String {
+pub(super) fn scope_names(target: &Profile, items: &[Scope]) -> String {
+    if items.contains(&Scope::Shell) {
+        return format!(
+            "{} · {}",
+            operation_name(target, Scope::Snapshot),
+            l("任意 Shell 命令")
+        );
+    }
     items
         .iter()
         .map(|&s| operation_name(target, s))
@@ -186,9 +190,14 @@ fn settings(ui: &mut Ui, p: &Prompt, target: &Profile, c: &mut Choice) {
     if c.mode >= count {
         c.mode = 0;
     }
-    super::theme::limited_segments(ui, &mut c.mode, &labels, count);
+    super::theme::segments(ui, &mut c.mode, &labels[..count]);
     if count < labels.len() {
-        ui.caption(read_only_reason(target));
+        ui.caption(format!(
+            "{} · {}",
+            l("所有权限不可用"),
+            read_only_reason(target)
+        ));
+        ui.caption(l("请先编辑连接并保存，再由客户端重新申请。"));
     }
     if old != c.mode {
         c.confirm = false;
@@ -221,15 +230,7 @@ fn settings(ui: &mut Ui, p: &Prompt, target: &Profile, c: &mut Choice) {
             });
     } else {
         let selected = c.selected(p);
-        if selected.contains(&Scope::Shell) {
-            ui.caption(format!(
-                "{} · {}",
-                operation_name(target, Scope::Snapshot),
-                l("任意 Shell 命令")
-            ));
-        } else {
-            ui.caption(scope_names(target, &selected));
-        }
+        ui.caption(scope_names(target, &selected));
     }
     ui.add_space(4.);
     ui.separator();
@@ -368,83 +369,65 @@ impl Desktop {
         ctx.request_repaint();
     }
 }
-pub(super) fn live_access(
-    ui: &mut Ui,
-    hub: &mut crate::mcp::Hub,
-    profiles: &[Profile],
-    journal: Option<&crate::mcp::journal::Journal>,
-) {
-    let mut events = std::collections::VecDeque::new();
-    for slot in &hub.slots {
-        let Some((client, session)) = slot.session() else {
-            continue;
-        };
-        for grant in session.live() {
-            let Some(target) = profiles.iter().find(|p| p.id == grant.target) else {
-                continue;
-            };
-            ui.push_id(grant.id, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(&target.name);
-                    if grant.blocked {
-                        ui.weak(l("已阻止"));
-                    } else {
-                        ui.ctx().request_repaint_after(Duration::from_secs(1));
-                        let n = grant.left.as_secs();
-                        ui.monospace(format!("{:02}:{:02}:{:02}", n / 3600, n / 60 % 60, n % 60));
-                    }
-                    let action = if grant.blocked {
-                        "恢复申请"
-                    } else {
-                        "撤销授权"
-                    };
-                    if super::secondary(ui, l(action))
-                        && session.revoke(grant.target, grant.id, grant.blocked)
-                    {
-                        events.push_back(Entry {
-                            detail: None,
-                            client: client.clone(),
-                            target: Some(grant.target),
-                            service: target.label(),
-                            action,
-                            command: None,
-                            at: SystemTime::now(),
-                            ok: true,
-                        });
-                        ui.ctx().request_repaint();
-                    }
-                });
-                if grant.blocked {
-                    ui.caption(&client);
-                    return;
-                }
-                let level = if grant.scopes.iter().all(|s| s.read()) {
-                    l("只读")
-                } else if crate::mcp::consent::options(target)
-                    .iter()
-                    .all(|s| grant.scopes.contains(s))
-                {
-                    l("所有权限")
-                } else {
-                    l("自定义")
-                };
-                ui.caption(format!(
-                    "{} · {}  {}",
-                    client,
-                    level,
-                    scope_names(target, &grant.scopes)
-                ));
-            });
-        }
-    }
-    if !events.is_empty() && !journal.is_some_and(|db| db.submit(events)) {
-        hub.pause();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_full_access_requires_a_real_write_scope() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use super::super::ops_lab::{click, frame, scene};
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        for (tls, db, protected, full) in [
+            (false, "sample", false, false),
+            (true, "", false, false),
+            (true, "sample", true, false),
+            (true, "sample", false, true),
+        ] {
+            let ctx = scene();
+            let mut desktop = Desktop::from_book(
+                tokio::runtime::Builder::new_current_thread().build()?,
+                &ctx,
+                None,
+                Default::default(),
+                String::new(),
+            );
+            let mut p = Profile::new("postgres");
+            p.id = 1;
+            p.name = "Lab".into();
+            p.host = "localhost".into();
+            p.mcp_access = true;
+            p.database = db.into();
+            p.protect = protected;
+            p.tls = tls;
+            desktop.book.profiles.push(p.clone());
+            let session = Session::default();
+            let mut req = Box::pin(session.authorize(&p, 1, Scope::Snapshot, &ctx));
+            rt.block_on(async {
+                tokio::select!{ biased; _=&mut req=>panic!("missing prompt"), _=tokio::task::yield_now()=>{} }
+            });
+            let prompt = session.pending().ok_or("no prompt")?;
+            let mut paint = |ui: &mut Ui| {
+                desktop.approval_ui(ui.ctx(), "Lab".into(), session.clone(), prompt.clone())
+            };
+            if full {
+                click(&ctx, l("所有权限"), &mut paint)?;
+            } else {
+                frame(&ctx, vec![], &mut paint);
+                let visible = frame(&ctx, vec![], &mut paint);
+                assert!(visible.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(l("所有权限不可用")))));
+                assert!(!visible.shapes.iter().any(
+                    |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==l("所有权限"))
+                ));
+            }
+            click(&ctx, l("允许"), &mut paint)?;
+            rt.block_on(req)?;
+            assert_eq!(session.live()[0].scopes.contains(&Scope::Update), full);
+        }
+        Ok(())
+    }
 
     #[test]
     fn extending_duration_requires_fresh_shell_confirmation() -> Result<(), &'static str> {

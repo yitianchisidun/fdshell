@@ -79,6 +79,15 @@ impl Drop for Endpoint {
     }
 }
 impl Endpoint {
+    #[cfg(test)]
+    pub(crate) fn attach_fixture(&mut self, app: &str, serial: u64) -> consent::Session {
+        let mut peer = self.peer.lock().unwrap_or_else(|err| err.into_inner());
+        peer.ready = true;
+        peer.application = app.into();
+        peer.client = format!("{app} #{serial}");
+        Self::sync_peer(&mut self.client, &mut self.application, &mut peer);
+        peer.consent.clone()
+    }
     pub fn active(&self) -> bool {
         self.task.is_some()
     }

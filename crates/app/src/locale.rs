@@ -1011,10 +1011,80 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "稍后" => ["稍後", "後で", "Later"],
         "下载更新" => ["下載更新", "ダウンロード", "Download update"],
         "退出并安装" => ["結束並安裝", "終了してインストール", "Quit and install"],
-        "请先保存修改并关闭活动会话" => [
-            "請先儲存修改並關閉活動工作階段",
-            "変更を保存し、接続中のセッションを終了してください",
-            "Save changes and close active sessions first",
+        "关闭只读保护？" => [
+            "關閉唯讀保護？",
+            "読み取り専用保護を解除しますか？",
+            "Turn off read-only protection?",
+        ],
+        "保存后，本地可写入，MCP 可申请所有权限。每次新会话仍需授权。" => {
+            [
+                "儲存後，本機可寫入，MCP 可申請所有權限。每次新工作階段仍須授權。",
+                "保存後はローカルで書き込みが可能になり、MCP はフルアクセスを申請できます。新しいセッションごとに承認が必要です。",
+                "Saving enables local writes and lets MCP request full access. Each new session still needs approval.",
+            ]
+        }
+        "关闭保护" => ["關閉保護", "保護を解除", "Turn Off Protection"],
+        "所有权限不可用" => [
+            "所有權限無法使用",
+            "フルアクセス不可",
+            "Full access unavailable",
+        ],
+        "请先编辑连接并保存，再由客户端重新申请。" => [
+            "請先編輯連線並儲存，再由用戶端重新申請。",
+            "接続設定を編集して保存し、クライアントから再度申請してください。",
+            "Edit and save the connection, then request access again from the client.",
+        ],
+        "剩余" => ["剩餘", "残り", "Left"],
+        "授权剩余时间" => ["授權剩餘時間", "許可の残り時間", "Access time remaining"],
+        "请先完成当前对话框中的操作。" => [
+            "請先完成目前對話框中的操作。",
+            "先にダイアログの操作を完了してください。",
+            "Finish the current dialog first.",
+        ],
+        "正在保存，请稍候。" => [
+            "正在儲存，請稍候。",
+            "保存中です。お待ちください。",
+            "Saving, please wait.",
+        ],
+        "设置尚未保存，请先应用或取消修改。" => [
+            "設定尚未儲存，請先套用或取消修改。",
+            "未保存の設定を適用またはキャンセルしてください。",
+            "Apply or cancel unsaved settings first.",
+        ],
+        "请先完成数据库结构编辑。" => [
+            "請先完成資料庫結構編輯。",
+            "データベース構造の編集を完了してください。",
+            "Finish editing the database structure first.",
+        ],
+        "请先处理 MQTT 草稿或正在进行的文件操作。" => [
+            "請先處理 MQTT 草稿或正在進行的檔案操作。",
+            "MQTT の下書きまたはファイル操作を先に完了してください。",
+            "Finish the MQTT draft or file operation first.",
+        ],
+        "请等待 Redis 命令完成。" => [
+            "請等待 Redis 命令完成。",
+            "Redis コマンドの終了をお待ちください。",
+            "Wait for the Redis command to finish.",
+        ],
+        "工作区有活动会话。" => [
+            "工作區有活動工作階段。",
+            "作業中のセッションがあります。",
+            "There are active workspace sessions.",
+        ],
+        "将断开活动会话并结束本次授权。安装完成后自动重开。" => [
+            "將中斷活動工作階段並結束本次授權。安裝完成後自動重新開啟。",
+            "セッションを切断し、現在の許可を終了します。インストール後に自動で再起動します。",
+            "Active sessions will disconnect and current grants will end. The app will reopen after installation.",
+        ],
+        "确认断开并安装" => [
+            "確認中斷並安裝",
+            "切断してインストール",
+            "Disconnect and install",
+        ],
+        "安装已取消，会话或编辑状态已变化，请重新确认。" => [
+            "安裝已取消，工作階段或編輯狀態已變更，請重新確認。",
+            "セッションまたは編集内容が変更されたため、インストールをキャンセルしました。再度確認してください。",
+            "Installation canceled. Sessions or edits changed. Review and try again.",
         ],
         "安装包已校验" => [
             "安裝程式已驗證",
@@ -1784,11 +1854,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "找不到相符的安裝目錄，請手動安裝",
             "インストール先が一致しません。手動でインストールしてください。",
             "Installation not found. Install manually.",
-        ],
-        "安装已取消，请先保存修改并关闭活动会话" => [
-            "已取消安裝，請先儲存修改並關閉活動工作階段",
-            "インストールを中止しました。変更を保存してセッションを終了してください。",
-            "Installation canceled. Save changes and close active sessions first.",
         ],
         "安装完成后将自动重新打开 fdshell" => [
             "安裝完成後將自動重新開啟 fdshell",
