@@ -27,10 +27,10 @@ pub(super) fn tree(
         database.indent(ui);
         let hit = super::branch(ui, "sql", &title, "", open, selected && b.preview.is_none());
         hit.context_menu(|ui| super::studio::db_menu(ui, p, &title, false));
-        if hit.clicked() {
+        if super::navigation_click(&hit) {
             if super::arrow_clicked(&hit) {
                 open = !open;
-            } else if super::activate_item(&hit, (p.id, &title)) {
+            } else {
                 open = true;
                 choice = Some(None);
             }
@@ -64,9 +64,13 @@ pub(super) fn tree(
                     group.indent(ui);
                     let hit = super::branch(ui, "folder", schema, "", open, current);
                     hit.context_menu(|ui| super::studio::schema_menu(ui, b.target(), schema));
-                    if hit.clicked() {
+                    if super::navigation_click(&hit) {
                         if current {
-                            open = !open;
+                            let arrow = super::arrow_clicked(&hit);
+                            open = !arrow || !open;
+                            if !arrow {
+                                choice = Some(None);
+                            }
                             if filter.active() {
                                 filter.set(ui, id, open)
                             } else {
@@ -131,7 +135,7 @@ fn groups(
                     super::studio::view_menu(ui, b.target(), &b.tree.schema, None)
                 }
             });
-            if hit.clicked() {
+            if super::navigation_click(&hit) {
                 if filter.active() {
                     filter.set(ui, id, !open);
                 } else if base {
@@ -168,12 +172,15 @@ fn groups(
                         &t.label(hide || p.driver == "mysql"),
                         current || super::picked(ui, pick),
                     );
-                    super::pick(ui, &hit, pick);
+                    let open = super::navigation_click(&hit);
+                    if open {
+                        super::pick(ui, &hit, pick);
+                    }
                     if !base {
                         hit.context_menu(|ui| {
                             super::studio::view_menu(ui, b.target(), &t.schema, Some(t))
                         });
-                        if super::activate_item(&hit, pick) {
+                        if open {
                             super::studio::view_open(ui, b.target(), t);
                         }
                         return;
@@ -186,7 +193,7 @@ fn groups(
                             ui.close();
                         }
                     });
-                    if super::activate_item(&hit, pick) {
+                    if open {
                         choice = Some(Some(i));
                     }
                 });
@@ -278,7 +285,8 @@ fn grid(
         if !ui.is_rect_visible(rect) {
             continue;
         }
-        if hit.clicked() {
+        let open = super::navigation_click(&hit);
+        if open {
             ui.data_mut(|d| d.insert_temp(selected, i));
         }
         super::theme::band(ui, rect, count - 1);
@@ -357,14 +365,14 @@ fn grid(
                     ui.close();
                 }
             });
-        }
-        if !t.base {
+            if open {
+                choice = Some(Request::Open(i));
+            }
+        } else {
             hit.context_menu(|ui| super::studio::view_menu(ui, b.target(), &t.schema, Some(t)));
-            if super::activate_item(&hit, (&t.schema, &t.name)) {
+            if open {
                 super::studio::view_open(ui, b.target(), t);
             }
-        } else if super::activate_item(&hit, (&t.schema, &t.name)) {
-            choice = Some(Request::Open(i));
         }
     }
     if count == 0 {
@@ -966,7 +974,10 @@ pub(super) fn directory(
                     let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let pick = ui.id().with((p.id, name));
                     hit.context_menu(|ui| super::studio::db_menu(ui, p, name, false));
-                    super::pick(ui, &hit, pick);
+                    if !busy && super::navigation_click(&hit) {
+                        super::pick(ui, &hit, pick);
+                        action = Some(Browse::Open(name.clone()));
+                    }
                     super::theme::band(ui, rect, i);
                     super::theme::table_row(ui, rect, &hit, super::picked(ui, pick));
                     for n in 1..cols {
@@ -985,9 +996,6 @@ pub(super) fn directory(
                         caption(ui, col(rect, 2), collation, false, muted);
                     }
                     line(ui, rect);
-                    if super::activate_item(&hit, (p.id, name)) {
-                        action = Some(Browse::Open(name.clone()));
-                    }
                 }
             });
     }
@@ -1088,7 +1096,7 @@ mod tests {
         }
     }
     #[test]
-    fn single_selects_double_opens() {
+    fn first_click_opens_table_and_repeat_is_consumed() {
         let ctx = egui::Context::default();
         crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
         let b = fixture();
@@ -1120,6 +1128,6 @@ mod tests {
                 },
             );
         }
-        assert_eq!(opens, [(4, 0)]);
+        assert_eq!(opens, [(2, 0)]);
     }
 }

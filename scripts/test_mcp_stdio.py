@@ -57,6 +57,9 @@ def all_tools(client, metadata, tools):
     # Conform to each advertised input schema but use an expired handle so
     # neither an authorization request nor a remote operation is possible.
     samples = {
+        "line": "PING", "cursor": "0", "position": "0", "deadlineMs": "-1",
+        "seconds": "60", "value": "new", "resourceId": "a" * 64, "partitions": "1",
+        "expectedSha256": "", "input": "", "version": "", "pid": "42", "confirmPid": "42", "startTicks": "1",
         "id": "a" * 64, "image": "sha256:" + "1" * 64, "sql": "SELECT 1",
         "offset": "0", "partition": "0", "limit": "1", "page": "1",
         "hostPort": "", "containerPort": "", "payload": "CANARY",
@@ -77,7 +80,16 @@ def all_tools(client, metadata, tools):
             }
         elif command:
             args["command"] = command.get("enum", ["pwd"])[0]
-        result = invoke(client, metadata, name, args, i)
+        # Only these synthetic expired handles may be repeated. An excess
+        # request must be rejected before dispatch without dropping the pipe.
+        params = dict(metadata, name=name, arguments=args)
+        reply = send(client, "tools/call", params, i)
+        if "error" in reply:
+            assert reply["error"]["code"] == -32000 and reply["error"]["message"].startswith("RATE_LIMIT:")
+            time.sleep(1.05)
+            reply = send(client, "tools/call", params, i + 1000)
+            print("PASS explicit rate limit and same-session recovery")
+        result = reply["result"]
         assert result["isError"] and "CONNECTION_EXPIRED" in result["content"][0]["text"], name
         denied += 1
     unknown = send(client, "tools/call", dict(metadata, name="CANARY", arguments={}), 499)
@@ -116,7 +128,7 @@ def exercise(first, second, root):
             tool = by_name[f"fdshell_{service}_{op}"]
             assert tool["annotations"]["readOnlyHint"] == (op not in ("publish", "requeue", "control", "deploy"))
             assert tool["inputSchema"]["properties"]["command"]["type"] == "object"
-    for name in ("fdshell_sql_query", "fdshell_sql_update", "fdshell_redis_get", "fdshell_redis_set", "fdshell_mqtt_subscribe", "fdshell_mqtt_publish"):
+    for name in ("fdshell_sql_query", "fdshell_sql_update", "fdshell_sql_add_column", "fdshell_redis_get", "fdshell_redis_set", "fdshell_mqtt_subscribe", "fdshell_mqtt_publish"):
         tool = next(t for t in tools if t["name"] == name)
         assert tool["annotations"]["readOnlyHint"] == name.endswith(("_get", "_query", "_subscribe"))
         assert tool["inputSchema"]["properties"]["command"]["type"] == "object"
@@ -129,7 +141,7 @@ def exercise(first, second, root):
     ]
     for index, (name, command) in enumerate(rejected, 5):
         assert invoke(first, {}, name, {"command": command,"connectionId":"expired"}, index)["isError"]
-    # Let each pipe start the burst in a fresh 64-request/s window.
+    # Exercise both protocol generations, including a burst over 64 requests.
     extra = all_tools(first, {}, tools) + all_tools(second, modern, tools)
     time.sleep(1.05)
 

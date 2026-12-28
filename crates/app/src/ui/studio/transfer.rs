@@ -804,7 +804,7 @@ mod tests {
         ctx.set_fonts(crate::desktop_fonts());
         theme::install(&ctx);
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-        let app = Desktop::from_book(runtime, &ctx, None, Default::default(), String::new());
+        let mut app = Desktop::from_book(runtime, &ctx, None, Default::default(), String::new());
         let mut p = Profile::new("mysql");
         p.database = "demo".into();
         let mut dialog = Dialog {
@@ -848,7 +848,7 @@ mod tests {
                         ..Default::default()
                     };
                     let frame = ctx.run(input, |ctx| {
-                        assert!(dialog.show(&app, ctx));
+                        assert!(dialog.show(&mut app, ctx));
                     });
                     if n >= 8 {
                         let rect = egui::AreaState::load(&ctx, egui::Id::new("database-operation"))

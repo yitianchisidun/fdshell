@@ -44,8 +44,10 @@ class Processes(unittest.TestCase):
 
     def test_next_snapshot_closes_old_handles(self):
         incoming=io.BytesIO(b"NEXT\nTERM 0\n")
-        with patch.object(monitor.sys,"stdin",Mock(buffer=incoming)), patch.object(monitor,"sample",side_effect=[{81:(self.identity,2,100)},{}]), patch("builtins.print"):
+        with patch.object(monitor.sys,"stdin",Mock(buffer=incoming)), patch.object(monitor,"sample",side_effect=[{81:(self.identity,2,100)},{}]), patch("builtins.print") as output:
             monitor.main()
+        self.assertEqual(output.call_args_list[0].args[0], '[[81,"worker",2,100,true,123]]')
+        self.assertEqual(output.call_args.args[0], "denied")
         self.os.close.assert_called_once_with(101)
         self.signal.pidfd_send_signal.assert_called_once_with(101,0)
 

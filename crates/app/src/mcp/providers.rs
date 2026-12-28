@@ -64,6 +64,13 @@ pub static TOOLS: &[Tool] = &[
         },
         handler: |p, password, line| Box::pin(ssh(p, password, line)),
     },
+    data::Kind::SshMonitor.tool(),
+    data::Kind::SshProcesses.tool(),
+    data::Kind::SshStop.tool(),
+    data::Kind::SftpList.tool(),
+    data::Kind::SftpRead.tool(),
+    data::Kind::SftpWrite.tool(),
+    data::Kind::SftpManage.tool(),
     Tool {
         name: SQL,
         drivers: &["mysql", "postgres", "dm"],
@@ -109,6 +116,11 @@ pub static TOOLS: &[Tool] = &[
     data::Kind::DockerHub.tool(),
     data::Kind::DockerPlan.tool(),
     data::Kind::DockerDeploy.tool(),
+    data::Kind::DockerEngine.tool(),
+    data::Kind::DockerResource.tool(),
+    data::Kind::DockerCreate.tool(),
+    data::Kind::DockerRename.tool(),
+    data::Kind::QueueProbe.tool(),
     data::Kind::KafkaList.tool(),
     data::Kind::KafkaBrokers.tool(),
     data::Kind::RocketLag.tool(),
@@ -117,6 +129,7 @@ pub static TOOLS: &[Tool] = &[
     data::Kind::KafkaLag.tool(),
     data::Kind::KafkaRead.tool(),
     data::Kind::KafkaPublish.tool(),
+    data::Kind::KafkaCreate.tool(),
     data::Kind::RocketList.tool(),
     data::Kind::RocketRoute.tool(),
     data::Kind::RocketRead.tool(),
@@ -126,12 +139,28 @@ pub static TOOLS: &[Tool] = &[
     data::Kind::RabbitBindings.tool(),
     data::Kind::RabbitPublish.tool(),
     data::Kind::RabbitRequeue.tool(),
+    data::Kind::RabbitDeclare.tool(),
+    data::Kind::RabbitExchange.tool(),
+    data::Kind::RabbitBind.tool(),
+    data::Kind::RabbitAck.tool(),
     data::Kind::Subscribe.tool(),
+    data::Kind::Shared.tool(),
     data::Kind::Publish.tool(),
+    data::Kind::Retain.tool(),
+    data::Kind::ClearRetained.tool(),
     data::Kind::Query.tool(),
     data::Kind::Update.tool(),
+    data::Kind::AddColumn.tool(),
+    data::Kind::SqlCatalog.tool(),
+    data::Kind::SqlManage.tool(),
+    data::Kind::SqlInsert.tool(),
     data::Kind::Get.tool(),
     data::Kind::Set.tool(),
+    data::Kind::RedisConsole.tool(),
+    data::Kind::RedisScan.tool(),
+    data::Kind::RedisRead.tool(),
+    data::Kind::RedisHset.tool(),
+    data::Kind::RedisExpire.tool(),
 ];
 impl Tool {
     pub(super) fn presets(&self) -> impl Iterator<Item = &'static str> {
@@ -147,9 +176,11 @@ impl Tool {
 
     pub fn eligible(&self, p: &Profile) -> bool {
         p.mcp_access && self.drivers.contains(&p.driver.as_str()) && (!self.tls || p.tls)
+            && !(matches!(self.commands, Commands::Data(data::Kind::Shared))
+                && p.mqtt.as_deref().is_some_and(|cfg| !cfg.v5))
             // The metadata connection may use a server default. Never inherit it for table access.
             && !(p.database.trim().is_empty()
-                && matches!(self.commands, Commands::Data(data::Kind::Query | data::Kind::Update)))
+                && matches!(self.commands, Commands::Data(data::Kind::Query | data::Kind::Update | data::Kind::AddColumn | data::Kind::SqlCatalog | data::Kind::SqlManage | data::Kind::SqlInsert)))
     }
     pub fn permitted(&self, p: &Profile, line: &str) -> bool {
         self.eligible(p)
@@ -248,12 +279,76 @@ impl Tool {
         let output = zeroize::Zeroizing::new((self.handler)(&mut p, &password, command).await?);
         // The role and a database are frequently both called "postgres".
         // This typed projection has no user field. Keep the secret filter.
-        let redact_user = if self.name == SQL && command == "databases" {
-            ""
-        } else {
-            &p.user
-        };
+        let redact_user =
+            if (self.name == SQL && command == "databases") || self.name == "fdshell_sql_catalog" {
+                ""
+            } else {
+                &p.user
+            };
+        // Only decode our own envelopes. Raw logs and user JSON must keep
+        // their key order, whitespace, duplicate fields and number precision.
+        use data::Kind::*;
+        if matches!(
+            self.commands,
+            Commands::Data(
+                SshMonitor
+                    | SshProcesses
+                    | SftpList
+                    | SftpRead
+                    | SftpWrite
+                    | SftpManage
+                    | SqlCatalog
+                    | RedisScan
+                    | RedisRead
+                    | RedisHset
+                    | RedisExpire
+                    | Subscribe
+                    | Shared
+                    | QueueProbe
+                    | KafkaList
+                    | KafkaBrokers
+                    | KafkaPartitions
+                    | KafkaGroups
+                    | KafkaLag
+                    | KafkaRead
+                    | RocketList
+                    | RocketLag
+                    | RocketRoute
+                    | RocketRead
+                    | RabbitList
+                    | RabbitExchanges
+                    | RabbitBindings
+                    | RabbitRequeue
+                    | RabbitAck
+                    | DockerList
+                    | DockerEngine
+                    | DockerResource
+            )
+        ) && output.starts_with(['{', '['])
+            && let Ok(mut data @ (Value::Object(_) | Value::Array(_))) =
+                serde_json::from_str::<Value>(&output)
+        {
+            // Keep object keys, counters and cursors intact even when a role is named "a".
+            filter_values(&mut data, &password, redact_user);
+            let body = data.to_string();
+            if body.len() >= 5800 {
+                return Err("RESULT_TOO_LARGE: narrow the selection or read a smaller page.");
+            }
+            return Ok(body);
+        }
         Ok(filtered(&output, &password, redact_user))
+    }
+}
+fn filter_values(value: &mut Value, password: &str, user: &str) {
+    match value {
+        Value::String(s) => *s = filtered(s, password, user),
+        Value::Array(values) => values
+            .iter_mut()
+            .for_each(|v| filter_values(v, password, user)),
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|v| filter_values(v, password, user)),
+        _ => {}
     }
 }
 fn filtered(output: &str, password: &str, user: &str) -> String {
@@ -400,6 +495,11 @@ mod tests {
     }
     #[test]
     fn output_redacts_local_identity_and_controls() {
+        let mut data = json!({"data":["secret",{"count":2,"name":"a"}]});
+        filter_values(&mut data, "secret", "a");
+        assert_eq!(data["data"][1]["count"], 2);
+        assert_eq!(data["data"][1]["name"], "[redacted]");
+        assert!(!data.to_string().contains("secret"));
         assert_eq!(
             filtered("alice secret\u{202e}\u{1b}!", "secret", "alice"),
             "[redacted] [redacted]!"

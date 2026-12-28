@@ -1,0 +1,319 @@
+use super::*;
+use crate::mcp::{consent, detail};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+fn mutations_need_tls_writable_profile_and_matching_target() -> TestResult {
+    for (kind, driver, input) in [
+        (
+            Kind::KafkaCreate,
+            "kafka",
+            json!({"target":"jobs","partitions":"3","confirmTarget":"jobs"}),
+        ),
+        (
+            Kind::RabbitDeclare,
+            "rabbitmq",
+            json!({"target":"jobs","confirmTarget":"jobs"}),
+        ),
+        (
+            Kind::RabbitExchange,
+            "rabbitmq",
+            json!({"target":"jobs","exchangeType":"direct","confirmTarget":"jobs"}),
+        ),
+        (
+            Kind::RabbitBind,
+            "rabbitmq",
+            json!({"target":"jobs","exchange":"alerts","routingKey":"a","confirmTarget":"jobs"}),
+        ),
+        (
+            Kind::RabbitAck,
+            "rabbitmq",
+            json!({"target":"jobs","confirmTarget":"jobs"}),
+        ),
+        (Kind::Shared, "mqtt", json!({"group":"g","filter":"a/+"})),
+        (
+            Kind::Retain,
+            "mqtt",
+            json!({"topic":"jobs","confirmTopic":"jobs","payload":"x","qos":"1"}),
+        ),
+        (
+            Kind::ClearRetained,
+            "mqtt",
+            json!({"topic":"jobs","confirmTopic":"jobs","qos":"2"}),
+        ),
+    ] {
+        let tool = kind.tool();
+        let line = input.to_string();
+        let mut p = Profile::new(driver);
+        p.mcp_access = true;
+        let scope = consent::scope(&tool, &line).ok_or(tool.name)?;
+        assert!(!scope.read() && !tool.read_only && !tool.permitted(&p, &line));
+        assert!(!consent::options(&p).contains(&scope));
+        p.protect = false;
+        p.mcp_read_only = true;
+        assert!(!tool.permitted(&p, &line));
+        p.mcp_read_only = false;
+        assert!(tool.permitted(&p, &line), "{}", tool.name);
+        assert!(consent::options(&p).contains(&scope));
+        let mut changed = input;
+        if matches!(kind, Kind::Shared) {
+            changed["group"] = json!("a/b");
+        } else if changed.get("topic").is_some() {
+            changed["topic"] = json!("new");
+        } else {
+            changed["target"] = json!("new");
+        }
+        assert!(!tool.permitted(&p, &changed.to_string()));
+        p.tls = false;
+        assert!(!tool.permitted(&p, &line));
+        p.tls = true;
+        p.mcp_access = false;
+        assert!(!tool.permitted(&p, &line));
+    }
+    for driver in ["kafka", "rabbitmq", "rocketmq"] {
+        let mut p = Profile::new(driver);
+        p.mcp_access = true;
+        assert!(Kind::QueueProbe.tool().permitted(&p, "{}"));
+        p.tls = false;
+        assert!(!Kind::QueueProbe.tool().permitted(&p, "{}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn queue_request_limits_routes_and_timestamps() -> TestResult {
+    let parse = |kind: Kind, op: &str, v: Value| request(kind, op, &kind.parse(&v.to_string())?);
+    let create = |name: &str, count: &str| {
+        parse(
+            Kind::KafkaCreate,
+            "create",
+            json!({"target":name,"confirmTarget":name,"partitions":count}),
+        )
+    };
+    assert_eq!(create("jobs", "256").ok_or("create")?.partition, 256);
+    assert!(create("jobs", "257").is_none() && create("jobs", "0").is_none());
+    assert!(create("__transaction_state", "3").is_none());
+    let read = json!({"target":"events","partition":"2","offset":"-1","timestamp":"1735040123456","limit":"7"});
+    let k = parse(Kind::KafkaRead, "read", read.clone()).ok_or("kafka")?;
+    assert_eq!(
+        (k.timestamp, k.partition, k.offset, k.limit),
+        (1735040123456, 2, -1, 7)
+    );
+    for (field, value) in [
+        ("partition", "-0"),
+        ("partition", "2147483648"),
+        ("timestamp", "0"),
+        ("offset", "1"),
+        ("limit", "101"),
+        ("includeHeaders", "sometimes"),
+    ] {
+        let mut invalid = read.clone();
+        invalid[field] = json!(value);
+        assert!(parse(Kind::KafkaRead, "read", invalid).is_none());
+    }
+    let mut rocket = read;
+    rocket["messageKey"] = json!("event-3");
+    rocket["broker"] = json!("a");
+    rocket["tags"] = json!("red || blue");
+    let r = parse(Kind::RocketRead, "read", rocket).ok_or("rocket")?;
+    assert_eq!(r.timestamp, k.timestamp);
+    assert_eq!(r.key, "event-3");
+    assert_eq!(r.tags, "red || blue");
+    let mut input = json!({"target":"jobs","confirmTarget":"jobs"});
+    let ack = parse(Kind::RabbitAck, "ack", input.clone()).ok_or("ack")?;
+    assert_eq!((ack.limit, ack.ack_limit), (1, Some(LIMIT)));
+    input["limit"] = json!("2");
+    assert!(parse(Kind::RabbitAck, "ack", input).is_none());
+    let bind = |key: &str| {
+        parse(
+            Kind::RabbitBind,
+            "bind",
+            json!({"target":"jobs","confirmTarget":"jobs","exchange":"news","routingKey":key}),
+        )
+    };
+    assert_eq!(bind("x.*").ok_or("bind")?.key, "x.*");
+    assert!(bind(&"名".repeat(86)).is_none());
+    let exchange = |name: &str| {
+        parse(
+            Kind::RabbitExchange,
+            "exchange",
+            json!({"target":"jobs","confirmTarget":"jobs","exchangeType":name}),
+        )
+    };
+    assert_eq!(exchange("fanout").ok_or("exchange")?.key, "fanout");
+    assert!(exchange("unknown").is_none());
+    Ok(())
+}
+
+#[test]
+fn kafka_preserves_binary_null_empty_and_order_only_on_request() -> TestResult {
+    let input = json!({"target":"orders","partition":"0","encoding":"base64","payload":"/wA=",
+        "messageKey":"AQI=","keyEncoding":"base64","headers":r#"[["secretname",null],["x",""],["x","/w=="]]"#});
+    let line = input.to_string();
+    let args = Kind::KafkaPublish.parse(&line).ok_or("arguments")?;
+    let r = request(Kind::KafkaPublish, "publish", &args).ok_or("record")?;
+    assert!(r.binary && r.key.is_empty() && r.payload == "/wA=");
+    let item = queue::Item {
+        kafka: r.kafka,
+        ..Default::default()
+    };
+    let hidden = queue_result(std::slice::from_ref(&item), false)?;
+    assert!(!hidden.contains("Kafka") && !hidden.contains("AQI="));
+    let output: Value = serde_json::from_str(&queue_result(&[item], true)?)?;
+    let kafka = &output[0]["Kafka"];
+    assert_eq!(kafka["Key"], "AQI=");
+    assert_eq!(
+        kafka["Headers"],
+        json!([
+            {"Name":STANDARD.encode("secretname"),"Value":null},
+            {"Name":"eA==","Value":""},
+            {"Name":"eA==","Value":"/w=="}
+        ])
+    );
+    let detail = detail::describe("fdshell_kafka_publish", &line);
+    for secret in ["AQI=", "secretname", "/wA=", "/w=="] {
+        assert!(!detail.contains(secret));
+    }
+    for (field, value) in [
+        ("payload", "IA=="),
+        ("payload", "_"),
+        ("headers", r#"[["x","abc"]]"#),
+        ("messageKey", "!"),
+        ("encoding", "unknown"),
+    ] {
+        let mut bad = input.clone();
+        bad[field] = json!(value);
+        assert!(Kind::KafkaPublish.parse(&bad.to_string()).is_none());
+    }
+    assert_eq!(
+        queue_result(
+            &[queue::Item {
+                body: Some("B".repeat(LIMIT)),
+                ..Default::default()
+            }],
+            false
+        ),
+        Err(LARGE)
+    );
+    Ok(())
+}
+
+#[test]
+fn mqtt_rejects_implicit_clear_and_masks_private_properties() -> TestResult {
+    let input = json!({"topic":"a","confirmTopic":"a","qos":"2","payload":"ff 00","encoding":"hex","properties":r#"[["x","private"],["x","second"]]"#,"correlationBase64":"AAE=","responseTopic":"reply","contentType":"text/test","expiry":"15"});
+    let line = input.to_string();
+    let args = Kind::Retain.parse(&line).ok_or("arguments")?;
+    let Action::Publish(m) = mqtt_action(Kind::Retain, &args).ok_or("publish")? else {
+        return Err("action".into());
+    };
+    assert!(m.retain && m.qos == 2 && m.body == [255, 0] && m.correlation == [0, 1]);
+    let hidden = sample(m.clone(), &json!({}))?;
+    assert!(!hidden.contains("private"));
+    let visible: Value = serde_json::from_str(&sample(m, &json!({"includeProperties":"true"}))?)?;
+    assert_eq!(
+        visible["properties"],
+        json!([["x", "private"], ["x", "second"]])
+    );
+    assert_eq!(visible["payload"], "/wA=");
+    let audit = detail::describe("fdshell_mqtt_retain", &line);
+    assert!(!audit.contains("private") && !audit.contains("AAE=") && !audit.contains("ff 00"));
+    for (field, value) in [
+        ("qos", "3"),
+        ("responseTopic", "a/#"),
+        ("properties", "{}"),
+        ("expiry", "4294967296"),
+        ("expiry", "0"),
+        ("payload", "20"),
+        ("payload", "gg"),
+        ("payload", ""),
+        ("correlationBase64", "*"),
+    ] {
+        let mut bad = input.clone();
+        bad[field] = json!(value);
+        assert!(Kind::Retain.parse(&bad.to_string()).is_none());
+    }
+    assert!(Kind::ClearRetained.parse(&line).is_none());
+    assert!(Kind::Publish.parse(&line).is_none());
+    assert!(
+        Kind::Subscribe
+            .parse(r#"{"filter":"$share/g/a"}"#)
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "only a fresh loopback Mosquitto from scripts/test_mqtt.py"]
+async fn local_broker() -> TestResult {
+    let ports = std::env::var("FDSHELL_MQTT_PORTS")?;
+    let mut p = Profile::new("mqtt");
+    p.name = "mcp-messages".into();
+    p.host = "127.0.0.1".into();
+    p.port = ports.split(',').nth(2).ok_or("TLS listener")?.parse()?;
+    p.mcp_access = true;
+    p.protect = false;
+    p.mqtt.as_mut().ok_or("mqtt")?.ca = std::fs::read_to_string(std::env::var("FDSHELL_TEST_CA")?)?;
+    let send=json!({"topic":"mcp/test","confirmTopic":"mcp/test","payload":"/wA=","encoding":"base64","qos":"2",
+        "properties":r#"[["color","red"],["color","blue"]]"#,"responseTopic":"mcp/response",
+        "correlationBase64":"AAE=","contentType":"application/octet-stream","expiry":"90"}).to_string();
+    let read = r#"{"filter":"mcp/test","qos":"2","includeProperties":"true"}"#;
+    assert_eq!(
+        Kind::Retain.tool().execute(p.clone(), &send).await?,
+        "BROKER_ACK"
+    );
+    let reply: Value =
+        serde_json::from_str(&Kind::Subscribe.tool().execute(p.clone(), read).await?)?;
+    assert_eq!(reply["payload"], "/wA=");
+    assert_eq!(reply["encoding"], "base64");
+    assert_eq!(reply["qos"], 2);
+    assert_eq!(reply["retained"], true);
+    assert_eq!(reply["correlationBase64"], "AAE=");
+    assert_eq!(reply["responseTopic"], "mcp/response");
+    assert_eq!(reply["contentType"], "application/octet-stream");
+    assert_eq!(
+        reply["properties"],
+        json!([["color", "red"], ["color", "blue"]])
+    );
+    let clear = r#"{"topic":"mcp/test","confirmTopic":"mcp/test","qos":"1"}"#;
+    assert_eq!(
+        Kind::ClearRetained.tool().execute(p.clone(), clear).await?,
+        "BROKER_ACK"
+    );
+    let publish = Kind::Publish.tool();
+    let receive = Kind::Shared.tool();
+    let shared = receive.execute(
+        p.clone(),
+        r#"{"group":"fixtures","filter":"mcp/+","qos":"1"}"#,
+    );
+    let write = async {
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+        publish
+            .execute(
+                p.clone(),
+                r#"{"topic":"mcp/test","payload":"new","qos":"0"}"#,
+            )
+            .await
+    };
+    let (message, sent) = tokio::join!(shared, write);
+    assert_eq!(sent?, "SENT_NO_ACK");
+    let delivered: Value = serde_json::from_str(&message?)?;
+    assert_eq!(delivered["payload"], "new");
+    assert!(
+        Kind::Subscribe
+            .tool()
+            .execute(p.clone(), read)
+            .await
+            .is_err_and(|e| e.starts_with("NO_MESSAGE"))
+    );
+    p.mqtt.as_mut().ok_or("mqtt")?.v5 = false;
+    assert!(!Kind::Shared.tool().eligible(&p));
+    assert!(
+        Kind::Retain
+            .tool()
+            .execute(p, &send)
+            .await
+            .is_err_and(|e| e.starts_with("MQTT_5_REQUIRED"))
+    );
+    Ok(())
+}

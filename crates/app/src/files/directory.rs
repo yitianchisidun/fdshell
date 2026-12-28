@@ -723,6 +723,7 @@ impl Packet {
 
 struct Directory {
     path: String,
+    link_hints: bool,
     handle: Vec<u8>,
     packets: VecDeque<Packet>,
     eof: bool,
@@ -750,7 +751,7 @@ fn open_error(packet: &[u8]) -> &'static str {
         _ => ERROR,
     }
 }
-fn canonical_path(real: &[u8]) -> Result<&str> {
+pub(super) fn canonical_path(real: &[u8]) -> Result<&str> {
     let mut names = Frame(real.get(5..).ok_or(INVALID)?);
     if real[0] != 104 || names.number()? != 1 {
         return Err(open_error(real));
@@ -887,6 +888,11 @@ impl Channel {
     }
     pub(super) async fn children(&mut self, path: &str, limit: usize) -> Result<Vec<Entry>> {
         let mut dir = self.open_directory(path, None).await?;
+        // Non-interactive consumers never need STAT hints for symlinks.
+        if dir.path != path {
+            return Err(INVALID);
+        }
+        dir.link_hints = false;
         let mut rows = Vec::new();
         loop {
             let page = dir.page(self).await?;
@@ -927,6 +933,7 @@ impl Directory {
     fn new(path: &str, handle: Vec<u8>) -> Self {
         Self {
             path: path.into(),
+            link_hints: true,
             handle,
             packets: VecDeque::with_capacity(WINDOW),
             eof: false,
@@ -965,7 +972,7 @@ impl Directory {
                 continue;
             }
             if self.eof {
-                if entries.iter().any(|e| e.kind() == super::Node::Link) {
+                if self.link_hints && entries.iter().any(|e| e.kind() == super::Node::Link) {
                     c.finish_list(&self.handle, &self.path, &mut entries)
                         .await?;
                 } else {

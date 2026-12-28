@@ -160,7 +160,7 @@ pub(in crate::ui) fn routines(
         group.indent(ui);
         let hit = ui::branch(ui, "routine", l("存储过程 / 函数"), &count, open, false);
         hit.context_menu(|ui| menu(ui, b.target(), &s, false, None));
-        if hit.clicked() {
+        if ui::navigation_click(&hit) {
             open = !open;
             if filter.active() && b.tree.routines.is_some() {
                 filter.set(ui, id, open);
@@ -219,7 +219,7 @@ pub(in crate::ui) fn routines(
                 false,
             );
             hit.context_menu(|ui| menu(ui, b.target(), &s, false, Some(t)));
-            if ui::activate_item(&hit, (&s, &label, t.kind.keyword())) {
+            if ui::navigation_click(&hit) {
                 action(ui, b.target(), Command::Open(t.clone()));
             }
         });

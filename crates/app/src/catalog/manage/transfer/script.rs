@@ -298,7 +298,7 @@ impl<'a> Tokens<'a> {
         Ok(Some(lit.into()))
     }
 }
-// Local interactive editor only. Never forward free-form input to a driver.
+// The editor and scoped MCP use this parser. Never forward free-form input to a driver.
 pub(crate) fn target(p: &Profile, sql: &str) -> Result<Table> {
     interactive(p, sql).map(|(target, _)| target)
 }
@@ -413,14 +413,25 @@ fn parse_rows(sql: &str, driver: &str, cols: &[Field]) -> Result<Vec<Record>> {
 }
 
 pub(crate) async fn submit(p: &Profile, sql: &str) -> Result<u64> {
+    let link = connect(p, false).await?;
+    checked_insert(p, link, sql, false).await
+}
+pub(crate) async fn checked_insert(
+    p: &Profile,
+    mut link: Link,
+    sql: &str,
+    preview: bool,
+) -> Result<u64> {
     let (t, sql) = interactive(p, sql)?;
     let pg = p.driver == "postgres";
-    let mut link = connect(p, false).await?;
     configure(&mut link, true).await?;
     check_table(&mut link, &t).await?;
     let cols = columns(&mut link, &t, pg, false).await?;
     let rows = parse_rows(sql, &p.driver, &cols)
         .map_err(|_| "仅支持一条带字段名的 INSERT VALUES，请检查列名、值和语句范围。")?;
+    if preview {
+        return Ok(rows.len() as u64);
+    }
     exec(&mut link, "START TRANSACTION".into()).await?;
     let mut batch = Batch {
         respect_identity: true,

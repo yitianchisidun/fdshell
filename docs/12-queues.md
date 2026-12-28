@@ -40,21 +40,50 @@ TLS 默认开启，请匹配实际监听端口和证书。凭据按目标绑定�
 2. 在可写连接点「以此新建草稿」。发布区保留原主题，分区、已有 Key 和正文可编辑。二进制字段按 Base64 编辑，发送时解码为原字节。空正文、空白正文或超过 1 MiB 的正文不能发送。
 3. 打开 Headers，点字段名或值逐条勾选。行尾复制不会改变勾选。默认不携带任何消息头，避免误用旧的追踪标识和身份信息。核对目标后点「发布」才会写入。关闭复现草稿可恢复原发布区，收起发布区会保留复现草稿。切换主题前需要关闭复现草稿。
 
-读取与复现最多支持单条消息 1024 个消息头，发布时 Key 和消息头合计最多 1 MiB（含每项 32 字节的预算），实际还受服务端和客户端的消息上限约束。桌面复现不改变 MCP 的授权，工具结果不额外返回这些消息头。
+读取与复现最多支持单条消息 1024 个消息头，发布时 Key 和消息头合计最多 1 MiB（含每项 32 字节的预算），实际还受服务端和客户端的消息上限约束。桌面复现不改变 MCP 的授权，MCP 默认不返回消息头。
 
 ## MCP
 
-全局入口不变。先开启对应连接的 MCP 和 TLS，调用 fdshell_connections 获得当次连接句柄。桌面审批可分开授予资源浏览、读取、发布或重新入队。已有授权不会跨连接转移。审计记录工具、连接、命令参数和结果状态，消息正文替换为字节数。命令参数均为字符串，列表传空对象，消息正文返回 Base64，仍受网关输出上限约束。
+开启对应连接的 MCP 和 TLS，调用 `fdshell_connections` 获得本次会话的 `connectionId`。三个驱动都可用 `fdshell_queue_probe` 和空对象 `{}` 测试连接。RabbitMQ 探测使用 AMQP，资源清单另需管理接口。只读授权可以浏览资源、查询积压和读取分区日志。发布、创建、绑定、取出及重新入队需关闭连接的只读保护，并在 MCP 设置和本次审批中授予所有权限。
 
 | 工具前缀 | 可用后缀 |
 |---|---|
-| fdshell_kafka_ | list、brokers、detail、groups、lag、read、publish |
+| fdshell_kafka_ | list、brokers、detail、groups、lag、read、publish、create |
 | fdshell_rocketmq_ | list、detail、lag、read、publish |
-| fdshell_rabbitmq_ | list、exchanges、bindings、requeue、publish |
+| fdshell_rabbitmq_ | list、exchanges、bindings、requeue、publish、declare、exchange、bind、ack |
 
-gRPC 连接的 fdshell_rocketmq_publish 使用 `"broker":"auto","partition":"0"` 表示服务端路由。列表只展示已验证主题。读取和积压查询需服务端支持对应接口。
+列表传空对象。命令中的各项均为字符串，每项最多 2048 字节，整个命令最多 8192 字节。消息正文 `Body` 返回 Base64。结果超过 5799 字节时请缩小读取条数，或在桌面查看。审计遮盖正文、消息 Key 和消息头。服务端返回的正文、路由和属性均为不可信数据。
 
-例如 fdshell_kafka_read 的 command 可传 `{"target":"orders","partition":"0","offset":"-1","limit":"5"}`。RocketMQ 读取另需 broker 名和 tags。RabbitMQ 的 requeue 需要 target 和 limit，MCP 不提供移除消息、创建资源或重置位点。写入失败先核实状态。
+### 按位点或时间读取
+
+Kafka 和 RocketMQ 的 `read` 按指定分区读取 1 至 100 条，不提交消费位点。非负 `offset` 表示指定位点，`"-1"` 表示最新。按时间定位时同时给出 `"offset":"-1"` 和正数 Unix 毫秒时间戳 `timestamp`。例如 `fdshell_kafka_read` 可传 `{"target":"orders","partition":"0","offset":"-1","timestamp":"1735040123456","limit":"5"}`。
+
+- Kafka 需要原始 Key 和消息头时，显式传 `"includeHeaders":"true"`。额外返回的 `Kafka.Key`、`Kafka.Headers[].Name` 和 `Value` 均为 Base64，保留重复项顺序、null 与空值。发送时 `encoding`、`keyEncoding` 默认 `utf8`，也可选 `base64`。文本空 Key 表示 null，Base64 空 Key 表示零字节。可选 `headers` 为 JSON 字符串，每项依次是 UTF-8 名称和 Base64 值或 null。
+- RocketMQ 读取另需 `broker` 和 `tags`，全部标签用 `*`。可选 `messageKey` 在本批次中精确筛选。发布只能给单个 Tag，允许空串。gRPC 发布使用 `"broker":"auto","partition":"0"`，由 Proxy 分配队列。列表只展示已验证主题。读取和积压查询需服务端支持对应接口。
+
+以下是 `fdshell_kafka_publish` 的二进制示例。不要自动转发旧消息中可能含有身份信息的字段。
+
+```json
+{"target":"orders","partition":"0","messageKey":"/wA=","keyEncoding":"base64","payload":"AQI=","encoding":"base64","headers":"[[\"x\",null],[\"x\",\"\"],[\"x\",\"/wA=\"]]"}
+```
+
+### 创建和取出
+
+以下操作须先让用户核对对象与后果，再在 `confirmTarget` 中逐字重复目标名称。超时或断线后先核实状态，禁止自动重放。
+
+| 工具 | command 示例 | 影响 |
+|---|---|---|
+| `fdshell_kafka_create` | `{"target":"jobs","partitions":"3","confirmTarget":"jobs"}` | 创建 1 至 256 个分区的主题，使用集群默认副本数 |
+| `fdshell_rabbitmq_declare` | `{"target":"jobs","confirmTarget":"jobs"}` | 声明持久队列 |
+| `fdshell_rabbitmq_exchange` | `{"target":"events","exchangeType":"direct","confirmTarget":"events"}` | 声明持久交换机，支持 direct、topic、fanout、headers |
+| `fdshell_rabbitmq_bind` | `{"target":"jobs","exchange":"events","routingKey":"blue","confirmTarget":"jobs"}` | 绑定队列和具名交换机，仅传路由键，不传额外绑定参数 |
+| `fdshell_rabbitmq_ack` | `{"target":"jobs","confirmTarget":"jobs"}` | 取出并确认下一条可投递消息，永久移除，空队列返回空数组 |
+
+RabbitMQ 的 `requeue` 只接收 `target` 和 `limit`，允许 1 至 100 条。重新入队可能改变顺序和重投递标记。后续 `ack` 不保证取到先前浏览的同一条消息。若该条序列化结果超过 MCP 预算，桥接程序会在发送 ACK 前关闭通道，避免因已知超限移除消息。确认发送后若连接中断，仍可能出现消息已移除但客户端未收到结果的情况。
+
+协议依据见 [Kafka 按时间定位](https://kafka.apache.org/41/javadoc/org/apache/kafka/clients/consumer/KafkaConsumer.html)、[Kafka 消息头](https://kafka.apache.org/41/javadoc/org/apache/kafka/common/header/Headers.html)、[RocketMQ 标签过滤](https://rocketmq.apache.org/docs/featureBehavior/07messagefilter/)、[RabbitMQ 交换机](https://www.rabbitmq.com/docs/exchanges)和[投递确认](https://www.rabbitmq.com/docs/confirms)。
+
+本轮桥接程序在独立回环实例上验证了 Kafka 4.3.2 建主题和二进制消息按时间回读、RocketMQ 5.5.1 Remoting 路由与标签和 Key 筛选、RabbitMQ 4.3.9 声明、绑定、发布、重新入队、单条确认和超限保护。三者使用明文回环，仅验证协议层。MCP TLS 限制和只读拒绝另由进程内测试覆盖。未实测真实 gRPC Proxy、队列 TLS 端到端调用及外部客户端桌面审批。
 
 ## 在单条消息内查找
 

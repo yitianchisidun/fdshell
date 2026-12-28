@@ -34,6 +34,16 @@ fn counter_text(data: &[u8], limit: u32) -> Result<Option<String>> {
 }
 
 impl Channel {
+    pub(super) async fn monitor(&mut self) -> Result<(Sample, Sample)> {
+        let baseline = self.sample("").await?;
+        tokio::time::sleep(WARMUP).await;
+        let mut next = self.sample(&baseline.system).await?;
+        let mut details = Details::default();
+        details.refresh(self).await?;
+        details.attach(&mut next);
+        Ok((baseline, next))
+    }
+
     // Three bounded SFTP rounds for all fixed paths. No outstanding read
     // remains when we close the handles. On error the channel is discarded.
     async fn counters<const N: usize>(

@@ -68,16 +68,7 @@ impl Composer {
                 self.body.as_bytes().to_vec()
             }
             2 => STANDARD.decode(self.body.trim()).ok()?,
-            3 => {
-                let digits = self.body.split_whitespace().collect::<String>();
-                if !digits.is_ascii() || !digits.len().is_multiple_of(2) {
-                    return None;
-                }
-                (0..digits.len())
-                    .step_by(2)
-                    .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).ok())
-                    .collect::<Option<Vec<_>>>()?
-            }
+            3 => mqtt::decode_hex(&self.body)?,
             _ => self.body.as_bytes().to_vec(),
         };
         let properties = self

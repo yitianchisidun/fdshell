@@ -2,12 +2,47 @@ use super::*;
 use crate::ui::{self, theme::Caption as _};
 use egui::{Align, Layout};
 fn input(ui: &mut Ui, v: &mut String, title: &str) {
-    ui.horizontal(|ui| {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let width = [
+        "表空间名称",
+        "原表空间",
+        "初始大小 (MB)",
+        "数据文件",
+        "新名称",
+        "服务器目录",
+        title,
+    ]
+    .into_iter()
+    .map(|key| {
+        ui.painter()
+            .layout_no_wrap(l(key).into(), font.clone(), ui.visuals().text_color())
+            .size()
+            .x
+    })
+    .fold(0.0_f32, f32::max)
+    .ceil();
+    let mut edit = |ui: &mut Ui| {
+        ui.add_sized(
+            vec2(ui.available_width(), theme::CONTROL),
+            theme::entry(theme::line_edit(v)),
+        );
+    };
+    if ui.available_width() < width + 158. {
         ui.label(l(title));
-        ui.add(crate::ui::theme::entry(
-            crate::ui::theme::line_edit(v).desired_width(ui.available_width()),
-        ));
-    });
+        (edit)(ui);
+    } else {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(width, theme::CONTROL),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(width);
+                    ui.label(l(title));
+                },
+            );
+            (edit)(ui);
+        });
+    }
 }
 impl Dialog {
     fn poll_form(&mut self) {
@@ -50,11 +85,16 @@ impl Dialog {
             }
         }
     }
-    pub(super) fn show(&mut self, app: &Desktop, ctx: &Context) -> bool {
+    pub(super) fn show(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
         self.poll_form();
         let mut run = false;
         let mut cancel = false;
         let op = self.plan.op;
+        let title = if op == Action::CreateSchema && self.p.driver == "dm" {
+            "新建模式"
+        } else {
+            op.title()
+        };
         let reviewing = self.transfer.review.is_some();
         let preflight = op == Action::Migrate && self.plan.mapping.is_none();
         let busy = reviewing
@@ -82,11 +122,11 @@ impl Dialog {
                         },
                         20.,
                     );
-                    ui.heading(l(op.title()));
+                    ui.heading(l(title));
                     switching = self.migration_source(ui, app, busy);
                 });
             } else {
-                ui.heading(l(op.title()));
+                ui.heading(l(title));
             }
             if switching {
                 self.source_form(ui, app);
@@ -178,14 +218,51 @@ impl Dialog {
                     }
                     {
                         match op {
-                            Action::CreateSchema => input(ui, &mut self.plan.name, "架构名称"),
+                            Action::CreateSchema => input(ui, &mut self.plan.name, if self.p.driver=="dm" {"模式名称"} else {"架构名称"}),
+                            Action::RenameSchema => {
+                                ui.label(format!("{}   {}",l("架构名称"),self.plan.schema));
+                                input(ui,&mut self.plan.name,"新名称");
+                            }
+                            Action::RenameSpace => {
+                                input(ui,&mut self.plan.schema,"原表空间");
+                                input(ui,&mut self.plan.name,"新名称");
+                            }
+                            Action::CreateSpace => {
+                                input(ui,&mut self.plan.name,"表空间名称");
+                                if self.p.driver=="dm" {
+                                    input(ui,&mut self.plan.location,"数据文件");
+                                    input(ui,&mut self.plan.size_mb,"初始大小 (MB)");
+                                    ui.caption(l("填写服务器上新 .dbf 文件的绝对路径，默认不自动扩展。"));
+                                } else {
+                                    input(ui,&mut self.plan.location,"服务器目录");
+                                    ui.caption(l("填写服务器上已有空目录的绝对路径，所有者须为数据库服务账号。"));
+                                }
+                            }
                             Action::EditDb => {
                                 let allowed = self.plan.check(&self.p);
                                 if let Some(settings) = self.plan.properties.as_mut() {
-                                    ui.add_enabled_ui(allowed.is_ok(), |ui| {
-                                        attributes(ui, settings, self.p.driver == "postgres")
+                                    let pg = self.p.driver == "postgres";
+                                    let can_rename = pg
+                                        && !matches!(
+                                            self.p.database.to_ascii_lowercase().as_str(),
+                                            "postgres" | "template0" | "template1"
+                                        );
+                                    if can_rename {
+                                        ui.add_enabled_ui(!settings.changed(), |ui| {
+                                            input(ui, &mut self.plan.name, "数据库名称");
+                                        });
+                                    } else if !pg {
+                                        ui.caption(l(
+                                            "MySQL 不支持整库改名。可新建目标库后迁移并核对数据。",
+                                        ));
+                                    }
+                                    let renaming = self.plan.name != self.p.database;
+                                    ui.add_enabled_ui(allowed.is_ok() && !renaming, |ui| {
+                                        attributes(ui, settings, pg)
                                     });
-                                    ready = settings.changed() && allowed.is_ok();
+                                    ready = (settings.changed() || renaming)
+                                        && allowed.is_ok()
+                                        && !self.plan.name.trim().is_empty();
                                 } else {
                                     ready = false;
                                 }
@@ -217,6 +294,14 @@ impl Dialog {
                         } else {
                             ready = false;
                         }
+                    }
+                    if self.plan.renaming_database(&self.p) {
+                        ui.caption(l("改名后需重新配置相关连接。输入原库名确认。"));
+                        ui.add_sized(
+                            vec2(ui.available_width(), theme::CONTROL),
+                            theme::entry(theme::line_edit(&mut self.confirm)),
+                        );
+                        ready &= self.confirm == self.p.database;
                     }
                     if self.plan.destructive() {
                         let target = if op == Action::DropDb {
@@ -286,7 +371,7 @@ impl Dialog {
                                     } else if op == Action::Alter {
                                         "应用修改"
                                     } else {
-                                        op.title()
+                                        title
                                     }),
                                 )
                             }
@@ -303,6 +388,23 @@ impl Dialog {
             return false;
         }
         if run {
+            if self.plan.renaming_database(&self.p) {
+                if self.confirm != self.p.database || app.guard_table_draft(ctx, self.p.id) {
+                    return true;
+                }
+                // Release only our idle catalog connection. Never terminate another session.
+                if let Some(browser) = app
+                    .databases
+                    .get_mut(&self.p.id)
+                    .filter(|b| b.target().same_target(&self.p))
+                {
+                    if !browser.available() {
+                        self.error = Some("该库仍有活动连接，请先断开相关会话。");
+                        return true;
+                    }
+                    browser.stop();
+                }
+            }
             return self.submit(app, ctx);
         }
         true

@@ -145,7 +145,7 @@ impl Channel {
             .await
             .map_err(|_| UNKNOWN)
     }
-    async fn require_absent(&mut self, path: &str) -> Result<()> {
+    pub(super) async fn require_absent(&mut self, path: &str) -> Result<()> {
         let reply = self.meta_packet(7, path.as_bytes(), &[]).await?;
         if reply[0] == 105 {
             return Err(INVALID_NAME);
@@ -201,7 +201,7 @@ impl Channel {
         }
         Ok(())
     }
-    async fn change(&mut self, d: &Draft) -> Result<()> {
+    pub(super) async fn change(&mut self, d: &Draft) -> Result<()> {
         d.authorized()?;
         let path = d.path()?;
         self.check_parent(&d.parent).await?;

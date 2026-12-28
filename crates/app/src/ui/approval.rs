@@ -7,22 +7,19 @@ use std::time::Duration;
 struct Choice {
     mode: usize,
     minutes: u64,
-    custom: Vec<Scope>,
     confirm: bool,
 }
 impl Choice {
-    fn new(p: &Prompt) -> Self {
+    fn new() -> Self {
         Self {
             mode: 0,
             minutes: 60,
-            custom: vec![p.need],
             confirm: false,
         }
     }
     fn selected(&self, p: &Prompt) -> Vec<Scope> {
         match self.mode {
-            1 => self.custom.clone(),
-            2 => p.choices.clone(),
+            1 => p.choices.clone(),
             _ => p.choices.iter().copied().filter(|s| s.read()).collect(),
         }
     }
@@ -65,23 +62,18 @@ pub(super) fn level(p: &Profile) -> &'static str {
 }
 
 pub(super) fn scope_names(target: &Profile, items: &[Scope]) -> String {
-    if items.contains(&Scope::Shell) {
-        return format!(
-            "{} · {}",
-            operation_name(target, Scope::Snapshot),
-            l("任意 Shell 命令")
-        );
-    }
+    let shell = items.contains(&Scope::Shell);
     items
         .iter()
+        .filter(|s| !shell || !matches!(s, Scope::Command(_)))
         .map(|&s| operation_name(target, s))
         .collect::<Vec<_>>()
         .join(" · ")
 }
 pub(super) fn ceiling(p: &Profile) -> &'static str {
     l(match (p.driver.as_str(), p.tls, p.mcp_protected()) {
-        ("ssh", _, true) => "预设诊断",
-        ("ssh", _, false) => "允许执行命令",
+        ("ssh", _, true) => "诊断与读取远程文件",
+        ("ssh", _, false) => "命令与远程文件管理",
         ("mysql" | "postgres" | "dm", false, _) => "已加载的库或模式名和表数量",
         ("redis", false, _) => "当前 DB 编号和已加载的键数量",
         (_, false, _) => "需要 TLS",
@@ -90,8 +82,8 @@ pub(super) fn ceiling(p: &Profile) -> &'static str {
         ("kafka" | "rocketmq" | "rabbitmq", _, false) => "消息队列",
         ("docker", _, false) => "Docker",
         ("mqtt", _, false) => "订阅与发布",
-        ("redis", _, false) => "条件修改已有字符串",
-        _ => "条件更新单个字段",
+        ("redis", _, false) => "条件修改键值和有效期",
+        _ => "数据与结构管理",
     })
 }
 
@@ -103,7 +95,7 @@ fn dm_access_ceiling_follows_tls_and_selected_schema() {
     p.database = "FDS_LAB".into();
     assert_eq!(ceiling(&p), l("只读"));
     p.protect = false;
-    assert_eq!(ceiling(&p), l("条件更新单个字段"));
+    assert_eq!(ceiling(&p), l("数据与结构管理"));
     p.tls = false;
     assert_eq!(ceiling(&p), l("已加载的库或模式名和表数量"));
 }
@@ -155,82 +147,56 @@ fn all_desktop_prompts_require_a_scoped_choice() -> Result<(), Box<dyn std::erro
             let mut paint = |ui: &mut Ui| {
                 desktop.approval_ui(ui.ctx(), "Lab".into(), session.clone(), prompt.clone())
             };
-            let reject = need == Scope::Shell;
-            if !reject {
-                click(&ctx, l("自定义"), &mut paint)?;
-                click(&ctx, l("15 分钟"), &mut paint)?;
+            let expected = prompt
+                .choices
+                .iter()
+                .copied()
+                .filter(|s| !need.read() || s.read())
+                .collect::<Vec<_>>();
+            if !need.read() {
+                click(&ctx, l("所有权限"), &mut paint)?;
             }
-            click(&ctx, l(if reject { "拒绝" } else { "允许" }), &mut paint)?;
+            click(&ctx, l("15 分钟"), &mut paint)?;
+            if expected.contains(&Scope::Shell) {
+                click(&ctx, l("确认允许该账号执行任意命令"), &mut paint)?;
+            }
+            click(&ctx, l("允许"), &mut paint)?;
             assert!(session.pending().is_none(), "{driver} {i} {need:?}");
-            let result = rt.block_on(task);
-            if reject {
-                assert!(result.is_err());
-            } else {
-                let (permit, first) = result?;
-                assert!(first && permit.valid());
-                let grant = session.live().pop().ok_or("missing grant")?;
-                assert_eq!(grant.scopes, vec![need]);
-                assert!(grant.left.as_secs() <= 900);
-                assert!(session.revoke(p.id, prompt.id, false));
-                assert!(!permit.valid());
-            }
+            let (permit, first) = rt.block_on(task)?;
+            assert!(first && permit.valid());
+            let grant = session.live().pop().ok_or("missing grant")?;
+            assert_eq!(grant.scopes, expected);
+            assert!(grant.left.as_secs() <= 900);
+            assert!(session.revoke(p.id, prompt.id, false));
+            assert!(!permit.valid());
         }
     }
     Ok(())
 }
 
 fn settings(ui: &mut Ui, p: &Prompt, target: &Profile, c: &mut Choice) {
-    let labels = [l("只读"), l("自定义"), l("所有权限")];
-    let count = if p.choices.iter().any(|s| !s.read()) {
-        3
-    } else {
-        2
-    };
+    let full = p.choices.iter().any(|scope| !scope.read());
     let old = c.mode;
-    if c.mode >= count {
+    if !full {
         c.mode = 0;
     }
-    super::theme::segments(ui, &mut c.mode, &labels[..count]);
-    if count < labels.len() {
+    super::theme::limited_segments(
+        ui,
+        &mut c.mode,
+        &[l("只读"), l("所有权限")],
+        if full { 2 } else { 1 },
+    );
+    if old != c.mode {
+        c.confirm = false;
+    }
+    ui.caption(scope_names(target, &c.selected(p)));
+    if !full {
         ui.caption(format!(
             "{} · {}",
             l("所有权限不可用"),
             read_only_reason(target)
         ));
         ui.caption(l("请先编辑连接并保存，再由客户端重新申请。"));
-    }
-    if old != c.mode {
-        c.confirm = false;
-    }
-    if c.mode == 1 {
-        let columns = if ui.available_width() < 365. { 1 } else { 2 };
-        egui::Grid::new("scopes")
-            .max_col_width(if columns == 1 {
-                ui.available_width()
-            } else {
-                (ui.available_width() - 14.) / 2.
-            })
-            .num_columns(columns)
-            .spacing([14., 5.])
-            .show(ui, |ui| {
-                for (i, &s) in p.choices.iter().filter(|s| **s != Scope::Shell).enumerate() {
-                    let mut checked = c.custom.contains(&s);
-                    if super::theme::checkbox(ui, &mut checked, operation_name(target, s)).changed()
-                    {
-                        if checked {
-                            c.custom.push(s)
-                        } else {
-                            c.custom.retain(|item| *item != s)
-                        }
-                    }
-                    if (i + 1).is_multiple_of(columns) {
-                        ui.end_row();
-                    }
-                }
-            });
-    } else {
-        let selected = c.selected(p);
-        ui.caption(scope_names(target, &selected));
     }
     ui.add_space(4.);
     ui.separator();
@@ -280,10 +246,8 @@ impl Desktop {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                     egui::UserAttentionType::Informational,
                 ));
-                Choice::new(&p)
+                Choice::new()
             });
-        // Never let a pending arbitrary command be included by a custom selection.
-        choice.custom.retain(|s| *s != Scope::Shell);
         let mut reject = false;
         let mut accept = false;
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -412,14 +376,13 @@ mod tests {
             let mut paint = |ui: &mut Ui| {
                 desktop.approval_ui(ui.ctx(), "Lab".into(), session.clone(), prompt.clone())
             };
-            if full {
-                click(&ctx, l("所有权限"), &mut paint)?;
-            } else {
+            click(&ctx, l("所有权限"), &mut paint)?;
+            if !full {
                 frame(&ctx, vec![], &mut paint);
                 let visible = frame(&ctx, vec![], &mut paint);
                 assert!(visible.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains(l("所有权限不可用")))));
                 assert!(!visible.shapes.iter().any(
-                    |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==l("所有权限"))
+                    |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==l("自定义"))
                 ));
             }
             click(&ctx, l("允许"), &mut paint)?;
@@ -435,9 +398,8 @@ mod tests {
         ctx.set_fonts(crate::desktop_fonts());
         super::super::theme::install(&ctx);
         let mut choice = Choice {
-            mode: 2,
+            mode: 1,
             minutes: 15,
-            custom: vec![],
             confirm: true,
         };
         let mut draw = |events| {

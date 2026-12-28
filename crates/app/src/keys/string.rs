@@ -15,7 +15,10 @@ pub(crate) struct Part {
 }
 impl Part {
     fn decode(start: usize, data: &[u8]) -> Self {
-        let bytes = &data[..data.len().min(PREVIEW_LIMIT)];
+        Self::window(start, data, PREVIEW_LIMIT)
+    }
+    pub(crate) fn window(start: usize, data: &[u8], limit: usize) -> Self {
+        let bytes = &data[..data.len().min(limit)];
         let more = data.len() > bytes.len();
         let text = match std::str::from_utf8(bytes) {
             Ok(text) => Some(text),
@@ -148,7 +151,7 @@ pub(super) async fn initial(
     }
     Ok(Value::new(bytes, super::EDIT_LIMIT))
 }
-pub(super) async fn fetch(
+pub(crate) async fn fetch(
     link: &mut Link,
     key: &str,
     start: usize,

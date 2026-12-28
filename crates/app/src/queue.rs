@@ -31,6 +31,9 @@ pub struct KafkaHeader {
 #[derive(Default, Clone, Serialize)]
 pub struct Request {
     pub op: String,
+    // A destructive delivery must fit its caller's response before basic.ack.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ack_limit: Option<usize>,
     pub target: String,
     pub timestamp: i64,
     pub broker: String,
@@ -244,10 +247,11 @@ pub async fn run(p: &Profile, password: &str, r: &Request) -> Result<Vec<Item>, 
         "timeout" if !r.write() => Err("请求超时"),
         "management" => Err("无法读取管理 API，可直接输入队列名。"),
         "routing" => Err("未确认路由，请检查交换机和路由键。"),
-        "size" => Err("结果过大，请减少读取条数。"),
+        "size" => Err(TOO_LARGE),
         _ => Err(err),
     }
 }
+pub(crate) const TOO_LARGE: &str = "结果过大，请减少读取条数。";
 pub async fn probe(p: &Profile, password: &str) -> Result<(), &'static str> {
     run(
         p,

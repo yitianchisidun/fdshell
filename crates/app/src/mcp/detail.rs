@@ -102,7 +102,7 @@ pub(super) fn describe(tool: &str, line: &str) -> String {
     let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(line) else {
         return protected(line.len());
     };
-    if tool == "fdshell_sql_query"
+    if matches!(tool, "fdshell_sql_query" | "fdshell_sql_insert")
         && let Some(sql) = fields.get("sql").and_then(Value::as_str)
         && !sql.is_empty()
     {
@@ -119,6 +119,10 @@ pub(super) fn describe(tool: &str, line: &str) -> String {
         if matches!(
             key.as_str(),
             "payload"
+                | "headers"
+                | "messageKey"
+                | "properties"
+                | "correlationBase64"
                 | "password"
                 | "token"
                 | "secret"

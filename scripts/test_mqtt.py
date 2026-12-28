@@ -81,7 +81,8 @@ def main():
                 env = dict(os.environ, FDSHELL_MQTT_PORTS=",".join(ports),
                            FDSHELL_TEST_CA=str(directory / "ca.pem"))
                 subprocess.run(["cargo", "test", "--locked", "-p", "fdshell-app",
-                                "mqtt::tests::local_broker", "--", "--ignored", "--nocapture"],
+                                "--bin", "fdshell-app", "--", "--ignored", "--nocapture",
+                                "mqtt::tests::local_broker", "messages::tests::local_broker"],
                                env=env, check=True)
             finally:
                 broker.terminate()

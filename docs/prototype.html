@@ -14963,8 +14963,8 @@ const dmLogo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAJAAAACQCAYAAADnRu
             );
             b.disabled = !!s.fault;
             row.cells[0].append(b);
-            row.ondblclick = (e) => {
-              if (!e.target.closest("button")) selectItem(i);
+            row.onclick = (e) => {
+              if (!s.fault && e.detail < 2 && !e.target.closest("button")) selectItem(i);
             };
             contextual(row, (e) => tableActions(e, s, name, i));
             bindObjectKeys(b, s, i);

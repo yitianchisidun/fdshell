@@ -297,7 +297,7 @@ async fn dm_calls(link: &mut crate::catalog::Link, table: &str, p: &Profile) -> 
     });
     let items = c.discover().await?;
     let handle = &items[0]["connectionId"];
-    let scopes = vec![Scope::Snapshot, Scope::Inspect, Scope::Query, Scope::Update];
+    let scopes = crate::mcp::consent::options(p);
     let output = c
         .call(SUMMARY, json!({"connectionId":handle}), Some(scopes), true)
         .await?;
@@ -526,5 +526,242 @@ async fn timed_reads(p: &Profile, password: &str) -> Check {
             .await?
             .starts_with("ACCESS_DENIED")
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "disposable TLS MySQL or PostgreSQL server with synthetic CA and lab database"]
+async fn tls_designer_ops() -> Check {
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    assert!(matches!(driver.as_str(), "postgres" | "mysql"));
+    let mut p = profile(&driver, 84);
+    p.port = std::env::var("LOOP_PORT")?.parse()?;
+    p.user = "lab_user".into();
+    p.database = "lab".into();
+    p.protect = false;
+    let path = PathBuf::from(std::env::var_os("FDSHELL_SQL_LAB").ok_or("lab")?);
+    let pass = zeroize::Zeroizing::new(fs::read_to_string(path.join("password"))?);
+    p.set_password(pass.trim())?;
+    adapter::SQL_LAB_CA
+        .scope((p.port, path.join("ca.pem")), async {
+            ddl_rpc(&p).await?;
+            if driver == "postgres" {
+                namespace_lab(&p, path.join("space").to_str().ok_or("location")?).await?;
+            }
+            Ok(())
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "disposable DM8 TLS guest with SYSDBA and private data directory"]
+async fn dm_designer_ops() -> Check {
+    let mut p = profile("dm", 85);
+    p.port = std::env::var("FDSHELL_MCP_DM_TLS_PORT")?.parse()?;
+    p.user = "SYSDBA".into();
+    p.database = p.user.clone();
+    p.protect = false;
+    p.dm_keystore = std::env::var("FDSHELL_DM_KEYSTORE")?;
+    let secret = |key: &str| -> Check<zeroize::Zeroizing<String>> {
+        Ok(zeroize::Zeroizing::new(fs::read_to_string(
+            std::env::var_os(key).ok_or("fixture")?,
+        )?))
+    };
+    p.set_dm_store_pass(&secret("FDSHELL_DM_KEYSTORE_PASSWORD_FILE")?)?;
+    p.set_password(secret("FDSHELL_DM35")?.trim())?;
+    ddl_rpc(&p).await?;
+    namespace_lab(
+        &p,
+        &format!(
+            "/data/DAMENG/FDS_{:016X}.dbf",
+            getrandom::u64().map_err(|_| "nonce")?
+        ),
+    )
+    .await
+}
+
+async fn ddl_rpc(p: &Profile) -> Check {
+    let pg = p.driver == "postgres";
+    let dm = p.driver == "dm";
+    let schema = if pg { "public" } else { &p.database };
+    let table = format!("FDS_{:016X}", getrandom::u64().map_err(|_| "nonce")?);
+    let table = if dm {
+        table
+    } else {
+        table.to_ascii_lowercase()
+    };
+    let field = if dm { "ID" } else { "id" };
+    let mut client = Client::open()?;
+    client.access.refresh(std::slice::from_ref(p), |_| None);
+    let rows = client.discover().await?;
+    let args = |cmd: Value| json!({"connectionId":rows[0]["connectionId"],"command":cmd});
+    let auth = crate::mcp::consent::options(p);
+    assert!(auth.contains(&Scope::SqlManage));
+    client
+        .call(
+            "fdshell_sql_query",
+            args(json!({"sql":"SELECT 72"})),
+            Some(auth),
+            true,
+        )
+        .await?;
+    let cols = json!([{"field":field,"dataType":"INTEGER","primary":true}]).to_string();
+    let ddl = |action: &str, confirm: &str| {
+        args(
+            json!({"action":action,"schema":schema,"table":table,"field":"","newName":"","columns":if action=="createTable"{&cols}else{""},"confirmTarget":confirm}),
+        )
+    };
+    let op = "fdshell_sql_manage";
+    let preview = client.call(op, ddl("createTable", ""), None, true).await?;
+    assert!(preview.contains("CREATE TABLE"), "{preview}");
+    client
+        .call(op, ddl("createTable", &table), None, true)
+        .await?;
+    let add = |confirm: &str| {
+        args(
+            json!({"schema":schema,"table":table,"field":"note","dataType":"VARCHAR(64)","comment":"field 'description'","confirmTable":confirm}),
+        )
+    };
+    let tool = "fdshell_sql_add_column";
+    let sql = client.call(tool, add(""), None, true).await?;
+    assert!(
+        sql.contains("ALTER TABLE") && sql.contains("COMMENT"),
+        "{sql}"
+    );
+    client.call(tool, add("bad"), None, false).await?;
+    assert_eq!(client.call(tool, add(&table), None, true).await?, "ADDED 1");
+    client.audited("fdshell_sql_add_column(…)", p.id, true, "执行完成")?;
+    client.call(tool, add(&table), None, false).await?;
+    for action in ["tables", "fields", "ddl", "objects"] {
+        let data = client
+            .call(
+                "fdshell_sql_catalog",
+                args(json!({"action":action,"schema":schema,"table":table,"page":"1"})),
+                None,
+                true,
+            )
+            .await?;
+        assert!(
+            data.contains(if action == "tables" { &table } else { "note" }),
+            "{data}"
+        );
+    }
+    let mut link = adapter::sql_link(p, &p.password()?).await?;
+    let comment:String=match &mut link{
+        crate::catalog::Link::My(c)=>sqlx::query_scalar("SELECT COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME='note'").bind(&table).fetch_one(c).await?,
+        crate::catalog::Link::Pg(c)=>sqlx::query_scalar("SELECT col_description(to_regclass($1),2)").bind(&table).fetch_one(c).await?,
+        crate::catalog::Link::Dm(c)=>c.rows("SELECT COMMENTS FROM USER_COL_COMMENTS WHERE TABLE_NAME=? AND COLUMN_NAME='note'", &[&table]).await?.first().and_then(|r|r.first()).cloned().flatten().ok_or("missing DM comment")?,
+    };
+    assert_eq!(comment, "field 'description'");
+    drop(link);
+    let insert = |confirm: &str| {
+        args(
+            json!({"sql":format!("INSERT INTO {table} ({field}) VALUES (1)"),"confirmTable":confirm}),
+        )
+    };
+    client
+        .call("fdshell_sql_insert", insert(""), None, true)
+        .await?;
+    assert_eq!(
+        client
+            .call("fdshell_sql_insert", insert(&table), None, true)
+            .await?,
+        "INSERTED 1"
+    );
+    let limit = if dm {
+        "FETCH FIRST 1 ROWS ONLY"
+    } else {
+        "LIMIT 1"
+    };
+    let data=client.call("fdshell_sql_query",args(json!({"sql":format!("SELECT {field} FROM {table} {limit}"),"schema":schema,"table":table})),None,true).await?;
+    assert!(data.ends_with("\n1"), "{data}");
+    let mut rename = ddl("renameColumn", &table);
+    rename["command"]["field"] = json!("note");
+    rename["command"]["newName"] = json!("title");
+    client.call(op, rename, None, true).await?;
+    let copied = format!("{table}_1");
+    let renamed = format!("{table}_2");
+    let mut copy = ddl("copyTable", &table);
+    copy["command"]["newName"] = json!(copied);
+    client.call(op, copy, None, true).await?;
+    let mut change = ddl("renameTable", &copied);
+    change["command"]["table"] = json!(copied);
+    change["command"]["newName"] = json!(renamed);
+    client.call(op, change, None, true).await?;
+    let mut cleanup = ddl("dropTable", &renamed);
+    cleanup["command"]["table"] = json!(renamed);
+    client.call(op, cleanup, None, true).await?;
+    client.call(op, ddl("truncate", &table), None, true).await?;
+    client
+        .call(op, ddl("dropTable", &table), None, true)
+        .await?;
+    Ok(())
+}
+
+async fn namespace_lab(p: &Profile, location: &str) -> Check {
+    use crate::catalog::manage::{self, Action, Plan};
+    let id = format!("FDS_{:016X}", getrandom::u64().map_err(|_| "nonce")?);
+    let mut ddl = Plan::new(Action::CreateSchema, None);
+    ddl.name = id.clone();
+    manage::execute(p, &ddl)
+        .await
+        .map_err(|e| format!("create schema: {e}"))?;
+    if p.driver == "postgres" {
+        ddl.op = Action::RenameSchema;
+        ddl.schema = id.clone();
+        ddl.name = format!("{id}_R");
+        manage::execute(p, &ddl)
+            .await
+            .map_err(|e| format!("rename schema: {e}"))?;
+    }
+    let mut space = Plan::new(Action::CreateSpace, None);
+    space.name = id.clone();
+    space.location = location.into();
+    manage::execute(p, &space)
+        .await
+        .map_err(|e| format!("create tablespace: {e}"))?;
+    space.op = Action::RenameSpace;
+    space.schema = id.clone();
+    space.name = format!("{id}_R");
+    manage::execute(p, &space)
+        .await
+        .map_err(|e| format!("rename tablespace: {e}"))?;
+    let mut link = adapter::sql_link(p, &p.password()?).await?;
+    match &mut link {
+        crate::catalog::Link::Pg(c) => {
+            let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_tablespace WHERE spcname=$1) AND EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$2)").bind(&space.name).bind(&ddl.name).fetch_one(c).await?;
+            assert!(valid);
+            let mut edit = Plan::new(Action::EditDb, None);
+            edit.name = "lab_renamed".into();
+            edit.properties = Some(manage::properties(p).await?);
+            assert!(manage::execute(p, &edit).await.is_err());
+            drop(link);
+            manage::execute(p, &edit)
+                .await
+                .map_err(|e| format!("rename database: {e}"))?;
+            let mut renamed = p.clone();
+            renamed.database = edit.name;
+            manage::properties(&renamed).await?;
+            assert!(manage::properties(p).await.is_err());
+        }
+        crate::catalog::Link::Dm(c) => {
+            assert_eq!(
+                c.rows("SELECT NAME FROM V$TABLESPACE WHERE NAME=?", &[&space.name])
+                    .await?
+                    .len(),
+                1
+            );
+            assert_eq!(
+                c.rows(
+                    "SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE='SCH' AND OBJECT_NAME=?",
+                    &[&ddl.name]
+                )
+                .await?
+                .len(),
+                1
+            );
+        }
+        _ => return Err("driver".into()),
+    }
     Ok(())
 }

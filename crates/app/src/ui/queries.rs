@@ -45,7 +45,7 @@ pub(super) fn tree(
     ui.horizontal(|ui| {
         group.indent(ui);
         let hit = super::branch(ui, "query", l("查询"), &count.to_string(), !closed, false);
-        if hit.clicked() {
+        if super::navigation_click(&hit) {
             ui.data_mut(|d| d.insert_temp(id, !closed));
         }
         hit.context_menu(|ui| {
@@ -67,7 +67,7 @@ pub(super) fn tree(
                 if w.reveal == Some(q.id) {
                     hit.scroll_to_me(Some(Align::Center));
                 }
-                if hit.clicked() {
+                if super::navigation_click(&hit) {
                     action = Some(Command::Saved(q.id));
                 }
                 hit.context_menu(|ui| {

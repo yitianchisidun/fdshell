@@ -198,6 +198,7 @@ mod tests {
         for (pid, tenths, rss) in [(17, 70, 4), (10, 20, 8), (5, 70, 2)] {
             state.rows.push(Row {
                 pid,
+                start_ticks: 1,
                 name: "worker".into(),
                 tenths,
                 rss,
@@ -226,6 +227,7 @@ mod tests {
         let mut state = Processes::default();
         state.rows.extend((10..22).map(|pid| Row {
             pid,
+            start_ticks: 1,
             name: "worker".into(),
             allowed: false,
             tenths: 5,
@@ -290,6 +292,7 @@ mod tests {
         let mut state = Processes::default();
         state.rows.extend((1..=128).map(|pid| Row {
             pid,
+            start_ticks: 1,
             name: "编译任务".repeat(12),
             allowed: false,
             tenths: 2000,

@@ -753,8 +753,7 @@ impl Desktop {
                                         && self.active_console.or(self.selected) == Some(p.id)
                                         && !self.shell.audit
                                         && self.directory.is_some();
-                                    let expandable =
-                                        matches!(p.driver.as_str(), "mysql" | "postgres" | "dm" | "redis");
+                                    let expandable = connect::catalog_intent(p).is_some();
                                     let has_children = show_queries
                                         || show_keys
                                         || self.db_lists.contains_key(&p.id);
@@ -845,18 +844,15 @@ impl Desktop {
                                                 );
                                                 if hit.clicked() {
                                                     super::pick(ui, &hit, pick);
-                                                    if expandable
-                                                        && !has_children
-                                                        && arrow_clicked(&hit)
-                                                    {
-                                                        action = Some((p.id, tabs::Action::Open));
-                                                    } else if has_children && arrow_clicked(&hit) {
-                                                        folded = !folded;
-                                                    } else if connect::activate_profile(&hit, p) {
-                                                        folded = false;
-                                                        action = Some((p.id, tabs::Action::Open));
+                                                    if connect::activate_profile(&hit, p) {
+                                                        if has_children && arrow_clicked(&hit) {
+                                                            folded = !folded;
+                                                        } else {
+                                                            folded = false;
+                                                            action = Some((p.id, tabs::Action::Open));
+                                                        }
+                                                        ui.data_mut(|d| d.insert_temp(id, folded));
                                                     }
-                                                    ui.data_mut(|d| d.insert_temp(id, folded));
                                                 }
                                             });
                                             folded
@@ -941,20 +937,18 @@ impl Desktop {
                                                                 loading,
                                                                 super::picked(ui, pick),
                                                             );
-                                                            super::pick(ui, &db, pick);
                                                             db.context_menu(|ui| {
                                                                 super::studio::db_menu(
                                                                     ui, p, name, false,
                                                                 )
                                                             });
-                                                            if arrow_clicked(&db) && db.clicked() {
-                                                                super::studio::expand(ui, p, name);
-                                                            } else if super::activate_item(
-                                                                &db,
-                                                                (p.id, name),
-                                                            ) {
-                                                                open_db =
-                                                                    Some((p.clone(), name.clone()));
+                                                            if super::navigation_click(&db) {
+                                                                if arrow_clicked(&db) {
+                                                                    super::studio::expand(ui, p, name);
+                                                                } else {
+                                                                    super::pick(ui, &db, pick);
+                                                                    open_db = Some((p.clone(), name.clone()));
+                                                                }
                                                             }
                                                         });
                                                     }

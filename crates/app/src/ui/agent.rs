@@ -70,13 +70,8 @@ fn permission(ui: &mut Ui, target: &Profile, grant: &Live) -> Option<&'static st
     } else {
         let level = if grant.scopes.iter().all(|s| s.read()) {
             l("只读")
-        } else if crate::mcp::consent::options(target)
-            .iter()
-            .all(|s| grant.scopes.contains(s))
-        {
-            l("所有权限")
         } else {
-            l("自定义")
+            l("所有权限")
         };
         (level, "撤销授权")
     };
@@ -114,15 +109,40 @@ fn permission(ui: &mut Ui, target: &Profile, grant: &Live) -> Option<&'static st
         ui.spacing_mut().item_spacing.x = 8.;
         super::glyph(ui, &target.driver, 17.);
         let text_space = width - action_space - 25. - if compact { 0. } else { status_space };
+        let inline = width >= 950. && !grant.blocked;
+        let label_width = if inline {
+            (text_space * 0.37).min(440.)
+        } else {
+            text_space
+        }
+        .max(26.);
         ui.allocate_ui_with_layout(
-            vec2(text_space.max(26.), theme::CONTROL),
+            vec2(label_width, theme::CONTROL),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.set_min_width(text_space.max(26.));
+                ui.set_min_width(label_width);
                 ui.add(egui::Label::new(&target.name).truncate())
                     .on_hover_text(&target.name);
             },
         );
+        if inline {
+            let scope = approval::scope_names(target, &grant.scopes);
+            let desc_width = (text_space - label_width - 8.).max(26.);
+            ui.allocate_ui_with_layout(
+                vec2(desc_width, theme::CONTROL),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_min_width(desc_width);
+                    let label = egui::RichText::new(&scope)
+                        .size(theme::CAPTION)
+                        .color(theme::colors(ui).muted);
+                    let hit = ui.add(egui::Label::new(label).truncate());
+                    if hit.intrinsic_size.is_some_and(|s| s.x > hit.rect.width()) {
+                        hit.on_hover_text(scope);
+                    }
+                },
+            );
+        }
         if !compact {
             status(ui);
         }
@@ -130,7 +150,7 @@ fn permission(ui: &mut Ui, target: &Profile, grant: &Live) -> Option<&'static st
             clicked = action(ui, button, Role::Secondary).clicked();
         });
     });
-    if !grant.blocked || compact {
+    if (!grant.blocked && width < 950.) || compact {
         egui::Frame::new()
             .inner_margin(egui::Margin {
                 left: 25,
@@ -325,7 +345,7 @@ mod tests {
             .enable_all()
             .build()?;
         for (name, theme_id, width, ppp) in [
-            ("wide", egui::Theme::Light, 940., 1.),
+            ("wide", egui::Theme::Light, 1580., 1.),
             ("compact", egui::Theme::Dark, 360., 1.5),
             ("medium", egui::Theme::Light, 550., 1.25),
         ] {

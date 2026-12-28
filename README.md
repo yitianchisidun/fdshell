@@ -18,6 +18,14 @@ Windows x64 原生运维工作台。把终端、数据库、消息和容器放�
 
 ## 开始使用
 
+单击库名查看表，点左侧箭头只展开或收起。
+
+- PostgreSQL 可在「编辑数据库」里[修改库名](https://www.postgresql.org/docs/current/sql-alterdatabase.html)。关闭使用该库的其他会话后提交。支持单独新建和重命名架构、表空间。[新表空间](https://www.postgresql.org/docs/current/sql-createtablespace.html)需要数据库服务账号拥有的服务器空目录。
+- 达梦 DM8 支持[新建模式](https://eco.dameng.com/document/dm/zh-cn/pm/definition-statement.html)、[新建和重命名表空间](https://eco.dameng.com/document/dm/zh-cn/pm/database-management)。新建表空间时请指定服务器上的新 .dbf 文件和初始大小。
+- [MySQL 数据库属性](https://dev.mysql.com/doc/refman/8.4/en/alter-database.html)不含直接改名。需要换库名时，请先迁移到新库并核对数据。
+
+MCP 请求按连接选择「只读」或「所有权限」。已有只读授权不会自动扩大。数据库增列和注释示例见[数据库操作](docs/09-agent-security.md#数据库结构修改)，文件读写边界见[远端文件](docs/mcp-files.md)。
+
 按 Ctrl+K 搜索连接、目录和侧栏已加载的对象。搜索不连接服务器，清空后恢复原有折叠状态。
 
 点击页码，输入目标页并按 Enter 或点「跳转」。≈ 表示按元数据估算，≥ 表示目前已知的下限。可在多页数据表的页码面板选择「统计精确总数」，统计结果按标签复用。相邻页优先用主键定位，大跨度跳转的耗时仍取决于排序、索引和目标位置。没有可用分页主键时只显示首批数据。

@@ -29,7 +29,7 @@ async fn alive(link: &mut Link) -> bool {
     )
 }
 const UNSUPPORTED: &str = "只预览普通表，视图和特殊字段不会自动求值。";
-const LIMIT: usize = 100;
+pub(crate) const LIMIT: usize = 100;
 pub(crate) const FIELDS: usize = 4096;
 const CELL_BUDGET: usize = 48_000;
 pub(crate) fn page_sizes(columns: usize) -> [usize; 3] {
@@ -1369,6 +1369,25 @@ impl Link {
     ) -> Result<List> {
         self.list_in(index, anchor, reverse, term, "").await
     }
+    // A substring search can return a hundred earlier matches and miss the exact target.
+    pub(crate) async fn base_table(&mut self, schema: &str, name: &str) -> Result<Table> {
+        ident(schema, true)?;
+        ident(name, true)?;
+        let found=match self {
+            Self::Pg(c)=>sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema::text=$1 AND table_name::text=$2 AND table_schema NOT IN ('pg_catalog','information_schema') AND table_type='BASE TABLE')").bind(schema).bind(name).fetch_one(c).await.map_err(|e|catalog_error(&e))?,
+            Self::My(c)=>sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM information_schema.tables WHERE TABLE_SCHEMA=DATABASE() AND CAST(TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY) AND CAST(TABLE_NAME AS BINARY)=CAST(? AS BINARY) AND TABLE_TYPE='BASE TABLE'").bind(schema).bind(name).fetch_one(c).await.map_err(|e|catalog_error(&e))?==1,
+            Self::Dm(c)=>c.rows("SELECT OWNER,TABLE_NAME FROM ALL_TAB_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND TABLE_TYPE='TABLE'", &[schema,name]).await?.iter().any(|r|r.first().and_then(Option::as_deref)==Some(schema) && r.get(1).and_then(Option::as_deref)==Some(name)),
+        };
+        if !found {
+            return Err(READ);
+        }
+        Ok(Table {
+            schema: schema.into(),
+            name: name.into(),
+            base: true,
+            comment: String::new(),
+        })
+    }
     // Same first page as list(0, None, false, ""), including views in
     // the page boundary. A tool needs identity and kind, not row estimates,
     // comments, index sizes, key aggregation or per-table column counts.
@@ -1409,7 +1428,7 @@ impl Link {
         };
         sqlx::query_scalar("SELECT nspname::text FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('information_schema','pg_catalog') AND nspname !~ '^pg_(temp|toast)' AND pg_catalog.has_schema_privilege(oid,'USAGE') ORDER BY nspname").fetch_all(c).await.map_err(|e|catalog_error(&e))
     }
-    async fn list_in(
+    pub(crate) async fn list_in(
         &mut self,
         index: usize,
         anchor: Option<(String, String)>,

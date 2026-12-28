@@ -15,6 +15,7 @@ import (
 )
 
 type request struct {
+	AckLimit                                         int `json:"ack_limit"`
 	Kafka                                            *kafkaFields
 	Binary                                           bool
 	Proxy                                            bool

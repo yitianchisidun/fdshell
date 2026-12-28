@@ -349,6 +349,12 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "取消订阅" => ["取消訂閱", "購読解除", "Unsubscribe"],
         "复用消息" => ["重用訊息", "再利用", "Reuse message"],
         "订阅消息" => ["訂閱訊息", "メッセージを購読", "Subscribe to messages"],
+        "共享订阅" => ["共享訂閱", "共有サブスクリプション", "Shared subscriptions"],
+        "发布保留消息" => [
+            "發佈保留訊息",
+            "保持メッセージを送信",
+            "Publish retained messages",
+        ],
         "发布消息" => ["發佈訊息", "メッセージを送信", "Publish messages"],
         "订阅与发布" => ["訂閱與發佈", "購読と送信", "Subscribe and publish"],
         "可授权订阅与发布。" => [
@@ -436,6 +442,66 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Unsupported constraints or types. Choose data only or native SQL.",
         ],
         "新建数据库" => ["新增資料庫", "新規データベース", "New database"],
+        "重命名架构" => ["重新命名結構描述", "スキーマの名前を変更", "Rename schema"],
+        "新建模式" => ["新增綱要", "スキーマを作成", "Create schema"],
+        "重命名表空间" => [
+            "重新命名資料表空間",
+            "テーブルスペースの名前を変更",
+            "Rename tablespace",
+        ],
+        "新建表空间" => [
+            "新增資料表空間",
+            "テーブルスペースを作成",
+            "Create tablespace",
+        ],
+        "表空间名称" => ["資料表空間名稱", "テーブルスペース名", "Tablespace name"],
+        "原表空间" => [
+            "原資料表空間",
+            "現在のテーブルスペース",
+            "Existing tablespace",
+        ],
+        "服务器目录" => ["伺服器目錄", "サーバーのディレクトリ", "Server directory"],
+        "数据文件" => ["資料檔案", "データファイル", "Data file"],
+        "初始大小 (MB)" => ["初始大小 (MB)", "初期サイズ (MB)", "Initial size (MB)"],
+        "填写服务器上新 .dbf 文件的绝对路径，默认不自动扩展。" => [
+            "填寫伺服器上新 .dbf 檔案的絕對路徑，預設不自動擴充。",
+            "サーバー上の新規 .dbf の絶対パスを入力。自動拡張はオフです。",
+            "Enter an absolute path for a new .dbf file on the server. Autoextend is off.",
+        ],
+        "填写服务器上已有空目录的绝对路径，所有者须为数据库服务账号。" => {
+            [
+                "填寫伺服器上已有空目錄的絕對路徑，擁有者須為資料庫服務帳號。",
+                "サーバー上のデータベースサービス所有の空ディレクトリを絶対パスで指定します。",
+                "Enter the absolute path of an existing, empty server directory owned by the database service account.",
+            ]
+        }
+        "诊断与读取远程文件" => [
+            "診斷與讀取遠端檔案",
+            "診断とリモートファイル読み取り",
+            "Diagnostics and remote file reads",
+        ],
+        "命令与远程文件管理" => [
+            "命令與遠端檔案管理",
+            "コマンドとリモートファイル管理",
+            "Commands and remote file management",
+        ],
+        "数据与结构管理" => [
+            "資料與結構管理",
+            "データと構造の管理",
+            "Data and schema management",
+        ],
+        "架构名称" => ["結構描述名稱", "スキーマ名", "Schema name"],
+        "读取表结构与定义" => [
+            "讀取資料表結構與定義",
+            "テーブル構造と定義の読み取り",
+            "Read table structure and DDL",
+        ],
+        "建表、修改结构、清空和删除表" => [
+            "建立、修改、清空與刪除資料表",
+            "テーブル作成・変更・全件削除・削除",
+            "Create, alter, truncate and drop tables",
+        ],
+        "插入数据行" => ["插入資料列", "行を挿入", "Insert rows"],
         "新建架构" => ["新增結構描述", "新規スキーマ", "New schema"],
         "编辑数据库" => ["編輯資料庫", "データベースを編集", "Edit database"],
         "删除数据库" => ["刪除資料庫", "データベースを削除", "Drop database"],
@@ -653,6 +719,37 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "自定义" => ["自訂", "カスタム", "Custom"],
         "允许" => ["允許", "許可", "Allow"],
         "预设诊断" => ["預設診斷", "定義済み診断", "Preset checks"],
+        "采样 Linux 主机状态" => [
+            "取樣 Linux 主機狀態",
+            "Linux ホストを計測",
+            "Sample Linux host metrics",
+        ],
+        "读取进程列表" => ["讀取程序清單", "プロセス一覧を取得", "List processes"],
+        "请求终止进程" => [
+            "要求終止程序",
+            "プロセスの終了を要求",
+            "Request process termination",
+        ],
+        "浏览远端家目录" => [
+            "瀏覽遠端家目錄",
+            "リモートホームを参照",
+            "Browse remote home",
+        ],
+        "读取远端家目录文本" => [
+            "讀取遠端家目錄文字",
+            "リモートホームのテキストを読む",
+            "Read text in remote home",
+        ],
+        "新建或替换远端文本" => [
+            "新增或取代遠端文字",
+            "リモートテキストの作成・置換",
+            "Create or replace remote text",
+        ],
+        "新建目录、改名、改权限和删除" => [
+            "新增目錄、重新命名、變更權限與刪除",
+            "フォルダー作成・名前変更・権限変更・削除",
+            "Create folders, rename, chmod and delete",
+        ],
         "任意 Shell 命令" => [
             "任意 Shell 命令",
             "任意のシェルコマンド",
@@ -664,6 +761,41 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Conditional string update",
         ],
         "读取字符串" => ["讀取字串", "文字列の読み取り", "Read strings"],
+        "浏览键和只读控制台" => [
+            "瀏覽鍵和唯讀主控台",
+            "キーの参照と読み取り専用コンソール",
+            "Browse keys and use the read-only console",
+        ],
+        "条件修改哈希字段" => [
+            "有條件地修改雜湊欄位",
+            "ハッシュフィールドの条件付き更新",
+            "Conditionally update hash fields",
+        ],
+        "条件修改键有效期" => [
+            "有條件地修改鍵的有效期",
+            "キーの有効期限の条件付き変更",
+            "Conditionally change key expiration",
+        ],
+        "条件修改键值和有效期" => [
+            "有條件地修改鍵值和有效期",
+            "キーの値と有効期限の条件付き変更",
+            "Conditionally change key values and expiration",
+        ],
+        "添加可空字段及注释" => [
+            "新增可空欄位及註解",
+            "NULL 許容列とコメントの追加",
+            "Add nullable columns with comments",
+        ],
+        "条件更新和新增字段" => [
+            "條件更新和新增欄位",
+            "条件付き更新と列の追加",
+            "Conditional updates and adding columns",
+        ],
+        "可授权查询、条件更新和新增可空字段。" => [
+            "可授權查詢、條件更新和新增可空欄位。",
+            "照会、条件付き更新、NULL 許容列の追加を許可できます。",
+            "Queries, conditional updates and adding nullable columns can be approved.",
+        ],
         "条件更新单个字段" => [
             "條件更新單一欄位",
             "単一フィールドの条件付き更新",
@@ -1903,12 +2035,17 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "PEM にクライアント証明書、秘密鍵、CA 証明書を順に指定します。",
             "Include client certificate, private key and CA certificate in one PEM.",
         ],
-        "资源、日志和启停分别授权。" => [
-            "資源、日誌和啟停分別授權。",
-            "リソース、ログ、起動停止を個別に許可します。",
-            "Approve browsing, logs and lifecycle controls separately.",
+        "所有权限包括启停容器和部署本地镜像。" => [
+            "所有權限包括啟停容器和部署本機映像檔。",
+            "フルアクセスにはコンテナの起動・停止とローカルイメージのデプロイが含まれます。",
+            "Full access includes starting and stopping containers and deploying local images.",
         ],
         "浏览容器资源" => ["瀏覽容器資源", "コンテナ参照", "Browse Docker resources"],
+        "新建网络或卷、重命名容器" => [
+            "建立網路或磁碟區、重新命名容器",
+            "ネットワークやボリュームの作成、コンテナの名前変更",
+            "Create networks or volumes and rename containers",
+        ],
         "读取容器日志" => ["讀取容器日誌", "ログの読取り", "Read container logs"],
         "启停与暂停容器" => [
             "啟停與暫停容器",
@@ -2551,6 +2688,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "取出并确认一条" => ["取出並確認一則", "1 件取得して確認", "Get and ack one"],
         "取出并重新入队" => ["取出並重新入列", "取得して再キュー", "Get and requeue"],
+        "创建或绑定队列资源" => [
+            "建立或繫結佇列資源",
+            "キューリソースを作成・バインド",
+            "Create or bind queue resources",
+        ],
         "新建队列" => ["新增佇列", "キュー作成", "Create queue"],
         "绑定队列" => ["繫結佇列", "キューをバインド", "Bind queue"],
         "新建主题" => ["新增主題", "トピック作成", "Create topic"],
@@ -2590,10 +2732,10 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "ACL 使用時は AccessKey と SecretKey を入力してください。",
             "For ACL, enter the AccessKey and SecretKey.",
         ],
-        "可单独授权发布消息。" => [
-            "可單獨授權發佈訊息。",
-            "送信は個別に許可できます。",
-            "Publishing can be granted separately.",
+        "所有权限包括发布消息。" => [
+            "所有權限包括發佈訊息。",
+            "フルアクセスにはメッセージの送信が含まれます。",
+            "Full access includes publishing messages.",
         ],
         "消息队列请求失败，请检查地址、协议和权限。" => [
             "訊息佇列請求失敗，請檢查位址、協定和權限。",
@@ -2723,6 +2865,16 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "沒有符合的資料庫",
             "該当するデータベースなし",
             "No matching databases",
+        ],
+        "MySQL 不支持整库改名。可新建目标库后迁移并核对数据。" => [
+            "MySQL 不支援整庫改名。可新建目標庫後移轉並核對資料。",
+            "MySQL ではデータベースを改名できません。移行先を作成して移行し、データを確認してください。",
+            "MySQL cannot rename a database. Create a new database, migrate and verify the data.",
+        ],
+        "改名后需重新配置相关连接。输入原库名确认。" => [
+            "改名後需重新設定相關連線。輸入原資料庫名稱確認。",
+            "変更後に接続設定を更新してください。確認のため元のデータベース名を入力します。",
+            "Update affected connections after renaming. Enter the original database name to confirm.",
         ],
         "数据库名称" => ["資料庫名稱", "データベース名", "Database name"],
         "选择数据库" => ["選擇資料庫", "データベースを選択", "Select database"],

@@ -16,6 +16,18 @@ use zeroize::Zeroizing;
 
 pub(super) const IDLE: Duration = Duration::from_secs(30 * 60);
 const RATE: u32 = 64;
+const WINDOW: Duration = Duration::from_secs(1);
+
+// Reject excess work *before* dispatch. Bound even error replies for a
+// continuously flooding peer. No replay, grant, or idle extension on rejection.
+fn limited_reply(line: &[u8]) -> Option<Vec<u8>> {
+    let v: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let id = &v["id"];
+    (v["jsonrpc"] == "2.0" && v["method"].is_string()
+        && (id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s|s.len()<=128)))
+        .then(||serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32000,
+            "message":"RATE_LIMIT: request not dispatched. Pause for one second. Do not replay writes automatically."}}).to_string().into_bytes())
+}
 
 // The desktop is the only writer (Vault lock). Rotate the private pipe seed
 // on every startup. Client configuration contains no capability or credential.
@@ -137,13 +149,21 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
             }
             return;
         }
-        if window.elapsed() >= Duration::from_secs(1) {
+        if window.elapsed() >= WINDOW {
             window = Instant::now();
             count = 0;
         }
         count += 1;
-        if count > RATE {
+        if count > RATE * 2 {
             return;
+        }
+        if count > RATE {
+            if let Some(error) = limited_reply(&line)
+                && send_line::<MAX_REPLY>(pipe.get_mut(), error).await.is_err()
+            {
+                return;
+            }
+            continue;
         }
         let (active, used) = classify(&line);
         if used {
@@ -162,8 +182,9 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
                 read=limited.read_until(b'\n',&mut next)=>{
                     if read.is_err() || strip_line::<MAX_LINE>(&mut next).is_err() || next.is_empty(){return;}
                     if let Some(cancel)=cancellation(&next) {
+                        if window.elapsed() >= WINDOW {window=Instant::now();count=0;}
                         count+=1;
-                        if count>RATE{return;}
+                        if count>RATE*2{return;}
                         if active.as_ref()==Some(&cancel){next.clear();break None;}
                         if let Some(pos)=queue.iter().position(|msg:&Vec<u8>|tool_id(msg).as_ref()==Some(&cancel)){
                             queue.remove(pos);
@@ -230,6 +251,46 @@ mod tests {
         assert!(cancellation(br#"{"jsonrpc":"2.0","method":"notifications/cancelled","id":7,"params":{"requestId":"one"}}"#).is_none());
         assert!(tool_id(br#"{"jsonrpc":"2.0","method":"initialize","id":"one"}"#).is_none());
     }
+    #[tokio::test]
+    async fn burst_limit_does_not_dispatch_or_close_a_valid_session() -> io::Result<()> {
+        let code = pair_code().ok_or(ErrorKind::InvalidData)?;
+        let path = address(&code)?;
+        let calls = Arc::new(AtomicU32::new(0));
+        let counter = calls.clone();
+        let task = tokio::spawn(serve(code.clone(), move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            async { Some(b"ok".to_vec()) }
+        }));
+        let mut client = connect(&path).await?;
+        authenticate(&mut client, &code, false).await?;
+        let mut pipe = BufReader::new(client);
+        let mut line = Vec::new();
+        let frame=br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"never-echo"},"id":"burst"}"#;
+        for i in 0..=RATE {
+            send_line::<MAX_LINE>(pipe.get_mut(), frame.to_vec()).await?;
+            timeout(HANDSHAKE, read_line::<MAX_LINE>(&mut pipe, &mut line)).await??;
+            if i < RATE {
+                assert_eq!(line, b"ok");
+            }
+        }
+        let error: serde_json::Value = serde_json::from_slice(&line)?;
+        assert_eq!(error["id"], "burst");
+        assert_eq!(error["error"]["code"], -32000);
+        assert!(!error.to_string().contains("never-echo"));
+        assert_eq!(calls.load(Ordering::SeqCst), RATE);
+        assert!(
+            limited_reply(br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none()
+        );
+        tokio::time::sleep(WINDOW).await;
+        send_line::<MAX_LINE>(pipe.get_mut(), frame.to_vec()).await?;
+        timeout(HANDSHAKE, read_line::<MAX_LINE>(&mut pipe, &mut line)).await??;
+        assert_eq!(line, b"ok");
+        assert_eq!(calls.load(Ordering::SeqCst), RATE + 1);
+        drop(pipe);
+        timeout(HANDSHAKE, task).await??;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn idle_disconnect_ignores_pings() -> io::Result<()> {
         assert_eq!(IDLE, Duration::from_secs(1800));

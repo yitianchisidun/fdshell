@@ -64,16 +64,24 @@
 
 ## Agent 与回归边界
 
-仅在 mTLS 连接上启用 MCP。按连接审批，资源、日志、公开检索、状态控制和部署分别选择。工具参数放在 command 对象内，另传已授权连接的 connectionId。容器 ID 使用列表返回的完整 64 位十六进制 Key。日志可能含敏感内容，仅对可信客户端批准。所有返回文本均按非可信数据处理。
+仅在 mTLS 连接上启用 MCP。桌面按连接批准「只读」或「所有权限」，仍受连接的只读保护与 MCP 权限上限约束。工具参数放在 `command` 对象内，另传已授权连接的 `connectionId`。容器 ID 使用列表返回的完整 64 位十六进制 Key。只读权限也包括读取日志、检索公开镜像。日志可能含敏感内容，仅对可信客户端批准。所有返回文本均按非可信数据处理。
 
 | 工具 | command | 权限 |
 | --- | --- | --- |
-| `fdshell_docker_list` | resource 取 containers、images、networks、volumes、apps | 浏览 |
-| `fdshell_docker_inspect` | id 和 action，使用 inspect 或 stats | 浏览，排除环境变量和启动参数 |
+| `fdshell_docker_list` | resource 取 containers、images、networks、volumes、apps。可选 offset 从字符串 `"0"` 起，将 nextOffset 原样回传直到 null | 浏览。分页返回 rows，省略 offset 时保留小列表的数组格式。翻页时列表可能变化 |
+| `fdshell_docker_inspect` | id 和 action。inspect 取容器摘要，stats 取单次统计，top 取进程数和前 100 个 PID，changes 按修改、新增、删除统计文件变更 | 浏览，排除环境变量、命令参数和文件变更路径 |
+| `fdshell_docker_engine` | action 取 info、disk 或 events。事件按时间倒序返回最近一小时内最多 24 条 | 浏览，事件省略执行参数 |
+| `fdshell_docker_resource` | action 取 network、volume 或 history。resourceId 分别填完整网络 ID、卷名或带 `sha256:` 的完整镜像 ID | 浏览，最多 50 个成员 ID、16 个网段或 28 层镜像历史。省略挂载路径和构建命令 |
+| `fdshell_docker_create` | action 取 network 或 volume，填写 name 与 confirmName。仅新建 bridge 网络或 local 卷 | 所有权限，无挂载和驱动选项 |
+| `fdshell_docker_rename` | id 填完整容器 ID，name 填新名称，另传 confirmName | 所有权限，使用原容器 ID 回读 |
 | `fdshell_docker_logs` | id | 日志 |
-| `fdshell_docker_control` | id 和 action，使用 start、stop、restart、pause 或 unpause | 仅可写连接，另需状态控制授权 |
+| `fdshell_docker_control` | id 和 action，使用 start、stop、restart、pause 或 unpause | 所有权限 |
 | `fdshell_docker_hub` | action 取 search 或 tags，target 填关键词或公开仓库，filterText 填 official、标签筛选词或空串，page 从字符串 1 开始 | 公开检索，禁止填写凭据 |
 | `fdshell_docker_plan` | image 填本地完整 sha256 ID，name 填容器名，hostPort 和 containerPort 填两个端口字符串或都留空 | 浏览，预检镜像、名称与已映射 TCP 端口 |
-| `fdshell_docker_deploy` | 同预检，执行前重新检查。仅使用默认入口、回环 TCP 和现有镜像，返回容器 ID 与状态 | 单独授权部署，受只读保护限制 |
+| `fdshell_docker_deploy` | 同预检，执行前重新检查。仅使用默认入口、回环 TCP 和现有镜像，返回容器 ID 与状态 | 所有权限 |
 
-审计记录服务、工具、请求参数、控制动作及结果状态。容器日志和证书正文不进入审计。没有开放任意 HTTP 接口、容器 exec、挂载、删除、镜像拉取等 Agent 动作。工具结果超过 64 KiB 会拒绝返回，另受网关通用输出限制。
+新建或重命名时，名称使用小写英文字母、数字和连字符，最长 63 字符，开头不能是连字符。先把 `confirmName` 留成空字符串以查看预览，例如 `{"action":"network","name":"lab-net","confirmName":""}`。核对连接、名称和对象，得到用户明确同意后再把 `confirmName` 填成新名称。客户端传入确认字段，桌面授权仍按连接和时限生效。提交会重新检查同名资源，写后读取列表核对结果。遇到重名、断线或状态未知时，先刷新查看实际资源，不自动重放。撤销授权不会删除资源。需要恢复时，可按 ID 改回原名，或在桌面确认资源未被使用后处理。
+
+审计记录服务、工具、经筛查的请求参数、控制动作及结果状态。容器日志和证书正文不进入审计。没有开放任意 HTTP 接口、容器 exec、挂载、删除、镜像拉取、宿主文件和本机 Compose 操作。工具复用桌面 [Docker Engine API](https://docs.docker.com/reference/api/engine/version/v1.51/) 协议桥和版本协商。数据过大时请在桌面查看，截断结果不能用于判断资源不存在。
+
+在隔离的 Docker Engine 29.10.2 虚拟机上运行 `docker_engine_resources`。通过双向 TLS 实测引擎概览、磁盘、事件、镜像层、临时卷与网络的创建和读取、本地镜像部署、按 ID 重命名、进程和文件变更统计。测试结束后按本轮创建的标识回收资源并复查三类列表。另用 API 1.51 回环模拟引擎核查命令参数、挂载路径、构建记录的过滤，以及预览不触发写入。以上是 MCP 工具执行器与协议桥测试，未覆盖公网检索和真实桌面授权点击。

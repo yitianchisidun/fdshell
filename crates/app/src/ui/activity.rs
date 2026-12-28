@@ -448,11 +448,12 @@ impl Desktop {
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt("online-sessions")
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
                             egui::Frame::new()
                                 .inner_margin(egui::Margin::symmetric(14, 0))
                                 .show(ui, |ui| {
-                                    ui.set_max_width(ui.available_width().min(940.));
+                                    ui.set_width(ui.available_width());
                                     super::agent::sessions(
                                         ui,
                                         &mut self.mcp,

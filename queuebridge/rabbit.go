@@ -181,6 +181,14 @@ func rabbit(ctx context.Context, q request) ([]item, error) {
 		out = append(out, v)
 		// Destructive mode always removes at most one message.
 		if q.Op == "ack" {
+			// Account for Base64 and escaped routing fields before removing
+			// the delivery. Closing without an ack makes it eligible again.
+			if q.AckLimit > 0 {
+				data, err := json.Marshal(out)
+				if err != nil || len(data) > q.AckLimit {
+					return nil, errSize
+				}
+			}
 			return out, d.Ack(false)
 		}
 	}

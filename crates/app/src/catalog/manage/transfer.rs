@@ -11,7 +11,7 @@ pub(in crate::catalog) mod wire;
 pub(super) use crate::catalog::types::valid_hex;
 use crate::catalog::types::{mysql_bytes, mysql_geometry, mysql_text, pg_builtin};
 use rows::{Dialect, Encoder};
-pub(crate) use script::{submit as submit_insert, target as insert_target};
+pub(crate) use script::{checked_insert, submit as submit_insert, target as insert_target};
 pub(super) use wire::{configure, has_offset, valid_bits};
 mod sync;
 use super::*;

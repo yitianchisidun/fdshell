@@ -131,7 +131,7 @@ def main():
             fd = pin(pid, identity, protected)
             if fd is not None:
                 handles[b"TERM %d\n" % i] = (pid, identity, fd)
-            rows.append([pid, identity[0], cpu, rss, fd is not None])
+            rows.append([pid, identity[0], cpu, rss, fd is not None, identity[1]])
         print(json.dumps(rows, separators=(",", ":")))
         signal.alarm(60)
         request = sys.stdin.buffer.readline(16)

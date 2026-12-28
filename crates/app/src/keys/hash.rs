@@ -26,10 +26,9 @@ pub(crate) struct Page {
     pub editing: Option<usize>,
     pub note: Option<Result<(), &'static str>>,
 }
-impl Page {
+impl Row {
     pub fn change(&self, key: &str, draft: &super::Edit) -> Result<redis::Cmd, &'static str> {
-        let row = self.editing.and_then(|i| self.rows.get(i)).ok_or(RELOAD)?;
-        let value = row.text.as_deref().ok_or(RELOAD)?;
+        let value = self.text.as_deref().ok_or(RELOAD)?;
         if !draft.review
             || draft.ttl.is_some()
             || !draft.valid(value)
@@ -45,9 +44,17 @@ impl Page {
             .arg("KEEPTTL")
             .arg("FIELDS")
             .arg(1)
-            .arg(&row.name)
+            .arg(&self.name)
             .arg(draft.text.as_bytes());
         Ok(cmd)
+    }
+}
+impl Page {
+    pub fn change(&self, key: &str, draft: &super::Edit) -> Result<redis::Cmd, &'static str> {
+        self.editing
+            .and_then(|i| self.rows.get(i))
+            .ok_or(RELOAD)?
+            .change(key, draft)
     }
     pub fn complete(&mut self, draft: &mut Option<super::Edit>) {
         if let Some(row) = self.editing.take().and_then(|i| self.rows.get_mut(i))
@@ -199,15 +206,27 @@ pub(super) async fn load(
         skipped = scan.enqueue(raw);
     }
     let fields = scan.pop();
-    let mut page = Page {
+    Ok(Page {
         index,
         scan,
+        rows: read_fields(link, key, fields).await?,
         partial: skipped,
         ..Default::default()
-    };
+    })
+}
+pub(crate) async fn read_fields(
+    link: &mut Link,
+    key: &str,
+    fields: Vec<String>,
+) -> Result<Vec<Row>, &'static str> {
+    let c = &mut link.inner;
     if fields.is_empty() {
-        return Ok(page);
+        return Ok(Vec::new());
     }
+    if fields.len() > LIMIT || fields.iter().any(|name| !super::valid_key(name)) {
+        return Err(READ);
+    }
+    let mut rows = Vec::with_capacity(fields.len());
     let mut pipe = redis::pipe();
     for f in &fields {
         pipe.cmd("HSTRLEN").arg(key).arg(f);
@@ -223,10 +242,10 @@ pub(super) async fn load(
     for (name, bytes) in fields.into_iter().zip(lengths) {
         if bytes <= remaining.min(EDIT_LIMIT) as u64 {
             remaining -= bytes as usize;
-            indices.push(page.rows.len());
+            indices.push(rows.len());
             fetch.arg(&name);
         }
-        page.rows.push(Row {
+        rows.push(Row {
             name,
             bytes,
             text: None,
@@ -238,7 +257,7 @@ pub(super) async fn load(
             return Err(READ);
         }
         for (index, value) in indices.into_iter().zip(results) {
-            let row = &mut page.rows[index];
+            let row = &mut rows[index];
             let data = value.ok_or(RELOAD)?;
             if data.len() as u64 != row.bytes {
                 return Err(RELOAD);
@@ -246,7 +265,7 @@ pub(super) async fn load(
             row.text = String::from_utf8(data).ok().filter(|s| valid_text(s));
         }
     }
-    Ok(page)
+    Ok(rows)
 }
 
 #[cfg(test)]

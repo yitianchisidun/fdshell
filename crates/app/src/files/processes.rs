@@ -21,6 +21,7 @@ const BYTES: u64 = 64 * 1024;
 
 pub(crate) struct Row {
     pub pid: u32,
+    pub start_ticks: u64,
     pub name: String,
     pub tenths: u32,
     pub rss: u64,
@@ -31,14 +32,14 @@ fn decode(line: &[u8]) -> Result<Vec<Row>> {
     if line.len() > BYTES as usize || !line.ends_with(b"\n") {
         return Err(READ_FAILED);
     }
-    let data: Vec<(u32, String, u32, u64, bool)> =
+    let data: Vec<(u32, String, u32, u64, bool, u64)> =
         serde_json::from_slice(line).map_err(|_| READ_FAILED)?;
     if data.len() > LIMIT {
         return Err(READ_FAILED);
     }
     let mut seen = HashSet::new();
     data.into_iter()
-        .map(|(pid, name, tenths, rss, allowed)| {
+        .map(|(pid, name, tenths, rss, allowed, start_ticks)| {
             if !(1..=4_194_304).contains(&pid)
                 || !seen.insert(pid)
                 || (pid == 1 && allowed)
@@ -50,6 +51,7 @@ fn decode(line: &[u8]) -> Result<Vec<Row>> {
             }
             Ok(Row {
                 pid,
+                start_ticks,
                 name,
                 tenths,
                 rss,
@@ -69,6 +71,51 @@ enum Event {
     Finished(Result<()>),
 }
 
+async fn read_rows(output: &mut BufReader<super::Stream>) -> Result<Vec<Row>> {
+    let mut line = Vec::new();
+    timeout(
+        DEADLINE,
+        (&mut *output).take(BYTES).read_until(b'\n', &mut line),
+    )
+    .await
+    .map_err(|_| READ_FAILED)?
+    .map_err(|_| READ_FAILED)?;
+    if !output.buffer().is_empty() {
+        return Err(READ_FAILED);
+    }
+    decode(&line)
+}
+
+fn stop_index(rows: &[Row], (pid, ticks, name): (u32, u64, &str)) -> Result<usize> {
+    rows.iter()
+        .position(|r| r.allowed && r.pid == pid && r.start_ticks == ticks && r.name == name)
+        .ok_or(DENIED)
+}
+
+// This channel never touches a desktop worker. Only the single-use row index
+// from the new snapshot can reach the fixed helper, never a client-supplied PID.
+pub(crate) async fn agent(
+    p: &Profile,
+    password: &str,
+    stop: Option<(u32, u64, &str)>,
+) -> Result<Vec<Row>> {
+    if !p.mcp_access || p.driver != "ssh" || (stop.is_some() && p.mcp_protected()) {
+        return Err(DENIED);
+    }
+    let (command, _lease) = adapter::process_channel(p, password).await?;
+    let super::Pipes { child, rx, tx } = super::Pipes::spawn(command)
+        .await
+        .map_err(|_| READ_FAILED)?;
+    let mut output = BufReader::new(rx);
+    let rows = read_rows(&mut output).await?;
+    if let Some(target) = stop {
+        let index = stop_index(&rows, target)?;
+        signal(child, tx, output, index).await?;
+        return Ok(Vec::new());
+    }
+    Ok(rows)
+}
+
 async fn run(p: Profile, ctx: &egui::Context, events: &mpsc::Sender<Event>) -> Result<()> {
     let (mut child, mut input, mut output, _lease) = timeout(DEADLINE, async {
         let profile = p.clone();
@@ -84,18 +131,7 @@ async fn run(p: Profile, ctx: &egui::Context, events: &mpsc::Sender<Event>) -> R
     .await
     .map_err(|_| READ_FAILED)??;
     let index = loop {
-        let mut line = Vec::new();
-        timeout(
-            DEADLINE,
-            (&mut output).take(BYTES).read_until(b'\n', &mut line),
-        )
-        .await
-        .map_err(|_| READ_FAILED)?
-        .map_err(|_| READ_FAILED)?;
-        if !output.buffer().is_empty() {
-            return Err(READ_FAILED);
-        }
-        let rows = decode(&line)?;
+        let rows = read_rows(&mut output).await?;
         let permitted: Vec<_> = rows.iter().map(|r| r.allowed).collect();
         // A fresh single-use sender binds the displayed row order to this sample.
         let (submit, rx) = oneshot::channel();
@@ -118,6 +154,15 @@ async fn run(p: Profile, ctx: &egui::Context, events: &mpsc::Sender<Event>) -> R
             Decision::Stop(_) => return Err(DENIED),
         }
     };
+    signal(child, input, output, index).await
+}
+
+async fn signal(
+    mut child: tokio::process::Child,
+    mut input: super::Stream,
+    output: BufReader<super::Stream>,
+    index: usize,
+) -> Result<()> {
     timeout(DEADLINE, async {
         input
             .write_all(format!("TERM {index}\n").as_bytes())
@@ -299,17 +344,27 @@ mod tests {
     #[test]
     fn reject_truncated_duplicate_and_invalid_rows() -> Result<()> {
         for line in [
-            "[[9,\"a\",0,0,false]]",
-            "[[9,\"a\",0,0,false],[9,\"b\",0,0,true]]\n",
-            "[[1,\"init\",0,0,true]]\n",
-            "[[9,\"a\\u202eb\",0,0,false]]\n",
-            "[[9,\"a\",0,-1,true]]\n",
+            "[[9,\"a\",0,0,false,42]]",
+            "[[9,\"a\",0,0,false,21],[9,\"b\",0,0,true,42]]\n",
+            "[[1,\"init\",0,0,true,22]]\n",
+            "[[9,\"a\\u202eb\",0,0,false,42]]\n",
+            "[[9,\"a\",0,-1,true,42]]\n",
         ] {
             assert!(decode(line.as_bytes()).is_err());
         }
-        let data: Vec<_> = (2..131).map(|i| (i, "a", 1, 10, true)).collect();
+        let data: Vec<_> = (2..131).map(|i| (i, "a", 1, 10, true, 54)).collect();
         let line = serde_json::to_string(&data).map_err(|_| READ_FAILED)? + "\n";
         assert!(decode(line.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn mcp_signal_requires_the_same_process_in_a_fresh_sample() -> Result<()> {
+        let rows = decode(b"[[1,\"init\",4,3,false,1],[9,\"test\",13,76,true,332]]\n")?;
+        assert_eq!(stop_index(&rows, (9, 332, "test"))?, 1);
+        for stale in [(9, 333, "test"), (9, 332, "gone"), (1, 1, "init")] {
+            assert!(stop_index(&rows, stale).is_err());
+        }
         Ok(())
     }
 
@@ -318,7 +373,7 @@ mod tests {
         let (_tx, events) = mpsc::channel(2);
         let (submit, mut rx) = oneshot::channel();
         let mut state = Processes {
-            rows: decode(b"[[1,\"init\",4,3,false],[9,\"test\",13,76,true]]\n")?,
+            rows: decode(b"[[1,\"init\",4,3,false,1],[9,\"test\",13,76,true,332]]\n")?,
             worker: Some(Worker {
                 task: tokio::spawn(std::future::pending()),
                 submit: Some(submit),

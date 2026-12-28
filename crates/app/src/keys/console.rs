@@ -45,12 +45,12 @@ const FAILED: &str = "读取失败，请核对键类型、权限和连接。";
 const BINARY: &str = "内容不是可显示的 UTF-8 文本。";
 const CAP: usize = 64 * 1024;
 
-struct Query {
+pub(crate) struct Query {
     verb: &'static str,
     args: Vec<String>,
 }
 impl Query {
-    fn parse(line: &str) -> Result<Self, &'static str> {
+    pub(crate) fn parse(line: &str) -> Result<Self, &'static str> {
         if !valid_key(line) {
             return Err(INVALID);
         }
@@ -104,7 +104,7 @@ impl Query {
         }
         Ok(Self { verb, args })
     }
-    async fn run(&self, link: &mut Link) -> Result<String, &'static str> {
+    pub(crate) async fn run(&self, link: &mut Link) -> Result<String, &'static str> {
         let con = &mut link.inner;
         let value = match self.verb {
             "GET" => {

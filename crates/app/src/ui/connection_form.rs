@@ -673,19 +673,19 @@ impl Desktop {
                                     "仅限制 MCP，不影响手动操作。"
                                 }));
                             } else if docker {
-                                ui.caption(localize("资源、日志和启停分别授权。"));
+                                ui.caption(localize("所有权限包括启停容器和部署本地镜像。"));
                             } else if p.queue() {
-                                ui.caption(localize("可单独授权发布消息。"));
+                                ui.caption(localize("所有权限包括发布消息。"));
                             } else if p.driver == "mqtt" {
                                 ui.caption(localize("可授权订阅与发布。"));
                             } else {
                                 ui.colored_label(
                                     ui.visuals().warn_fg_color,
-                                    tr(
-                                        z,
-                                        "可授权查询及条件更新。",
-                                        "Reads and conditional updates may be approved.",
-                                    ),
+                                    localize(if p.driver == "redis" {
+                                        "可授权查询及条件更新。"
+                                    } else {
+                                        "可授权查询、条件更新和新增可空字段。"
+                                    }),
                                 );
                             }
                         }

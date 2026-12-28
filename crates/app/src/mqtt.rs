@@ -96,6 +96,16 @@ pub fn topic(s: &str, filter: bool) -> bool {
         && rumqttc::valid_filter(f)
         && f.split('/').all(|part| part == "+" || !part.contains('+'))
 }
+pub(crate) fn decode_hex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.split_whitespace().collect::<String>();
+    if !digits.is_ascii() || !digits.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).ok())
+        .collect()
+}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Message {
     pub topic: String,
@@ -226,14 +236,38 @@ pub(crate) fn accepts(filter: &str, name: &str) -> bool {
 }
 
 /// One clean session per approved request. The future owns the socket, including on cancellation.
-pub async fn once(p: &Profile, secret: &str, action: Action) -> Result<Option<Message>> {
-    if !p.tls
-        || !p.mcp_access
-        || !action.valid(p.protect)
-        || matches!(&action, Action::Unsubscribe(_))
-        || matches!(&action,Action::Publish(m) if m.retain || m.qos==0 || m.body.is_empty() || m.body.iter().all(u8::is_ascii_whitespace))
-        || matches!(&action,Action::Subscribe(f,_) if f.starts_with("$share/"))
-    {
+pub async fn once(
+    p: &Profile,
+    secret: &str,
+    action: Action,
+    confirm_topic: Option<&str>,
+) -> Result<Option<Message>> {
+    let filter = match &action {
+        Action::Subscribe(f, _) => {
+            if let Some(shared) = f.strip_prefix("$share/") {
+                shared.split_once('/').ok_or(INVALID)?.1
+            } else {
+                f
+            }
+        }
+        Action::Publish(m) => {
+            let has_properties = m.expiry.is_some()
+                || !m.content_type.is_empty()
+                || !m.response.is_empty()
+                || !m.correlation.is_empty()
+                || !m.properties.is_empty();
+            if confirm_topic != m.retain.then_some(m.topic.as_str())
+                || (m.body.is_empty() && (!m.retain || m.qos == 0 || has_properties))
+                || (!m.body.is_empty() && m.body.iter().all(u8::is_ascii_whitespace))
+                || (has_properties && !p.mqtt.as_ref().is_some_and(|s| s.v5))
+            {
+                return Err(INVALID);
+            }
+            ""
+        }
+        Action::Unsubscribe(_) => return Err(INVALID),
+    };
+    if !p.tls || !p.mcp_access || !action.valid(p.mcp_protected()) {
         return Err(INVALID);
     }
     let mut link = Link::open(p, secret, true, None).await?;
@@ -244,6 +278,9 @@ pub async fn once(p: &Profile, secret: &str, action: Action) -> Result<Option<Me
         let mut id = None;
         loop {
             match link.next().await? {
+                Packet::Sent(0) if matches!(&action, Action::Publish(m) if m.qos == 0) => {
+                    return Ok(None);
+                }
                 Packet::Sent(n) => id = Some(n),
                 Packet::Ack(n, result) if Some(n) == id => match result? {
                     Receipt::Subscribed(_) => {
@@ -255,7 +292,7 @@ pub async fn once(p: &Profile, secret: &str, action: Action) -> Result<Option<Me
                     Receipt::Confirmed => return Ok(None),
                     _ => return Err(INVALID),
                 },
-                Packet::Message(m) if matches!(&action, Action::Subscribe(f, _) if accepts(f, &m.topic)) => {
+                Packet::Message(m) if !filter.is_empty() && accepts(filter, &m.topic) => {
                     if subscribed {
                         return Ok(Some(m));
                     }

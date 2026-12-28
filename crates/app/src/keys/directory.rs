@@ -66,7 +66,10 @@ pub(crate) enum Request {
     Open(String),
     Members(String, super::members::Position),
 }
-fn decode(cursor: u64, value: redis::Value) -> Result<(u64, Vec<String>, usize), &'static str> {
+pub(crate) fn decode(
+    cursor: u64,
+    value: redis::Value,
+) -> Result<(u64, Vec<String>, usize), &'static str> {
     let redis::Value::Array(pair) = value else {
         return Err(FAILED);
     };
@@ -103,7 +106,7 @@ fn decode(cursor: u64, value: redis::Value) -> Result<(u64, Vec<String>, usize),
     }
     Ok((next, names.into_iter().collect(), skipped))
 }
-fn prefix_glob(text: &str) -> String {
+pub(crate) fn prefix_glob(text: &str) -> String {
     let mut result = String::with_capacity(text.len() + 1);
     for ch in text.chars() {
         if matches!(ch, '*' | '?' | '[' | ']' | '\\') {

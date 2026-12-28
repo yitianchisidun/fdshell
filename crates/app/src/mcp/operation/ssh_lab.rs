@@ -16,6 +16,99 @@ struct Lab {
 }
 
 impl Lab {
+    async fn data(&mut self, name: &str, command: Value) -> TestResult<Value> {
+        let result = self.call(name, command, false).await?;
+        Ok(serde_json::from_str(&result)?)
+    }
+
+    async fn version(&mut self, parent: &str, name: &str) -> TestResult<Value> {
+        let page = self
+            .data(
+                "fdshell_sftp_list",
+                json!({"path":parent,"offset":"0","limit":"20"}),
+            )
+            .await?;
+        let rows = page["rows"].as_array().ok_or("listing")?;
+        assert!(rows.iter().all(|r| r["name"] != ".ssh"));
+        let row = rows.iter().find(|r| r["name"] == name).ok_or("entry")?;
+        Ok(row["version"].clone())
+    }
+
+    async fn files(&mut self, mut p: Profile) -> TestResult<()> {
+        let read = "fdshell_sftp_read";
+        let write = "fdshell_sftp_write";
+        let manage = "fdshell_sftp_manage";
+        let monitor = self.data("fdshell_ssh_monitor", json!({})).await?;
+        assert!(
+            monitor["memory"]["totalKiB"]
+                .as_u64()
+                .is_some_and(|n| n > 0)
+        );
+        assert!(monitor["cpuPercent"]["busy"].is_number());
+        self.version(".", "README.md").await?;
+        let file = self
+            .data(read, json!({"path":"README.md","offset":"0"}))
+            .await?;
+        assert_eq!(file["text"], "Synthetic SSH host\n");
+        let mkdir =
+            json!({"path":"mcp","confirmPath":"mcp","action":"mkdir","input":"","version":""});
+        assert!(
+            self.call(manage, mkdir.clone(), true)
+                .await?
+                .starts_with("PERMISSION_DENIED")
+        );
+        p.protect = false;
+        self.access.clear();
+        self.access.refresh(&[p], |_| None);
+        self.handle = self.data(LIST, Value::Null).await?["connections"][0]["connectionId"].clone();
+        let session = self.peer.consent.clone();
+        let approve = async {
+            let prompt = session.pending().ok_or("missing write prompt")?;
+            assert_eq!(prompt.need, Scope::FileManage);
+            assert!(!session.decide(&prompt, Some((vec![Scope::FileManage], 15))));
+            assert!(session.decide(&prompt, Some((prompt.choices.clone(), 15))));
+            Ok::<_, &'static str>(())
+        };
+        let (result, granted) = tokio::join!(biased; self.data(manage, mkdir), approve);
+        granted?;
+        result?;
+        let path = "mcp/文档.txt";
+        let mut args =
+            json!({"path":path,"confirmPath":path,"payload":"before\n","expectedSha256":""});
+        let created = self.data(write, args.clone()).await?;
+        assert!(
+            self.call(write, args.clone(), true)
+                .await?
+                .starts_with("CONFLICT")
+        );
+        args["expectedSha256"] = created["sha256"].clone();
+        args["payload"] = json!("after\n");
+        self.data(write, args.clone()).await?;
+        assert!(self.call(write, args, true).await?.starts_with("CONFLICT"));
+        let file = self.data(read, json!({"path":path,"offset":"0"})).await?;
+        assert_eq!(file["text"], "after\n");
+        let version = self.version("mcp", "文档.txt").await?;
+        let mut args = json!({"path":path,"confirmPath":path,"action":"chmod","input":"640","version": version});
+        self.data(manage, args.clone()).await?;
+        args["action"] = json!("rename");
+        args["input"] = json!("done.txt");
+        assert!(
+            self.call(manage, args.clone(), true)
+                .await?
+                .starts_with("CONFLICT")
+        );
+        args["version"] = self.version("mcp", "文档.txt").await?;
+        self.data(manage, args).await?;
+        for (parent, name, path) in [("mcp", "done.txt", "mcp/done.txt"), (".", "mcp", "mcp")] {
+            let version = self.version(parent, name).await?;
+            self.data(manage, json!({"path":path,"confirmPath":path,"action":"remove","input":"","version": version})).await?;
+        }
+        eprintln!(
+            "SSH VM: live metrics, SFTP listing, UTF-8 read/create/replace, chmod, rename, remove and stale writes verified"
+        );
+        Ok(())
+    }
+
     async fn call(&mut self, name: &str, command: Value, error: bool) -> TestResult<String> {
         self.id += 1;
         let mut args = json!({});
@@ -99,6 +192,9 @@ pub(crate) async fn exercise(p: Profile, source: Stats) -> TestResult<()> {
             Some((
                 vec![
                     Scope::Snapshot,
+                    Scope::Monitor,
+                    Scope::FileList,
+                    Scope::FileRead,
                     Scope::Command("pwd"),
                     Scope::Command("ls"),
                     Scope::Command("free -h"),
@@ -170,6 +266,7 @@ pub(crate) async fn exercise(p: Profile, source: Stats) -> TestResult<()> {
         "SSH VM: denied unlisted command and missing metrics, {} audit rows",
         rows.len()
     );
+    lab.files(p).await?;
     drop(lab);
     for _ in 0..50 {
         if fs::remove_file(&path).is_ok() {

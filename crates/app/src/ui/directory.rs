@@ -101,8 +101,11 @@ fn key_row(
             ui.close();
         }
     });
-    super::pick(ui, &hit, pick);
-    open || super::activate_item(&hit, name)
+    if super::navigation_click(&hit) {
+        super::pick(ui, &hit, pick);
+        open = true;
+    }
+    open
 }
 struct Tree<'a> {
     names: &'a [String],
@@ -153,7 +156,7 @@ impl Tree<'_> {
                         false,
                     )
                     .on_hover_text(prefix);
-                    let mut toggle = hit.clicked();
+                    let mut toggle = super::navigation_click(&hit);
                     hit.context_menu(|ui| {
                         ui.set_width(MENU_WIDTH);
                         let (icon, title) = if expanded {

@@ -26,6 +26,7 @@ pub(super) enum Intent {
     Expand,
     Schema(String),
     CreateIn(String),
+    RenameSchema(String),
     Activate(bool),
     Refresh,
     Menu(Action),
@@ -85,6 +86,21 @@ pub(super) fn schema_menu(ui: &mut Ui, p: &Profile, schema: &str) {
         send(ui, p.id, &p.database, None, Intent::CreateIn(schema.into()));
         ui.close();
     }
+    if !p.protect
+        && p.driver == "postgres"
+        && !schema.starts_with("pg_")
+        && schema != "information_schema"
+        && menu_item(ui, "rename", l("重命名架构")).clicked()
+    {
+        send(
+            ui,
+            p.id,
+            &p.database,
+            None,
+            Intent::RenameSchema(schema.into()),
+        );
+        ui.close();
+    }
     copy_name(ui, schema);
     if menu_item(ui, "reload", l("刷新架构")).clicked() {
         choose_schema(ui, p, schema);
@@ -100,14 +116,23 @@ pub(super) fn db_menu(ui: &mut Ui, p: &Profile, name: &str, group: bool) {
     let mut scoped = p.clone();
     scoped.database = name.into();
     let writable = Plan::new(Action::Create, None).check(&scoped).is_ok();
-    if p.driver == "postgres" && !group {
-        if writable {
-            item(ui, p, name, None, Action::CreateSchema, "new-schema");
-        }
-        if menu_item(ui, "grid", l("全部架构")).clicked() {
-            send(ui, p.id, name, None, Intent::Schema(String::new()));
+    if writable && !group && matches!(p.driver.as_str(), "postgres" | "dm") {
+        let title = if p.driver == "dm" {
+            "新建模式"
+        } else {
+            "新建架构"
+        };
+        if menu_item(ui, "new-schema", l(title)).clicked() {
+            send(ui, p.id, name, None, Intent::Menu(Action::CreateSchema));
             ui.close();
         }
+        item(ui, p, name, None, Action::CreateSpace, "new-db");
+        item(ui, p, name, None, Action::RenameSpace, "rename");
+        ui.separator();
+    }
+    if p.driver == "postgres" && !group && menu_item(ui, "grid", l("全部架构")).clicked() {
+        send(ui, p.id, name, None, Intent::Schema(String::new()));
+        ui.close();
     }
     if writable {
         item(ui, p, name, None, Action::Create, "new-table");
@@ -283,6 +308,10 @@ impl Desktop {
             .databases
             .get(&id)
             .is_some_and(|b| b.target().same_target(&p));
+        let (intent, source_schema) = match intent {
+            Intent::RenameSchema(s) => (Intent::Menu(Action::RenameSchema), Some(s)),
+            other => (other, None),
+        };
         let append = matches!(intent, Intent::Menu(Action::Insert));
         let intent = if append && (active || self.studio.trees.contains_key(&key)) {
             Intent::Activate(false)
@@ -337,6 +366,12 @@ impl Desktop {
             }
             Intent::Menu(op) if !append => {
                 let mut plan = Plan::new(op, table);
+                if op == Action::RenameSpace || op == Action::RenameSchema {
+                    plan.schema = source_schema.unwrap_or_default();
+                }
+                if op == Action::EditDb {
+                    plan.name.clone_from(&p.database);
+                }
                 if op == Action::Create && p.driver == "postgres" {
                     let browser = if active {
                         self.databases.get(&id)
@@ -561,8 +596,10 @@ impl Desktop {
         let key = (p.id, p.database.clone());
         self.studio.trees.remove(&key);
         self.studio.loading.remove(&key);
-        if op.server() {
-            if op == Action::DropDb
+        if op == Action::CreateSchema && p.driver == "dm" {
+            self.refresh_databases(ctx, p.id);
+        } else if op.server() {
+            if (op == Action::DropDb || d.plan.renaming_database(p))
                 && self
                     .databases
                     .get(&p.id)
@@ -591,7 +628,9 @@ impl Desktop {
                     return;
                 }
             }
-            let request = if op == Action::CreateSchema {
+            let request = if op == Action::RenameSchema && b.tree.schema == d.plan.schema {
+                Request::Schema(d.plan.name.clone())
+            } else if op == Action::CreateSchema {
                 Request::Schema(String::new())
             } else {
                 Request::Refresh

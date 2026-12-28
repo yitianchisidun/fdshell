@@ -383,10 +383,18 @@ impl Request {
                     Ok(())
                 };
                 let lease = match (tool.name, p.driver.as_str()) {
-                    (super::providers::REDIS | "fdshell_redis_get", "redis")
-                    | (super::providers::SQL | "fdshell_sql_query", "postgres" | "mysql") => {
-                        Some(session.reads(grant))
-                    }
+                    (
+                        super::providers::REDIS
+                        | "fdshell_redis_get"
+                        | "fdshell_redis_console"
+                        | "fdshell_redis_scan"
+                        | "fdshell_redis_read",
+                        "redis",
+                    )
+                    | (
+                        super::providers::SQL | "fdshell_sql_query" | "fdshell_sql_catalog",
+                        "postgres" | "mysql",
+                    ) => Some(session.reads(grant)),
                     _ => None,
                 };
                 let execution = async {
@@ -482,7 +490,7 @@ mod tests {
             assert!(t.eligible(&p));
             if t.schema()["inputSchema"]["properties"]["command"]["type"] == "object" {
                 p.tls = false;
-                assert!(!t.eligible(&p));
+                assert_eq!(t.eligible(&p), p.driver == "ssh");
                 assert!(t.audit_command("invalid").is_none());
             } else if t.name != EXEC {
                 for driver in t.drivers {
@@ -533,15 +541,30 @@ mod tests {
                 json!(r#"awk '{print $1}' /var/log/example | sort -u"#)
             } else {
                 let mut object = json!({});
-                for (key, field) in cmd["properties"].as_object().ok_or(t.name)? {
+                for required in cmd["required"].as_array().ok_or(t.name)? {
+                    let key = required.as_str().ok_or(t.name)?;
+                    let field = cmd["properties"].get(key).ok_or(t.name)?;
                     object[key] = if field["enum"].is_array() {
                         field["enum"][0].clone()
                     } else {
-                        match key.as_str() {
+                        match key {
+                            "expectedSha256" | "input" | "version"
+                                if t.name.starts_with("fdshell_sftp_") =>
+                            {
+                                json!("")
+                            }
+                            "pid" | "confirmPid" => json!("42"),
+                            "startTicks" => json!("1"),
                             "id" if t.name.starts_with("fdshell_docker_") => json!("b".repeat(64)),
+                            "resourceId" => json!("b".repeat(64)),
+                            "line" => json!("PING"),
+                            "cursor" | "position" => json!("0"),
+                            "seconds" => json!("60"),
+                            "deadlineMs" => json!("-1"),
+                            "value" if t.name == "fdshell_redis_hset" => json!("updated"),
                             "image" => json!(format!("sha256:{}", "a".repeat(64))),
                             "hostPort" | "containerPort" | "id" | "qos" | "offset"
-                            | "partition" | "limit" | "page" => json!("1"),
+                            | "partition" | "partitions" | "limit" | "page" => json!("1"),
                             "sql" => json!("SELECT f FROM t\nWHERE i=10 LIMIT 1"),
                             "payload" => json!("private-message"),
                             _ => json!("sample"),

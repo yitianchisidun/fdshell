@@ -6,7 +6,7 @@
     ["audit",256,"操作记录|在线客户端","segments"]
   ],
   "ui/approval.rs": [
-    ["approval",390,"只读|自定义|所有权限","segments"],
+    ["approval",390,"只读|所有权限","segments"],
     ["approval-time",390,"15 分钟|1 小时|4 小时|8 小时","segments"]
   ],
   "ui/broker/options.rs": [
@@ -74,7 +74,7 @@
     ["transfers",340,"全部|已完成|失败|已取消","segments"]
   ],
   "variants": [
-    ["readonly",390,"只读|自定义","segments"],
+    ["readonly",390,"只读|所有权限","segments"],
     ["expire",332,"不过期|30 s|5 min|1 h","preset"],
     ["rabbit",284,"队列|交换机|绑定","segments"],
     ["engine",440,"概览|磁盘|事件","segments"],

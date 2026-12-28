@@ -183,7 +183,7 @@ pub(crate) struct Info {
     pub ttl: Option<i64>,
     pub length: Option<i64>,
 }
-pub(super) async fn metadata(link: &mut Link, names: &[String]) -> Vec<Info> {
+pub(crate) async fn metadata(link: &mut Link, names: &[String]) -> Vec<Info> {
     if names.is_empty() {
         return vec![];
     }

@@ -8,9 +8,9 @@ use egui::{Rect, RichText, Ui, vec2};
 
 use crate::model::Environment;
 
-// Redis parents navigate one level. Other profiles keep their explicit double-click.
+// Only profiles with a browsable catalog open on the first click.
 pub(super) fn activate_profile(hit: &egui::Response, p: &Profile) -> bool {
-    if p.driver == "redis" {
+    if catalog_intent(p).is_some() {
         super::navigation_click(hit)
     } else {
         super::activate_item(hit, p.id)
@@ -200,9 +200,10 @@ impl Access {
 }
 
 fn automatic(p: &Profile) -> Option<Intent> {
-    if !p.valid() {
-        return None;
-    }
+    catalog_intent(p).filter(|_| p.valid())
+}
+
+pub(super) fn catalog_intent(p: &Profile) -> Option<Intent> {
     match p.driver.as_str() {
         "mysql" | "postgres" | "dm" => Some(Intent::ListDatabases),
         "redis" => Some(Intent::Browse),
@@ -662,7 +663,50 @@ mod tests {
     }
 
     #[test]
-    fn redis_navigates_on_first_click_and_ssh_requires_two_on_the_same_target() {
+    fn sidebar_and_index_open_database_on_first_click() -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::{database, ops_lab};
+        for driver in ["mysql", "postgres", "dm"] {
+            let ctx = ops_lab::scene();
+            let rt = tokio::runtime::Builder::new_current_thread().build()?;
+            let mut app = Desktop::from_book(rt, &ctx, None, Default::default(), String::new());
+            let mut p = Profile::new(driver);
+            p.id = 7;
+            p.host = "localhost".into();
+            p.user = "test".into();
+            p.name = driver.into();
+            app.book.profiles.push(p.clone());
+            let mut page = crate::catalog::directory::Page {
+                rows: vec![("analytics".into(), "".into(), "".into())],
+                index: 0,
+                more: false,
+                visible: true,
+                filter: String::new(),
+            };
+            let mut opened = Vec::new();
+            ops_lab::click(&ctx, "analytics", |ui| {
+                if let Some(database::Browse::Open(name)) =
+                    database::directory(ui, &p, &mut page, false)
+                {
+                    opened.push(name);
+                }
+            })?;
+            assert_eq!(opened, ["analytics"]);
+            app.db_lists.insert(p.id, page);
+            app.filter = "analytics".into();
+            ops_lab::click(&ctx, "analytics", |ui| {
+                ui.set_width(310.);
+                app.sidebar(ui);
+            })?;
+            assert_eq!(app.selected, Some(p.id));
+            assert_eq!(app.check.access.workspace.as_deref(), Some("analytics"));
+            assert!(app.probe.is_some());
+            assert!(app.studio.loading.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn catalogs_navigate_on_first_click_and_ssh_requires_two_on_the_same_target() {
         let ctx = egui::Context::default();
         let mut fonts = egui::FontDefinitions::default();
         let names = fonts.families[&egui::FontFamily::Proportional].clone();
@@ -674,17 +718,17 @@ mod tests {
         p.name = "example".into();
         p.id = 11;
         let mut next = None;
-        for (j, x) in [24., 68., 240., 24., 68., 240.].into_iter().enumerate() {
-            if j == 3 {
-                p.driver = "redis".into();
-            }
+        let drivers = ["ssh", "mysql", "postgres", "dm", "redis"];
+        for (j, driver) in drivers.into_iter().flat_map(|d| [d; 3]).enumerate() {
+            let x = [24., 68., 240.][j % 3];
+            p.driver = driver.into();
             let pos = egui::pos2(x, 27.);
             for (i, pressed) in [None, Some(true), Some(false), Some(true), Some(false)]
                 .into_iter()
                 .enumerate()
             {
                 if i == 3 {
-                    assert_eq!(next.is_some(), p.driver == "redis");
+                    assert_eq!(next.take().is_some(), driver != "ssh", "{driver}");
                 }
                 let mut events = vec![egui::Event::PointerMoved(pos)];
                 if let Some(pressed) = pressed {
@@ -722,7 +766,11 @@ mod tests {
                     );
                 }
             }
-            assert!(matches!(next.take(), Some((11, tabs::Action::Open))));
+            assert_eq!(
+                matches!(next.take(), Some((11, tabs::Action::Open))),
+                driver == "ssh",
+                "{driver}"
+            );
         }
     }
 }

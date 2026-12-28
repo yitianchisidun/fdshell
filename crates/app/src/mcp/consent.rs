@@ -19,21 +19,41 @@ const DECIDE: Duration = Duration::from_secs(50);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
+    Monitor,
+    Processes,
+    ProcessStop,
+    FileList,
+    FileRead,
+    FileWrite,
+    FileManage,
     DockerRead,
     DockerLogs,
     DockerControl,
     DockerHub,
     DockerDeploy,
+    DockerManage,
     QueueBrowse,
     QueueRead,
     Requeue,
+    QueueManage,
+    Acknowledge,
+    Shared,
+    Retain,
+    ClearRetained,
     Snapshot,
     Directory,
     Inspect,
     Query,
     Update,
+    AddColumn,
+    SqlCatalog,
+    SqlManage,
+    SqlInsert,
     Get,
     Set,
+    RedisBrowse,
+    RedisHset,
+    RedisExpire,
     Subscribe,
     Publish,
     Command(&'static str),
@@ -43,34 +63,68 @@ impl Scope {
     pub fn read(self) -> bool {
         !matches!(
             self,
-            Self::DockerControl
+            Self::ProcessStop
+                | Self::FileWrite
+                | Self::FileManage
+                | Self::DockerControl
                 | Self::DockerDeploy
+                | Self::DockerManage
                 | Self::Requeue
+                | Self::QueueManage
+                | Self::Acknowledge
+                | Self::Shared
+                | Self::Retain
+                | Self::ClearRetained
                 | Self::Update
+                | Self::AddColumn
+                | Self::SqlInsert
+                | Self::SqlManage
                 | Self::Set
+                | Self::RedisHset
+                | Self::RedisExpire
                 | Self::Publish
                 | Self::Shell
         )
     }
     pub fn label(self) -> &'static str {
         match self {
+            Self::Monitor => "采样 Linux 主机状态",
+            Self::Processes => "读取进程列表",
+            Self::ProcessStop => "请求终止进程",
+            Self::FileList => "浏览远端家目录",
+            Self::FileRead => "读取远端家目录文本",
+            Self::FileWrite => "新建或替换远端文本",
+            Self::FileManage => "新建目录、改名、改权限和删除",
             Self::DockerRead => "浏览容器资源",
             Self::DockerHub => "检索公开镜像",
             Self::DockerDeploy => "部署本地镜像",
             Self::DockerLogs => "读取容器日志",
             Self::DockerControl => "启停与暂停容器",
+            Self::DockerManage => "新建网络或卷、重命名容器",
             Self::QueueBrowse => "浏览队列资源",
             Self::QueueRead => "读取消息",
             Self::Requeue => "取出并重新入队",
+            Self::QueueManage => "创建或绑定队列资源",
+            Self::Acknowledge => "取出并确认一条",
+            Self::Shared => "共享订阅",
+            Self::Retain => "发布保留消息",
+            Self::ClearRetained => "清除保留消息",
             Self::Snapshot => "读取已加载的连接信息",
             Self::Directory => "读取已加载的库名或模式名",
             Self::Inspect => "连接诊断",
             Self::Query => "查询数据",
             Self::Update => "条件更新单个字段",
+            Self::SqlCatalog => "读取表结构与定义",
+            Self::SqlInsert => "插入数据行",
+            Self::SqlManage => "建表、修改结构、清空和删除表",
+            Self::AddColumn => "添加可空字段及注释",
             Self::Subscribe => "订阅消息",
             Self::Publish => "发布消息",
             Self::Get => "读取字符串",
             Self::Set => "条件修改已有字符串",
+            Self::RedisBrowse => "浏览键和只读控制台",
+            Self::RedisHset => "条件修改哈希字段",
+            Self::RedisExpire => "条件修改键有效期",
             Self::Command(cmd) => cmd,
             Self::Shell => "任意 Shell 命令",
         }
@@ -78,6 +132,13 @@ impl Scope {
 }
 pub(super) fn scope(tool: &super::providers::Tool, line: &str) -> Option<Scope> {
     Some(match tool.name {
+        "fdshell_ssh_monitor" => Scope::Monitor,
+        "fdshell_ssh_processes" => Scope::Processes,
+        "fdshell_ssh_stop" => Scope::ProcessStop,
+        "fdshell_sftp_list" => Scope::FileList,
+        "fdshell_sftp_read" => Scope::FileRead,
+        "fdshell_sftp_write" => Scope::FileWrite,
+        "fdshell_sftp_manage" => Scope::FileManage,
         "fdshell_docker_deploy" => Scope::DockerDeploy,
         "fdshell_docker_hub" => Scope::DockerHub,
         "fdshell_docker_plan" | "fdshell_docker_list" | "fdshell_docker_inspect" => {
@@ -85,12 +146,18 @@ pub(super) fn scope(tool: &super::providers::Tool, line: &str) -> Option<Scope> 
         }
         "fdshell_docker_logs" => Scope::DockerLogs,
         "fdshell_docker_control" => Scope::DockerControl,
+        "fdshell_docker_resource" | "fdshell_docker_engine" => Scope::DockerRead,
+        "fdshell_docker_create" | "fdshell_docker_rename" => Scope::DockerManage,
         "fdshell_kafka_list" => Scope::QueueBrowse,
         "fdshell_kafka_detail" => Scope::QueueBrowse,
         "fdshell_kafka_groups" => Scope::QueueBrowse,
         "fdshell_kafka_lag" => Scope::QueueBrowse,
         "fdshell_kafka_read" => Scope::QueueRead,
         "fdshell_kafka_publish" => Scope::Publish,
+        "fdshell_kafka_create"
+        | "fdshell_rabbitmq_declare"
+        | "fdshell_rabbitmq_exchange"
+        | "fdshell_rabbitmq_bind" => Scope::QueueManage,
         "fdshell_rocketmq_list" | "fdshell_kafka_brokers" | "fdshell_rocketmq_lag" => {
             Scope::QueueBrowse
         }
@@ -102,13 +169,24 @@ pub(super) fn scope(tool: &super::providers::Tool, line: &str) -> Option<Scope> 
         "fdshell_rabbitmq_bindings" => Scope::QueueBrowse,
         "fdshell_rabbitmq_publish" => Scope::Publish,
         "fdshell_rabbitmq_requeue" => Scope::Requeue,
-        SQL | REDIS | "fdshell_mqtt_inspect" => Scope::Inspect,
+        "fdshell_rabbitmq_ack" => Scope::Acknowledge,
+        SQL | REDIS | "fdshell_mqtt_inspect" | "fdshell_queue_probe" => Scope::Inspect,
         "fdshell_mqtt_subscribe" => Scope::Subscribe,
         "fdshell_mqtt_publish" => Scope::Publish,
+        "fdshell_mqtt_shared" => Scope::Shared,
+        "fdshell_mqtt_retain" => Scope::Retain,
+        "fdshell_mqtt_clear_retained" => Scope::ClearRetained,
         "fdshell_sql_query" => Scope::Query,
         "fdshell_sql_update" => Scope::Update,
+        "fdshell_sql_catalog" => Scope::SqlCatalog,
+        "fdshell_sql_manage" => Scope::SqlManage,
+        "fdshell_sql_insert" => Scope::SqlInsert,
+        "fdshell_sql_add_column" => Scope::AddColumn,
         "fdshell_redis_get" => Scope::Get,
         "fdshell_redis_set" => Scope::Set,
+        "fdshell_redis_console" | "fdshell_redis_scan" | "fdshell_redis_read" => Scope::RedisBrowse,
+        "fdshell_redis_hset" => Scope::RedisHset,
+        "fdshell_redis_expire" => Scope::RedisExpire,
         EXEC => tool.preset(line).map_or(Scope::Shell, Scope::Command),
         _ => return None,
     })
@@ -298,6 +376,13 @@ impl Session {
             Some((scopes, mins))
                 if MINUTES.contains(&mins)
                     && scopes.contains(&v.prompt.need)
+                    && (scopes.contains(&Scope::Shell)
+                        || !scopes.iter().any(|scope| {
+                            matches!(
+                                scope,
+                                Scope::ProcessStop | Scope::FileWrite | Scope::FileManage
+                            )
+                        }))
                     && scopes.iter().all(|s| v.prompt.choices.contains(s)) =>
             {
                 State::Allowed(scopes, Window::new(Duration::from_secs(mins * 60)))
@@ -401,12 +486,26 @@ mod tests {
         dm.database = "FDS_LAB".into();
         assert_eq!(
             options(&dm),
-            vec![Scope::Snapshot, Scope::Inspect, Scope::Query, Scope::Update]
+            vec![
+                Scope::Snapshot,
+                Scope::Inspect,
+                Scope::Query,
+                Scope::Update,
+                Scope::AddColumn,
+                Scope::SqlCatalog,
+                Scope::SqlManage,
+                Scope::SqlInsert
+            ]
         );
         dm.protect = true;
         assert_eq!(
             options(&dm),
-            vec![Scope::Snapshot, Scope::Inspect, Scope::Query]
+            vec![
+                Scope::Snapshot,
+                Scope::Inspect,
+                Scope::Query,
+                Scope::SqlCatalog
+            ]
         );
         dm.tls = false;
         assert_eq!(options(&dm), vec![Scope::Snapshot, Scope::Directory]);
@@ -416,6 +515,27 @@ mod tests {
         disabled.mcp_access = false;
         assert!(options(&disabled).is_empty());
     }
+    #[tokio::test]
+    async fn ssh_mutations_require_the_additional_shell_grant() -> Result<(), &'static str> {
+        let p = target("ssh", false);
+        let ctx = Context::default();
+        for need in [Scope::ProcessStop, Scope::FileWrite, Scope::FileManage] {
+            let session = Session::default();
+            let (result, decision) = tokio::join!(biased;
+                session.authorize(&p, 1, need, &ctx),
+                async {
+                    let prompt = session.pending().ok_or("missing prompt")?;
+                    assert!(!session.decide(&prompt, Some((vec![need], 15))));
+                    assert!(session.decide(&prompt, Some((vec![need, Scope::Shell], 15))));
+                    Ok::<_, &'static str>(())
+                }
+            );
+            decision?;
+            assert!(result?.0.valid());
+        }
+        Ok(())
+    }
+
     #[test]
     fn permissions_match_providers() {
         for driver in ["mysql", "postgres", "redis", "ssh", "mqtt"] {

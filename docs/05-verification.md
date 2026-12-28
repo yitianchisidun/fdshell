@@ -2,6 +2,14 @@
 
 `scripts/check.ps1` 检查依赖边界，执行 Go 校验与测试、资源一致性检查、控件清单、命令与语言校验、Rust 格式化、静态检查、工作区测试和发布构建。默认测试不自动访问外部业务服务。
 
+## 0.1.70 数据库与 MCP 复测
+
+- 使用临时 MySQL、PostgreSQL、DM8，运行 live_catalog_workflow。三种驱动分别完成 63、66、53 次指针操作。检查名称单击、箭头折叠、表、视图、过程、结构、迁移与导出入口。核对达梦表空间表单的三个输入框左边界，以及在线客户端在宽、窄窗口的排列。
+- 在隔离库运行 tls_designer_ops、dm_designer_ops 与 sql_dm_tls_rpc。先预览再建表，验证错误目标和重复字段被拒绝，回读含单引号的注释，插入并查询一行，再改列名、复制结构、改表名、清空与删除。MySQL 和 PostgreSQL 预置 105 张表，验证后续页的准确定位。达梦使用双向 TLS。
+- PostgreSQL、达梦通过服务端系统视图回查新架构或模式、改名后的表空间。PostgreSQL 另验改架构名、库被占用时改名失败和释放后成功。验证新库可打开且旧名失效。
+- 使用隔离环境验证 SSH 和 SFTP 文本读写、Redis TLS、MQTT TLS、Docker 双向 TLS 及三种消息队列的回环桥接。未在真实主机终止进程，未覆盖三种队列的完整 TLS 审批链路及 RocketMQ gRPC Proxy。
+- 使用 scripts/test_mcp_stdio.py 验证不同协议版本发现工具、过期句柄、并发客户端和审计。单会话 64 帧限额另用本地管道验证，检查超限请求不执行，恢复后可继续调用。已有审计命令编号保持原序，新增 29 个编号接在末尾。
+
 ## 控件
 
 1. 更新 [selector_cases.json](../scripts/selector_cases.json) 与实际入口，运行 `python scripts/check_controls.py`。清单检查只确认接线。

@@ -44,7 +44,7 @@ pub(super) fn validate(s: &str) -> Result<()> {
     }
 }
 impl Channel {
-    async fn properties(&mut self, kind: u8, arg: &[u8], name: &str) -> Result<Entry> {
+    pub(super) async fn properties(&mut self, kind: u8, arg: &[u8], name: &str) -> Result<Entry> {
         let r = self.packet(kind, arg, &[], 16384).await?;
         if r[0] != 105 {
             return Err(REJECTED);
@@ -150,17 +150,24 @@ impl Channel {
             .await
     }
     async fn create_stage(&mut self, s: &Source) -> Result<(String, Vec<u8>, Entry)> {
-        let name = format!(
-            ".fdshell-{:016x}.part",
-            RandomState::new().hash_one(&s.path)
-        );
-        let path = super::destination(&s.parent, &name).ok_or(FAILED)?;
+        let stage = self.empty_stage(&s.parent, &s.path).await?;
+        if stage.2.owner != s.entry.owner {
+            return Err(FAILED);
+        }
+        Ok(stage)
+    }
+    pub(super) async fn empty_stage(
+        &mut self,
+        parent: &str,
+        target: &str,
+    ) -> Result<(String, Vec<u8>, Entry)> {
+        let name = format!(".fdshell-{:016x}.part", RandomState::new().hash_one(target));
+        let path = super::destination(parent, &name).ok_or(FAILED)?;
         let h = self
             .open_handle(&path, &[0, 0, 0, 42, 0, 0, 0, 4, 0, 0, 1, 128])
             .await?;
         let before = self.properties(8, &h, &name).await?;
-        if before.size != Some(0) || before.mode != Some(0o100600) || before.owner != s.entry.owner
-        {
+        if before.size != Some(0) || before.mode != Some(0o100600) {
             return Err(FAILED);
         }
         Ok((path, h, before))
@@ -409,8 +416,12 @@ impl Channel {
             checksum: Some(expected),
         })
     }
-    #[cfg(test)]
-    async fn replace_text(&mut self, s: &Source, baseline: &str, value: &str) -> Result<Source> {
+    pub(super) async fn replace_text(
+        &mut self,
+        s: &Source,
+        baseline: &str,
+        value: &str,
+    ) -> Result<Source> {
         self.replace_segment(s, 0, baseline, value)
             .await
             .map(|saved| saved.source)
@@ -518,13 +529,17 @@ pub(crate) struct Draft {
     pub cache_failed: bool,
 }
 impl Draft {
-    pub fn new(raw: &str) -> Result<Self> {
+    pub(crate) fn normalize(raw: &str) -> Result<(String, bool)> {
         let text = raw.replace("\r\n", "\n");
         let crlf = text != raw;
         if crlf && text.replace('\n', "\r\n") != raw {
             return Err(INVALID);
         }
         validate(&text)?;
+        Ok((text, crlf))
+    }
+    pub fn new(raw: &str) -> Result<Self> {
+        let (text, crlf) = Self::normalize(raw)?;
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Ok(Self {

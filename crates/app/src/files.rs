@@ -1,5 +1,6 @@
 //! Bounded SFTP v3 requests over a dedicated OpenSSH subsystem.
 //! SFTP paths never enter a shell. Process snapshots use a separate SSH channel.
+pub(crate) mod agent;
 pub(crate) mod archive;
 pub(crate) mod change;
 mod checksum;

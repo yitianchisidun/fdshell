@@ -17,6 +17,15 @@ pub(crate) struct Members {
     pub next: Option<Position>,
     pub offset: usize,
 }
+impl Position {
+    pub(crate) fn range(offset: usize, after: String) -> Self {
+        Self {
+            offset,
+            after,
+            ..Self::default()
+        }
+    }
+}
 fn append_value(text: &mut String, bytes: &[u8]) {
     if let Ok(s) = std::str::from_utf8(bytes)
         && valid_text(s)
@@ -33,7 +42,7 @@ fn append_value(text: &mut String, bytes: &[u8]) {
         text.push('…');
     }
 }
-fn display(bytes: &[u8]) -> String {
+pub(crate) fn display(bytes: &[u8]) -> String {
     let mut text = String::new();
     append_value(&mut text, bytes);
     text

@@ -7,6 +7,7 @@ pub(crate) mod migrate;
 pub(crate) mod objects;
 mod properties;
 pub mod schema;
+mod spaces;
 pub(crate) mod transfer;
 pub use properties::{Properties, properties};
 pub const INVALID: &str = "请核对名称、字段类型和输入值。";
@@ -31,6 +32,9 @@ pub enum Action {
     CreateDb,
     EditDb,
     CreateSchema,
+    RenameSchema,
+    CreateSpace,
+    RenameSpace,
     DropDb,
     Create,
     Alter,
@@ -48,6 +52,9 @@ impl Action {
         match self {
             Self::EditDb => "编辑数据库",
             Self::CreateSchema => "新建架构",
+            Self::RenameSchema => "重命名架构",
+            Self::CreateSpace => "新建表空间",
+            Self::RenameSpace => "重命名表空间",
             Self::CreateDb => "新建数据库",
             Self::DropDb => "删除数据库",
             Self::Create => "新建表",
@@ -92,6 +99,8 @@ pub struct Plan {
     pub table: Option<Table>,
     pub name: String,
     pub schema: String,
+    pub location: String,
+    pub size_mb: String,
     pub columns: Vec<Column>,
     pub properties: Option<Properties>,
     pub change: usize,
@@ -120,6 +129,8 @@ impl Plan {
             table,
             name: String::new(),
             schema: "public".into(),
+            location: String::new(),
+            size_mb: "128".into(),
             columns: vec![Column::default()],
             properties: None,
             change: 0,
@@ -141,6 +152,9 @@ impl Plan {
             mapping: None,
             progress: Default::default(),
         }
+    }
+    pub fn renaming_database(&self, p: &Profile) -> bool {
+        self.op == Action::EditDb && !self.name.is_empty() && self.name != p.database
     }
     pub fn destructive(&self) -> bool {
         matches!(self.op, Action::DropDb | Action::Empty | Action::Drop)
@@ -181,7 +195,7 @@ impl Plan {
                     | "template0"
                     | "template1"
                     | "postgres"
-            ) && (p.driver == "mysql" || self.op == Action::DropDb)
+            ) && (p.driver == "mysql" || self.op == Action::DropDb || self.renaming_database(p))
             {
                 return Err("系统数据库受保护。");
             }
@@ -201,6 +215,12 @@ impl Plan {
     }
     pub fn statement(&self, p: &Profile) -> Result<String> {
         self.check(p)?;
+        if matches!(
+            self.op,
+            Action::CreateSchema | Action::RenameSchema | Action::CreateSpace | Action::RenameSpace
+        ) {
+            return self.space_statement(p);
+        }
         if p.driver == "dm" {
             return self.dm_statement(p);
         }
@@ -210,12 +230,27 @@ impl Plan {
         let source = || source(self.target()?, pg);
         let field = || ident(&self.fields.get(self.selected).ok_or(INVALID)?.name, pg);
         Ok(match self.op {
-            Action::EditDb => self.properties.as_ref().ok_or(INVALID)?.sql(p)?,
-            Action::CreateSchema
-                if pg && !self.name.trim().to_ascii_lowercase().starts_with("pg_") =>
-            {
-                format!("CREATE SCHEMA {}", name()?)
+            Action::EditDb if self.renaming_database(p) => {
+                let props = self.properties.as_ref().ok_or(INVALID)?;
+                if !pg
+                    || self.name.trim() != self.name
+                    || self.name.len() > 63
+                    || p.database.len() > 63
+                    || props.selection().as_ref() != Some(&props.original)
+                    || matches!(
+                        self.name.to_ascii_lowercase().as_str(),
+                        "postgres" | "template0" | "template1"
+                    )
+                {
+                    return Err(INVALID);
+                }
+                format!(
+                    "ALTER DATABASE {} RENAME TO {}",
+                    ident(&p.database, true)?,
+                    name()?
+                )
             }
+            Action::EditDb => self.properties.as_ref().ok_or(INVALID)?.sql(p)?,
             Action::CreateDb => format!("CREATE DATABASE {}", name()?),
             Action::DropDb => format!("DROP DATABASE {}", ident(&p.database, pg)?),
             Action::Create => self.create_steps(p)?.join(";\n\n"),
@@ -345,7 +380,61 @@ pub async fn execute(p: &Profile, plan: &Plan) -> Result<u64> {
     let mut link = connect(p, plan.op.server()).await?;
     run(&mut link, p, plan).await
 }
-async fn run(link: &mut Link, p: &Profile, plan: &Plan) -> Result<u64> {
+pub(crate) const PARTIAL_COLUMN: &str = "字段已新增，注释未写入。";
+
+pub(crate) async fn add_column(
+    link: &mut Link,
+    p: &Profile,
+    plan: Plan,
+    preview: bool,
+) -> Result<String> {
+    let table = plan.target()?;
+    if plan.op != Action::Alter
+        || plan.change != 0
+        || plan.columns.len() != 1
+        || !p.mcp_access
+        || p.mcp_protected()
+        || !p.tls
+        || p.database.trim().is_empty()
+    {
+        return Err(INVALID);
+    }
+    let col = &plan.columns[0];
+    let sql = plan.statement(p)?;
+    link.base_table(&table.schema, &table.name).await?;
+    standalone(link, table).await?;
+    if fields(link, table)
+        .await?
+        .iter()
+        .any(|f| f.name == col.name)
+    {
+        return Err(INVALID);
+    }
+    let mut steps = vec![sql];
+    if p.driver != "mysql" && !col.comment.is_empty() {
+        steps.push(format!(
+            "COMMENT ON COLUMN {}.{} IS {}",
+            source(table, true)?,
+            ident(&col.name, true)?,
+            schema::literal(&col.comment, p.driver == "postgres")?
+        ));
+    }
+    if preview {
+        return Ok(steps.join(";\n"));
+    }
+    if let Link::Dm(c) = link {
+        for (index, sql) in steps.into_iter().enumerate() {
+            if let Err(e) = c.exec(&sql, &[]).await {
+                return Err(if index == 0 { e } else { PARTIAL_COLUMN });
+            }
+        }
+    } else {
+        schema::create_bundle(link, steps).await?;
+    }
+    Ok("ADDED 1".into())
+}
+
+pub(crate) async fn run(link: &mut Link, p: &Profile, plan: &Plan) -> Result<u64> {
     plan.check(p)?;
     if matches!(link, Link::Pg(_)) != (p.driver == "postgres") {
         return Err(INVALID);
@@ -415,7 +504,10 @@ async fn run(link: &mut Link, p: &Profile, plan: &Plan) -> Result<u64> {
     if plan.op == Action::EditDb {
         let props = plan.properties.as_ref().ok_or(INVALID)?;
         let fresh = properties::fetch(link, &p.database).await?;
-        if !props.changed() || fresh.original != props.original || fresh.options != props.options {
+        if (!props.changed() && !plan.renaming_database(p))
+            || fresh.original != props.original
+            || fresh.options != props.options
+        {
             return Err("数据库属性已变化，请重新打开后核对。");
         }
     }
@@ -441,7 +533,7 @@ async fn run(link: &mut Link, p: &Profile, plan: &Plan) -> Result<u64> {
             return Err("对象已变化，请刷新后重试。");
         }
     }
-    if plan.op == Action::Create && (!plan.parts.is_empty() || p.driver == "dm") {
+    if plan.op == Action::Create {
         return schema::create_bundle(link, plan.create_steps(p)?).await;
     }
     let sql = plan.statement(p)?;

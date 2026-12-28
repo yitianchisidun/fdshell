@@ -218,12 +218,12 @@ fn local_broker() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         ..Default::default()
                     });
                     p.protect = true;
-                    assert!(once(&p, "", publish.clone()).await.is_err());
+                    assert!(once(&p, "", publish.clone(), None).await.is_err());
                     p.protect = false;
-                    let sample = once(&p, "", Action::Subscribe(filter.into(), 0));
+                    let sample = once(&p, "", Action::Subscribe(filter.into(), 0), None);
                     let send = async {
                         tokio::time::sleep(Duration::from_millis(450)).await;
-                        once(&p, "", publish).await
+                        once(&p, "", publish, None).await
                     };
                     let (r, w) = tokio::join!(sample, send);
                     w?;

@@ -18,7 +18,7 @@ pub struct Column {
     pub default: Option<String>,
     pub comment: String,
 }
-fn literal(s: &str, pg: bool) -> Result<String> {
+pub(super) fn literal(s: &str, pg: bool) -> Result<String> {
     if s.contains('\0') || !pg && s.contains('\\') {
         return Err(INVALID);
     }
@@ -176,6 +176,24 @@ impl Plan {
             base: true,
             comment: String::new(),
         };
+        if pg && self.table.is_none() {
+            let dest = source(&table, true)?;
+            for column in &self.columns {
+                if !column.comment.is_empty() {
+                    steps.push(format!(
+                        "COMMENT ON COLUMN {dest}.{} IS {}",
+                        ident(column.name.trim(), true)?,
+                        literal(&column.comment, true)?
+                    ));
+                }
+            }
+            if !self.extra.comment.is_empty() {
+                steps.push(format!(
+                    "COMMENT ON TABLE {dest} IS {}",
+                    literal(&self.extra.comment, true)?
+                ));
+            }
+        }
         for (i, part) in self.parts.iter().enumerate() {
             if self.table.is_some()
                 || !matches!(part.change, 7 | 8 | 12)
@@ -331,8 +349,11 @@ pub struct Snapshot {
     pub rows: Vec<(String, String, String)>,
     pub ddl: String,
 }
+pub(crate) async fn definition(link: &mut Link, t: &Table) -> Result<String> {
+    super::super::edit::actions::definition(link, t).await
+}
 pub async fn ddl(p: &Profile, t: &Table) -> Result<String> {
-    super::super::edit::actions::definition(&mut connect(p, false).await?, t).await
+    definition(&mut connect(p, false).await?, t).await
 }
 pub async fn snapshot(p: &Profile, t: &Table) -> Result<Snapshot> {
     let mut link = connect(p, false).await?;
@@ -343,7 +364,7 @@ pub async fn snapshot(p: &Profile, t: &Table) -> Result<Snapshot> {
         .unwrap_or_default();
     Ok(Snapshot { fields, rows, ddl })
 }
-pub(super) async fn metadata(link: &mut Link, t: &Table) -> Result<Vec<(String, String, String)>> {
+pub(crate) async fn metadata(link: &mut Link, t: &Table) -> Result<Vec<(String, String, String)>> {
     match link{Link::Dm(c)=>return dm_objects::metadata(c,t).await,
  Link::My(c)=>sqlx::query_as(r#"
  SELECT '0',COLUMN_NAME,CONCAT_WS('  ·  ',COLUMN_TYPE,COLLATION_NAME,NULLIF(COLUMN_KEY,''),NULLIF(EXTRA,''),CONCAT('DEFAULT ',COLUMN_DEFAULT),NULLIF(COLUMN_COMMENT,'')) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=?

@@ -522,7 +522,11 @@ impl Lab {
             self.click("public", Primary, -1)?;
         }
         self.wait("visits", true)?;
-        self.wait("表", false)?;
+        self.until("visits in tree", |s| {
+            s.labels
+                .iter()
+                .any(|(label, pos)| label == "visits" && pos.x < SIDE)
+        })?;
         self.copied("visits", "visits", -1)?;
         self.copied("visits", "visits", 1)?;
         self.click("visits", Secondary, 1)?;
@@ -531,7 +535,8 @@ impl Lab {
         {
             assert!(!self.labels.iter().any(|(s, _)| s == l(absent)));
         }
-        self.click(l("打开"), Primary, 0)?;
+        self.click(l("复制名称"), Primary, 0)?;
+        self.click("visits", Primary, 1)?;
         let opened = Instant::now();
         self.wait("Autumn", true)?;
         eprintln!("open-table-ms {}", opened.elapsed().as_millis());
@@ -559,7 +564,7 @@ impl Lab {
         self.snap("ddl")?;
         self.click(l("视图"), Primary, -1)?;
         self.copied("season_view", "season_view", -1)?;
-        self.menu("season_view", "打开视图", -1)?;
+        self.click("season_view", Primary, -1)?;
         self.wait("Autumn", true)?;
         self.snap("view")?;
         let key = self.app.queries.active.ok_or("view")?;
@@ -582,7 +587,7 @@ impl Lab {
         for (label, kind) in [("season_fn", "FUNCTION"), ("season_proc", "PROCEDURE")] {
             self.copied(label, label, -1)?;
             self.copied_ddl(label, "复制 SQL", kind)?;
-            self.menu(label, "打开定义", -1)?;
+            self.click(label, Primary, -1)?;
             self.wait(kind, true)?;
             self.snap(label)?;
         }
@@ -609,8 +614,36 @@ fn live_catalog_workflow() -> Check {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(seed(&mut p))?;
     rt.block_on(crate::catalog::verify_paging(&p))?;
-    p.protect = true;
-    Lab::new(rt, p, root)?.interactions()
+    let mut lab = Lab::new(rt, p, root)?;
+    let name = lab.p.database.clone();
+    if lab.p.driver != "mysql" {
+        for (label, shot) in [
+            ("新建表空间", "create-space"),
+            ("重命名表空间", "rename-space"),
+            (
+                if lab.p.driver == "dm" {
+                    "新建模式"
+                } else {
+                    "新建架构"
+                },
+                "new-schema",
+            ),
+        ] {
+            lab.menu(&name, label, -1)?;
+            lab.snap(shot)?;
+            lab.click(l("取消"), Primary, 0)?;
+        }
+    }
+    if lab.p.driver == "postgres" {
+        lab.menu("public", "重命名架构", -1)?;
+        lab.snap("rename-schema")?;
+        lab.click(l("取消"), Primary, 0)?;
+    }
+    let mut profile = lab.p.clone();
+    profile.protect = true;
+    let root = lab.root.clone();
+    drop(lab);
+    Lab::new(tokio::runtime::Runtime::new()?, profile, root)?.interactions()
 }
 
 #[test]

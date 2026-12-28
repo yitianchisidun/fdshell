@@ -77,7 +77,10 @@ async fn check(rt: &tokio::runtime::Runtime) -> TestResult<()> {
     p.tls = true;
     p.protect = false;
     p.mcp_access = true;
-    let secret = zeroize::Zeroizing::new(env::var("FDSHELL_REDIS_TLS_PASS")?);
+    let secret = zeroize::Zeroizing::new(match env::var_os("FDSHELL_REDIS_TLS_PASS_FILE") {
+        Some(path) => fs::read_to_string(path)?,
+        None => env::var("FDSHELL_REDIS_TLS_PASS")?,
+    });
     assert!(!secret.is_empty());
     p.set_password(&secret)?;
     let ca = tokio_native_tls::native_tls::Certificate::from_pem(&fs::read(env::var(
@@ -235,6 +238,9 @@ async fn exercise(p: Profile, secret: &str, rt: &tokio::runtime::Runtime) -> Tes
     );
     let after_reads = count(redis::cmd("INFO").arg("stats").query_async(c).await?)?;
     assert_eq!(before_reads, after_reads);
+    if env::var_os("FDSHELL_REDIS_8").is_some() {
+        typed_keys(&mut lab, c, &key).await?;
+    }
     if env::var_os("FDSHELL_MCP_TIMING").is_some() {
         let mut console = crate::keys::console::Console::default();
         console.start_warm(wire::connect(&p, secret).await?);
@@ -307,6 +313,112 @@ async fn exercise(p: Profile, secret: &str, rt: &tokio::runtime::Runtime) -> Tes
     Ok(())
 }
 
+async fn typed_keys(
+    lab: &mut Lab,
+    c: &mut redis::aio::MultiplexedConnection,
+    key: &str,
+) -> TestResult<()> {
+    let hash = format!("{key}:hash");
+    let list = format!("{key}:list");
+    let set = format!("{key}:set");
+    let zset = format!("{key}:zset");
+    let stream = format!("{key}:stream");
+    let mut fixture = redis::pipe();
+    fixture.cmd("HSET").arg(&hash).arg("f").arg("old");
+    fixture.cmd("EXPIRE").arg(&hash).arg(120);
+    fixture
+        .cmd("HEXPIRE")
+        .arg(&hash)
+        .arg(90)
+        .arg("FIELDS")
+        .arg(1)
+        .arg("f");
+    for i in 0..40 {
+        fixture.cmd("RPUSH").arg(&list).arg(i);
+        fixture.cmd("SADD").arg(&set).arg(i);
+        fixture.cmd("ZADD").arg(&zset).arg(i).arg(i);
+        fixture.cmd("XADD").arg(&stream).arg("*").arg("n").arg(i);
+    }
+    fixture.query_async::<()>(c).await?;
+    let scan = json!({"prefix":key,"cursor":"0"});
+    let page: Value = serde_json::from_str(&lab.call("fdshell_redis_scan", scan, false).await?)?;
+    assert_eq!(page["db"], 4);
+    assert_eq!(page["rows"].as_array().ok_or("rows")?.len(), 6);
+    for (name, kind) in [
+        (key, "string"),
+        (&hash, "hash"),
+        (&list, "list"),
+        (&set, "set"),
+        (&zset, "zset"),
+        (&stream, "stream"),
+    ] {
+        let mut pos = json!("0");
+        let mut seen = 0;
+        for _ in 0..4 {
+            let arg = json!({"key":name,"position":pos});
+            let result = lab.call("fdshell_redis_read", arg, false).await?;
+            let page: Value = serde_json::from_str(&result)?;
+            assert_eq!(page["type"], kind);
+            if kind == "string" {
+                assert_eq!(page["value"], "after-canary");
+                break;
+            }
+            seen += page["rows"].as_array().ok_or("members")?.len();
+            pos = page["next"].clone();
+            if pos.is_null() {
+                break;
+            }
+        }
+        let expected = match kind {
+            "hash" => 1,
+            "string" => 0,
+            _ => 40,
+        };
+        assert_eq!(seen, expected, "{kind}");
+    }
+    let console = "fdshell_redis_console";
+    let get = json!({"line":format!("HGET {hash} f")});
+    let expiry = json!({"line":format!("PEXPIRETIME {hash}")});
+    let deadline = lab.call(console, expiry.clone(), false).await?;
+    let ttl = || {
+        let mut cmd = redis::cmd("HPEXPIRETIME");
+        cmd.arg(&hash).arg("FIELDS").arg(1).arg("f");
+        cmd
+    };
+    let before = ttl().query_async::<Vec<i64>>(c).await?;
+    let mut update = json!({"key":hash,"field":"f","expected":"old","value":"new","confirmKey":""});
+    let hset = "fdshell_redis_hset";
+    let review = lab.call(hset, update.clone(), false).await?;
+    assert!(review.contains("preview"));
+    assert_eq!(lab.call(console, get.clone(), false).await?, "old");
+    update["confirmKey"] = json!(hash);
+    assert_eq!(lab.call(hset, update.clone(), false).await?, "UPDATED 1");
+    assert!(lab.call(hset, update, true).await?.starts_with("CONFLICT"));
+    assert_eq!(lab.call(console, get, false).await?, "new");
+    assert_eq!(lab.call(console, expiry.clone(), false).await?, deadline);
+    assert_eq!(ttl().query_async::<Vec<i64>>(c).await?, before);
+    let mut arg = json!({"key":hash,"keyType":"hash","deadlineMs":deadline,"seconds":"persist","confirmKey":""});
+    let expire = "fdshell_redis_expire";
+    let review = lab.call(expire, arg.clone(), false).await?;
+    assert!(review.contains("preview"));
+    arg["confirmKey"] = json!(hash);
+    assert_eq!(lab.call(expire, arg.clone(), false).await?, "UPDATED 1");
+    let conflict = lab.call(expire, arg.clone(), true).await?;
+    assert!(conflict.starts_with("CONFLICT"));
+    assert_eq!(lab.call(console, expiry, false).await?, "-1");
+    arg["deadlineMs"] = json!("-1");
+    arg["seconds"] = json!("90");
+    assert_eq!(lab.call(expire, arg, false).await?, "UPDATED 1");
+    let remaining = redis::cmd("TTL").arg(&hash).query_async::<i64>(c).await?;
+    assert!((1..=90).contains(&remaining));
+    let deleted = redis::cmd("DEL")
+        .arg(&[hash, list, set, zset, stream])
+        .query_async::<usize>(c)
+        .await?;
+    assert_eq!(deleted, 5);
+    Ok(())
+}
+
 async fn attached(ctx: Context, db: Journal, access: Access) -> TestResult<Lab> {
     let mut lab = Lab {
         peer: Peer::default(),
@@ -330,13 +442,7 @@ async fn attached(ctx: Context, db: Journal, access: Access) -> TestResult<Lab> 
     let approve = async {
         let prompt = session.pending().ok_or("missing prompt")?;
         assert_eq!(prompt.need, Scope::Snapshot);
-        assert!(session.decide(
-            &prompt,
-            Some((
-                vec![Scope::Snapshot, Scope::Inspect, Scope::Get, Scope::Set],
-                15
-            ))
-        ));
+        assert!(session.decide(&prompt, Some((prompt.choices.clone(), 15))));
         Ok::<_, &'static str>(())
     };
     let summary = "fdshell_redis_summary";

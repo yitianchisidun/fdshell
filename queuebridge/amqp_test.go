@@ -94,14 +94,14 @@ func serveAMQP(c net.Conn, op string) error {
 			p.send(3, 1, chunk)
 		}
 		// Expect channel.close below, never a basic.ack for an unreturnable result.
-	case "ack", "requeue":
+	case "ack", "requeue", "mcp-limit":
 		p.expect(1, 60, 70)
 		p.method(1, 60, 71, "\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x04jobs\x00\x00\x00\x00")
 		p.send(2, 1, []byte{0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0})
 		p.send(3, 1, []byte("hello"))
 		if op == "ack" {
 			p.expect(1, 60, 80)
-		} else {
+		} else if op == "requeue" {
 			nack := p.expect(1, 60, 120)
 			if len(nack) != 13 || nack[12] != 3 {
 				return invalid
@@ -115,7 +115,7 @@ func serveAMQP(c net.Conn, op string) error {
 	return p.err
 }
 func TestRabbitDelivery(t *testing.T) {
-	for _, op := range []string{"probe", "publish", "requeue", "ack", "oversize", "nack", "return"} {
+	for _, op := range []string{"probe", "publish", "requeue", "ack", "oversize", "mcp-limit", "nack", "return"} {
 		t.Run(op, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
@@ -135,11 +135,13 @@ func TestRabbitDelivery(t *testing.T) {
 			if wantErr != nil {
 				requestOp = "publish"
 			}
-			if op == "oversize" {
+			if op == "oversize" || op == "mcp-limit" {
 				requestOp, wantErr = "ack", errSize
 			}
+			ackLimit := map[string]int{"mcp-limit": 80, "ack": 5799}[op]
 			items, err := run(t.Context(), request{
-				Driver: "rabbitmq", Op: requestOp, Target: "jobs", Payload: "hello",
+				AckLimit: ackLimit,
+				Driver:   "rabbitmq", Op: requestOp, Target: "jobs", Payload: "hello",
 				Writable: true, User: "local", Address: listener.Addr().String(), Limit: 1,
 			})
 			if e := <-done; e != nil {
