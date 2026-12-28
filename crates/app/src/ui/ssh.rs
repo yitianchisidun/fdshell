@@ -728,7 +728,7 @@ impl Desktop {
                 ui.add_enabled_ui(!busy && load.is_none() && editor.draft.is_none(), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
-                        let width = (ui.available_width() - if paged { 100. } else { 0. }).max(60.);
+                        let width = (ui.available_width() - if paged { 148. } else { 0. }).max(60.);
                         ui.allocate_ui_with_layout(
                             vec2(width, 28.),
                             egui::Layout::top_down(egui::Align::Min),
@@ -773,7 +773,17 @@ impl Desktop {
                             {
                                 turn = Some(true);
                             }
-                            ui.caption((files.index + 1).to_string());
+                            let range = files.cached_pages();
+                            if let Some(dest) = super::pager::cached(
+                                ui,
+                                files.index,
+                                range,
+                                files.has_unread_pages(),
+                            ) {
+                                files.seek_cached(dest);
+                                t.hints.reset();
+                                reset_scroll = true;
+                            }
                             if first {
                                 if super::icon_button(
                                     ui,

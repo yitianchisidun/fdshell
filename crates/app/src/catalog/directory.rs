@@ -37,24 +37,35 @@ impl Page {
     }
 }
 impl Cursor {
+    pub(crate) fn jump(index: usize) -> Self {
+        Self {
+            index,
+            ..Default::default()
+        }
+    }
     pub async fn fetch(self, mut link: Link) -> Result<Page> {
+        let skip = if self.edge.is_none() {
+            self.index.checked_mul(LIMIT).ok_or(super::FAIL)?
+        } else {
+            0
+        };
         let (cmp, dir) = if self.reverse {
             ("<", "DESC")
         } else {
             (">", "ASC")
         };
         let mut rows=match &mut link{
-            Link::Dm(c)=>Ok(c.schemas(self.edge.as_deref(),self.reverse,"").await?.into_iter().map(|s|(s,String::new(),String::new())).collect()),Link::Pg(conn)=>{
+            Link::Dm(c)=>Ok(c.schema_page(self.edge.as_deref(),self.reverse,"",skip).await?.into_iter().map(|s|(s,String::new(),String::new())).collect()),Link::Pg(conn)=>{
                 let sql=format!("SELECT datname::text,pg_catalog.pg_encoding_to_char(encoding)::text,datcollate::text
                   FROM pg_catalog.pg_database WHERE datallowconn AND NOT datistemplate
                   AND pg_catalog.has_database_privilege(oid,'CONNECT')
-                  AND ($1::text IS NULL OR datname {cmp} $1::name) ORDER BY datname {dir} LIMIT 201");
+                  AND ($1::text IS NULL OR datname {cmp} $1::name) ORDER BY datname {dir} LIMIT 201 OFFSET {skip}");
                 sqlx::query_as::<_,Entry>(sqlx::AssertSqlSafe(sql)).bind(self.edge.as_deref()).fetch_all(conn).await
             }
             Link::My(conn)=>{
                 let sql=format!("SELECT SCHEMA_NAME,DEFAULT_CHARACTER_SET_NAME,DEFAULT_COLLATION_NAME
                   FROM information_schema.SCHEMATA WHERE (? IS NULL OR CAST(SCHEMA_NAME AS BINARY) {cmp} CAST(? AS BINARY))
-                  ORDER BY CAST(SCHEMA_NAME AS BINARY) {dir} LIMIT 201");
+                  ORDER BY CAST(SCHEMA_NAME AS BINARY) {dir} LIMIT 201 OFFSET {skip}");
                 sqlx::query_as::<_,Entry>(sqlx::AssertSqlSafe(sql)).bind(self.edge.as_deref()).bind(self.edge.as_deref()).fetch_all(conn).await
             }
         }.map_err(|_|"无法获取库列表。请检查权限或手动填写库名。")?;
@@ -62,6 +73,9 @@ impl Cursor {
         rows.truncate(LIMIT);
         if self.reverse {
             rows.reverse();
+        }
+        if skip != 0 && rows.is_empty() {
+            return Err(super::paging::OUT_OF_RANGE);
         }
         if self.edge.is_some() && rows.is_empty() {
             return Err(super::FAIL);

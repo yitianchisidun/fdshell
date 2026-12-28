@@ -389,7 +389,7 @@ fn pager(ui: &mut Ui, page: &Page, enabled: bool) -> Option<Intent> {
             {
                 action = Some(Intent::Batch(false));
             }
-            ui.caption((page.index + 1).to_string());
+            ui.caption(super::pager::Total::remote(page.index, page.more()).label(page.index));
             if ui
                 .add_enabled_ui(enabled && page.index > 0, |ui| {
                     super::page_arrow(ui, true, l("回到首批"))

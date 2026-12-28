@@ -5,20 +5,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
-
-type dmFetch func(*http.Request) (*http.Response, error)
-
-func (f dmFetch) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func dmFixture(t *testing.T, entry string) (dmImage, []byte) {
 	t.Helper()
@@ -45,15 +37,11 @@ func TestDMRuntimeOfflineAndRepair(t *testing.T) {
 	t.Parallel()
 	img, b := dmFixture(t, "bin/java.exe")
 	dir, src := t.TempDir(), t.TempDir()
-	client := &http.Client{Transport: dmFetch(func(r *http.Request) (*http.Response, error) {
-		t.Fatal("unexpected network access")
-		return nil, invalid
-	})}
 	zipPath := filepath.Join(src, img.File)
 	if err := os.WriteFile(zipPath, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	java, problem := img.prepare(client, dir, src)
+	java, problem := img.prepare(dir, src)
 	if problem != "" {
 		t.Fatal(problem)
 	}
@@ -61,7 +49,7 @@ func TestDMRuntimeOfflineAndRepair(t *testing.T) {
 	if err := os.WriteFile(extra, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, problem = img.prepare(client, dir, src); problem != "" {
+	if _, problem = img.prepare(dir, src); problem != "" {
 		t.Fatal(problem)
 	}
 	if _, err := os.Stat(extra); !os.IsNotExist(err) {
@@ -70,65 +58,45 @@ func TestDMRuntimeOfflineAndRepair(t *testing.T) {
 	if err := os.WriteFile(java, b, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, problem = img.prepare(client, dir, src); problem != "" {
+	if _, problem = img.prepare(dir, src); problem != "" {
 		t.Fatal(problem)
 	}
 	if err := os.Remove(zipPath); err != nil {
 		t.Fatal(err)
 	}
-	if _, problem = img.prepare(client, dir, src); problem != "" {
+	if _, problem = img.prepare(dir, src); problem != "" {
 		t.Fatal(problem)
 	}
 }
 
-func TestDMRuntimeDownload(t *testing.T) {
+func TestDMRuntimeLocalArchive(t *testing.T) {
 	t.Parallel()
 	img, b := dmFixture(t, "bin/java.exe")
-	for _, tc := range []struct{ name, want string }{
-		{"success", ""}, {"network", "network"}, {"status", "network"}, {"oversize", "digest"},
-		{"truncated", "digest"}, {"wrong bytes", "digest"}, {"length", "digest"},
+	wrong := bytes.Clone(b)
+	wrong[10] ^= 1
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"missing", nil, "missing"},
+		{"oversize", append(bytes.Clone(b), 0), "digest"},
+		{"truncated", b[:len(b)-1], "digest"},
+		{"wrong bytes", wrong, "digest"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir, src := t.TempDir(), t.TempDir()
-			var calls atomic.Int32
-			client := &http.Client{Transport: dmFetch(func(r *http.Request) (*http.Response, error) {
-				calls.Add(1)
-				if r.URL.String() != releaseWeb+"/download/"+img.Tag+"/"+img.File || r.Method != "GET" ||
-					r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.Body != nil {
-					t.Fatal("unexpected download request")
+			if tc.data != nil {
+				if err := os.WriteFile(filepath.Join(src, img.File), tc.data, 0600); err != nil {
+					t.Fatal(err)
 				}
-				data := bytes.Clone(b)
-				resp := &http.Response{StatusCode: 200, ContentLength: -1}
-				switch tc.name {
-				case "network":
-					return nil, errors.New("offline")
-				case "status":
-					resp.StatusCode = 404
-				case "oversize":
-					data = append(data, 0)
-				case "truncated":
-					data = data[:len(b)-1]
-				case "wrong bytes":
-					data[10] ^= 1
-				case "length":
-					resp.ContentLength = img.Size + 5
-				}
-				resp.Body = io.NopCloser(bytes.NewReader(data))
-				return resp, nil
-			})}
-			if _, problem := img.prepare(client, dir, src); problem != tc.want {
-				t.Fatalf("got %q want %q", problem, tc.want)
 			}
-			if tc.want != "" {
-				if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-					t.Fatal("partial files left behind")
-				}
-			} else if _, problem := img.prepare(client, dir, src); problem != "" {
-				t.Fatal(problem)
+			if java, problem := img.prepare(dir, src); problem != tc.want || java != "" {
+				t.Fatalf("got %q %q want %q", java, problem, tc.want)
 			}
-			if calls.Load() != 1 {
-				t.Fatalf("downloaded %d times", calls.Load())
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+				t.Fatal("partial files left behind")
 			}
 		})
 	}
@@ -143,7 +111,7 @@ func TestDMRuntimeRejectInvalidPaths(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, img.File), b, 0600); err != nil {
 				t.Fatal(err)
 			}
-			if _, problem := img.prepare(nil, t.TempDir(), dir); problem != "digest" {
+			if _, problem := img.prepare(t.TempDir(), dir); problem != "digest" {
 				t.Fatal("accepted invalid path")
 			}
 		})
@@ -163,30 +131,7 @@ func TestDMRuntimeImage(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(src, img.File)); os.IsNotExist(err) {
 		t.Skip("run scripts/dm_bundle.py --runtime first")
 	}
-	if _, problem := img.prepare(nil, t.TempDir(), src); problem != "" {
+	if _, problem := img.prepare(t.TempDir(), src); problem != "" {
 		t.Fatal(problem)
-	}
-	// Exercise the online path with the same bytes as the offline package,
-	// without depending on a release that has not yet been published.
-	var calls atomic.Int32
-	client := &http.Client{Transport: dmFetch(func(r *http.Request) (*http.Response, error) {
-		calls.Add(1)
-		if r.URL.String() != releaseWeb+"/download/"+img.Tag+"/"+img.File {
-			t.Fatal("unexpected release URL")
-		}
-		f, err := os.Open(filepath.Join(src, img.File))
-		if err != nil {
-			return nil, err
-		}
-		return &http.Response{StatusCode: 200, ContentLength: img.Size, Body: f}, nil
-	})}
-	dir, bundle := t.TempDir(), t.TempDir()
-	for range 2 {
-		if _, problem := img.prepare(client, dir, bundle); problem != "" {
-			t.Fatal(problem)
-		}
-	}
-	if calls.Load() != 1 {
-		t.Fatal("validated image was fetched again")
 	}
 }

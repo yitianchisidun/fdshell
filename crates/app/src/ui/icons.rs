@@ -188,7 +188,10 @@ pub(super) fn paint_glyph(ui: &Ui, id: &str, rect: egui::Rect) {
             "queues" => palette.blue,
             "hash" => hash::tones(ui).2,
             "routine" | "function" | "folder" | "folder-plus" => palette.gold,
-            "view" | "sql" | "grid" | "query" => palette.sky,
+            "sql" => palette.blue,
+            "grid" => palette.literal,
+            "view" => palette.word,
+            "query" => palette.flag,
             _ => ui.visuals().text_color(),
         }
     };

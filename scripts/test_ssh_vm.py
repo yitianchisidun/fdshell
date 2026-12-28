@@ -76,6 +76,8 @@ def exercise(root, tests, app, minutes):
             "-append", "console=ttyS0 quiet panic=1 random.trust_cpu=on",
             "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:{HOST}:{port}-:22",
             "-device", "e1000,netdev=net0", "-device", "virtio-rng-pci"]
+    # A reused fixture can still contain the previous boot's ready marker and host key.
+    (root / "serial.log").unlink(missing_ok=True)
     with subprocess.Popen(args, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW) as guest:
         try:
             pin(guest, root, port)

@@ -27,14 +27,7 @@ use scope::Topic;
 mod view;
 pub(in crate::ui) use settings::settings;
 
-// Reserve the full height before the first label, even if later buttons are taller.
-fn control_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width(), theme::CONTROL),
-        egui::Layout::left_to_right(egui::Align::Center),
-        contents,
-    );
-}
+use theme::control_row;
 
 #[derive(Default)]
 struct Composer {

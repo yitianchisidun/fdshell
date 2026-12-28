@@ -30,19 +30,56 @@ impl Choice {
         }
     }
 }
-fn scope_names(items: &[Scope]) -> String {
+fn operation_name(target: &Profile, scope: Scope) -> &'static str {
+    l(match (scope, target.driver.as_str()) {
+        (Scope::Snapshot, "ssh") => "已加载的 CPU 核数和内存容量",
+        (Scope::Snapshot, "redis") => "当前 DB 编号和已加载的键数量",
+        (Scope::Snapshot, _) => "已加载的表数量",
+        (Scope::Inspect, "mysql" | "postgres" | "dm") => "列出库或模式、读取服务器时间",
+        (Scope::Inspect, "redis") => "测试连接、读取键总数",
+        (Scope::Inspect, "mqtt") => "测试 MQTT 连接",
+        _ => scope.label(),
+    })
+}
+
+fn read_only_reason(p: &Profile) -> &'static str {
+    l(match p.driver.as_str() {
+        "ssh" => "此连接的 MCP 权限上限为只读。",
+        _ if p.protect => "只读保护已开启，不能授予写入权限。",
+        _ if p.mcp_read_only => "此连接的 MCP 权限上限为只读。",
+        _ if !p.tls => "未启用 TLS，仅可读取本机已加载的信息。",
+        "dm" if p.database.trim().is_empty() => "未选择模式，仅可查看元数据。",
+        "mysql" | "postgres" if p.database.trim().is_empty() => "未选择数据库，仅可查看元数据。",
+        _ => "当前连接只提供读取操作。",
+    })
+}
+
+pub(super) fn level(p: &Profile) -> &'static str {
+    let options = crate::mcp::consent::options(p);
+    l(if !p.mcp_access {
+        "不开放"
+    } else if options.iter().any(|s| !s.read()) {
+        "所有权限"
+    } else if options.is_empty() {
+        "不可用"
+    } else {
+        "只读"
+    })
+}
+
+fn scope_names(target: &Profile, items: &[Scope]) -> String {
     items
         .iter()
-        .map(|s| l(s.label()))
+        .map(|&s| operation_name(target, s))
         .collect::<Vec<_>>()
         .join(" · ")
 }
 pub(super) fn ceiling(p: &Profile) -> &'static str {
-    l(match (p.driver.as_str(), p.tls, p.protect) {
+    l(match (p.driver.as_str(), p.tls, p.mcp_protected()) {
         ("ssh", _, true) => "预设诊断",
         ("ssh", _, false) => "允许执行命令",
-        ("mysql" | "postgres" | "dm", false, _) => "本地库列表与摘要",
-        ("redis", false, _) => "桌面摘要",
+        ("mysql" | "postgres" | "dm", false, _) => "已加载的库或模式名和表数量",
+        ("redis", false, _) => "当前 DB 编号和已加载的键数量",
         (_, false, _) => "需要 TLS",
         ("mysql" | "postgres" | "dm", true, _) if p.database.trim().is_empty() => "元数据",
         (_, _, true) => "只读",
@@ -64,7 +101,7 @@ fn dm_access_ceiling_follows_tls_and_selected_schema() {
     p.protect = false;
     assert_eq!(ceiling(&p), l("条件更新单个字段"));
     p.tls = false;
-    assert_eq!(ceiling(&p), l("本地库列表与摘要"));
+    assert_eq!(ceiling(&p), l("已加载的库或模式名和表数量"));
 }
 #[test]
 fn all_desktop_prompts_require_a_scoped_choice() -> Result<(), Box<dyn std::error::Error>> {
@@ -138,8 +175,8 @@ fn all_desktop_prompts_require_a_scoped_choice() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-fn settings(ui: &mut Ui, p: &Prompt, c: &mut Choice) {
-    let labels = [l("只读"), l("自定义"), l("完整权限")];
+fn settings(ui: &mut Ui, p: &Prompt, target: &Profile, c: &mut Choice) {
+    let labels = [l("只读"), l("自定义"), l("所有权限")];
     let count = if p.choices.iter().any(|s| !s.read()) {
         3
     } else {
@@ -149,7 +186,10 @@ fn settings(ui: &mut Ui, p: &Prompt, c: &mut Choice) {
     if c.mode >= count {
         c.mode = 0;
     }
-    super::theme::segments(ui, &mut c.mode, &labels[..count]);
+    super::theme::limited_segments(ui, &mut c.mode, &labels, count);
+    if count < labels.len() {
+        ui.caption(read_only_reason(target));
+    }
     if old != c.mode {
         c.confirm = false;
     }
@@ -166,7 +206,8 @@ fn settings(ui: &mut Ui, p: &Prompt, c: &mut Choice) {
             .show(ui, |ui| {
                 for (i, &s) in p.choices.iter().filter(|s| **s != Scope::Shell).enumerate() {
                     let mut checked = c.custom.contains(&s);
-                    if super::theme::checkbox(ui, &mut checked, l(s.label())).changed() {
+                    if super::theme::checkbox(ui, &mut checked, operation_name(target, s)).changed()
+                    {
                         if checked {
                             c.custom.push(s)
                         } else {
@@ -181,9 +222,13 @@ fn settings(ui: &mut Ui, p: &Prompt, c: &mut Choice) {
     } else {
         let selected = c.selected(p);
         if selected.contains(&Scope::Shell) {
-            ui.caption(format!("{} · {}", l("桌面摘要"), l("任意 Shell 命令")));
+            ui.caption(format!(
+                "{} · {}",
+                operation_name(target, Scope::Snapshot),
+                l("任意 Shell 命令")
+            ));
         } else {
-            ui.caption(scope_names(&selected));
+            ui.caption(scope_names(target, &selected));
         }
     }
     ui.add_space(4.);
@@ -257,9 +302,7 @@ impl Desktop {
                             ui.caption(env.label());
                         }
                         ui.caption(target.label());
-                        if target.protect {
-                            ui.caption(ceiling(target));
-                        }
+                        ui.caption(format!("{} · {}", l("可申请"), level(target)));
                     });
                     let db = if target.driver == "redis" {
                         format!("DB {}", target.db_index())
@@ -277,10 +320,10 @@ impl Desktop {
                     ui.caption(endpoint);
                     ui.horizontal_wrapped(|ui| {
                         ui.caption(l("请求操作"));
-                        ui.strong(l(p.need.label()));
+                        ui.strong(operation_name(target, p.need));
                     });
                     ui.add_space(5.);
-                    settings(ui, &p, &mut choice);
+                    settings(ui, &p, target, &mut choice);
                     let selected = choice.selected(&p);
                     if !selected.contains(&p.need) {
                         ui.colored_label(ui.visuals().warn_fg_color, l("所选权限不包含本次操作"));
@@ -371,7 +414,26 @@ pub(super) fn live_access(
                         ui.ctx().request_repaint();
                     }
                 });
-                ui.caption(format!("{}  {}", client, scope_names(&grant.scopes)));
+                if grant.blocked {
+                    ui.caption(&client);
+                    return;
+                }
+                let level = if grant.scopes.iter().all(|s| s.read()) {
+                    l("只读")
+                } else if crate::mcp::consent::options(target)
+                    .iter()
+                    .all(|s| grant.scopes.contains(s))
+                {
+                    l("所有权限")
+                } else {
+                    l("自定义")
+                };
+                ui.caption(format!(
+                    "{} · {}  {}",
+                    client,
+                    level,
+                    scope_names(target, &grant.scopes)
+                ));
             });
         }
     }

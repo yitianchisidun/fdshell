@@ -209,7 +209,8 @@ async fn exercise(p: Profile, secret: &str) -> TestResult<()> {
         .db
         .page(None, "", None, String::new())
         .recv_timeout(Duration::from_secs(3))?
-        .ok_or("page")?;
+        .ok_or("page")?
+        .0;
     for name in [
         "fdshell_redis_summary()",
         "fdshell_redis_inspect(PING)",

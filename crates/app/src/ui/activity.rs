@@ -37,7 +37,7 @@ fn toolbar(ui: &mut Ui, h: &mut History) {
             ui.spacing_mut().item_spacing = vec2(8., 9.);
             ui.horizontal(|ui| {
                 modes(ui, &mut h.filter);
-                if !h.filter.current && (!h.rows.is_empty() || !h.anchors.is_empty()) {
+                if !h.filter.current && (!h.rows.is_empty() || h.page > 0) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled_ui(!h.deleting, |ui| {
@@ -95,12 +95,14 @@ fn toolbar(ui: &mut Ui, h: &mut History) {
             }
         });
     if old != h.filter {
-        h.anchors.clear();
-        h.invalidate(old.text != h.filter.text);
+        h.seek(0);
+        if old.text != h.filter.text {
+            h.invalidate(true);
+        }
     }
 }
 fn pager(ui: &mut Ui, h: &mut History) {
-    if h.anchors.is_empty() && h.rows.len() <= PAGE {
+    if h.page == 0 && h.rows.len() <= PAGE {
         return;
     }
     egui::TopBottomPanel::bottom("audit_pager")
@@ -110,28 +112,34 @@ fn pager(ui: &mut Ui, h: &mut History) {
                 ui.add_space(12.);
                 ui.add_enabled_ui(h.pending.is_none(), |ui| {
                     let prev = ui
-                        .add_enabled_ui(!h.anchors.is_empty(), |ui| {
-                            super::page_arrow(ui, true, l("上一页"))
-                        })
+                        .add_enabled_ui(h.page > 0, |ui| super::page_arrow(ui, true, l("上一页")))
                         .inner;
-                    let first = h.anchors.len() * PAGE;
-                    ui.caption(format!(
-                        "{}–{}",
-                        first + usize::from(!h.rows.is_empty()),
-                        first + h.rows.len().min(PAGE)
-                    ));
+                    let seek = super::pager::jump(
+                        ui,
+                        h.page,
+                        super::pager::Total::known(h.total.div_ceil(PAGE)),
+                        false,
+                    )
+                    .page;
                     let next = ui
                         .add_enabled_ui(h.rows.len() > PAGE, |ui| {
                             super::page_arrow(ui, false, l("下一页"))
                         })
                         .inner;
-                    if prev {
-                        h.anchors.pop();
-                        h.invalidate(false);
-                    }
-                    if next && let Some((id, _)) = h.rows.get(PAGE - 1) {
-                        h.anchors.push(*id);
-                        h.invalidate(false);
+                    ui.add_space(12.);
+                    let first = h.page * PAGE;
+                    ui.caption(format!(
+                        "{}–{} / {}",
+                        first + usize::from(!h.rows.is_empty()),
+                        first + h.rows.len().min(PAGE),
+                        h.total
+                    ));
+                    if let Some(page) = seek {
+                        h.seek(page);
+                    } else if prev {
+                        h.seek(h.page.saturating_sub(1));
+                    } else if next {
+                        h.seek(h.page + 1);
                     }
                 });
             });
@@ -588,7 +596,7 @@ mod tests {
             // egui applies a zoom change on the next pass using the previous screen rect.
             let _ = ctx.run(Default::default(), |_| {});
             let mut history = History::default();
-            history.anchors.push(5);
+            history.page = 1;
             history.filter.scope = 2;
             history.filter.text = "demo".into();
             let mut draw = |events| {

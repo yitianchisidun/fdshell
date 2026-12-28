@@ -63,36 +63,33 @@ impl Workspace {
                         }
                         if !p.protect {
                             let anchor = action(ui, l("遗嘱"), Role::SubtleIcon("mqtt-options"));
-                            egui::Popup::menu(&anchor)
-                                .width(326.)
-                                .frame(theme::popup(ui).inner_margin(14))
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                                .show(|ui| {
-                                    ui.set_width(298.);
-                                    ui.spacing_mut().item_spacing = vec2(8., 8.);
-                                    option(ui, l("启用遗嘱"), &mut self.use_will);
-                                    ui.caption(l("异常断开时由服务器发布"));
-                                    if self.use_will {
-                                        ui.separator();
-                                        field(
-                                            ui,
-                                            l("主题"),
-                                            &mut self.will.topic,
-                                            "lab/device/status",
-                                        );
-                                        ui.horizontal(|ui| {
-                                            qos(ui, "will", &mut self.will.qos);
-                                            retain(ui, &mut self.will.retain);
-                                        });
-                                        ui.label(l("消息内容"));
-                                        crate::ui::form_lines(
-                                            ui,
-                                            TextEdit::multiline(&mut self.will.body)
-                                                .hint_text("offline"),
-                                            3,
-                                        );
-                                    }
-                                });
+                            let width = (ui.ctx().content_rect().width() - 52.).clamp(208., 298.);
+                            theme::anchored_panel(
+                                ui,
+                                egui::Popup::menu(&anchor),
+                                anchor.rect,
+                                width,
+                            )
+                            .show(|ui| {
+                                theme::panel_body(ui, width);
+                                option(ui, l("启用遗嘱"), &mut self.use_will);
+                                ui.caption(l("异常断开时由服务器发布"));
+                                if self.use_will {
+                                    ui.separator();
+                                    field(ui, l("主题"), &mut self.will.topic, "lab/device/status");
+                                    ui.horizontal(|ui| {
+                                        qos(ui, "will", &mut self.will.qos);
+                                        retain(ui, &mut self.will.retain);
+                                    });
+                                    ui.label(l("消息内容"));
+                                    crate::ui::form_lines(
+                                        ui,
+                                        TextEdit::multiline(&mut self.will.body)
+                                            .hint_text("offline"),
+                                        3,
+                                    );
+                                }
+                            });
                         }
                     }
                     let color = if self.ready {

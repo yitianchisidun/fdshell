@@ -153,27 +153,31 @@ impl Tool {
     pub fn permitted(&self, p: &Profile, line: &str) -> bool {
         self.eligible(p)
             && self.audit_command(line).is_some()
-            && (!p.protect || self.read_only || matches!(self.commands, Commands::Shell { .. }))
+            && (!p.mcp_protected()
+                || self.read_only
+                || matches!(self.commands, Commands::Shell { .. }))
             && match self.commands {
-                Commands::Shell { known, .. } if p.protect => known.iter().any(|(c, _)| *c == line),
+                Commands::Shell { known, .. } if p.mcp_protected() => {
+                    known.iter().any(|(c, _)| *c == line)
+                }
                 _ => true,
             }
     }
     pub fn describe(&self, p: &Profile, handle: String) -> Value {
         let commands = match self.commands {
             Commands::Data(_) => Value::Null,
-            Commands::Shell { .. } if !p.protect => Value::Null,
+            Commands::Shell { .. } if !p.mcp_protected() => Value::Null,
             Commands::Shell { known, .. } | Commands::Closed(known) => {
                 json!(known.iter().map(|(c, _)| *c).collect::<Vec<_>>())
             }
         };
         let mut tools = TOOLS
             .iter()
-            .filter(|t| t.eligible(p) && (!p.protect || t.read_only || t.name == EXEC))
+            .filter(|t| t.eligible(p) && (!p.mcp_protected() || t.read_only || t.name == EXEC))
             .map(|t| t.name)
             .collect::<Vec<_>>();
         tools.extend(snapshot_tool(&p.driver));
-        let read_only = p.protect
+        let read_only = p.mcp_protected()
             || (matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
                 && !tools.contains(&"fdshell_sql_update"));
         let mut item = json!({"approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,"driver":p.driver,"readOnly":read_only,"tool":self.name,"commands":commands,"tools":tools});

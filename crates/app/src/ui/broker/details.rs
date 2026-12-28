@@ -50,8 +50,7 @@ impl Record {
             width,
         )
         .show(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing = vec2(6., 6.);
+            theme::panel_body(ui, width);
             ScrollArea::vertical()
                 .id_salt(id)
                 .min_scrolled_height(max_height.max(95.))

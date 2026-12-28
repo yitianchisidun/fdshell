@@ -13,18 +13,29 @@ use std::{
 };
 
 pub(crate) type Rows = Vec<(u64, Entry)>;
-pub(crate) type Reply = mpsc::Receiver<Option<Rows>>;
+pub(crate) type Batch = (Rows, usize);
+pub(crate) type Reply = mpsc::Receiver<Option<Batch>>;
+pub(crate) const PAGE: usize = 50;
+
+// A seek is relative to the first visible event. New arrivals above that
+// boundary must not move older rows while the user reads previous pages.
+#[derive(Clone, Copy)]
+pub(crate) struct Cursor {
+    pub ceiling: u64,
+    pub skip: usize,
+    pub total: usize,
+}
 enum Job {
     Save(VecDeque<Entry>, Option<mpsc::Sender<bool>>),
     Page(
-        Option<u64>,
+        Option<Cursor>,
         &'static str,
         Option<bool>,
         String,
-        mpsc::Sender<Option<Rows>>,
+        mpsc::Sender<Option<Batch>>,
     ),
     Detail(u64, mpsc::Sender<Option<String>>),
-    Delete(Option<u64>, mpsc::Sender<Option<Rows>>),
+    Delete(Option<u64>, mpsc::Sender<Option<Batch>>),
 }
 #[derive(Clone)]
 pub(crate) struct Journal {
@@ -68,7 +79,7 @@ impl Journal {
                             ok
                         }
                         Job::Page(before, svc, result, term, reply) => {
-                            let rows = db.page(before, svc, result, &term);
+                            let rows = db.scan(before, svc, result, &term);
                             let ok = rows.is_ok();
                             let _ = reply.send(rows.ok());
                             ok
@@ -82,7 +93,7 @@ impl Journal {
                         Job::Delete(id, reply) => {
                             let ok = db.delete(id).is_ok();
                             revision.fetch_add(1, Ordering::Release);
-                            let _ = reply.send(ok.then(Vec::new));
+                            let _ = reply.send(ok.then(|| (Vec::new(), 0)));
                             ok
                         }
                     };
@@ -113,7 +124,7 @@ impl Journal {
     }
     pub fn page(
         &self,
-        before: Option<u64>,
+        before: Option<Cursor>,
         service: &'static str,
         ok: Option<bool>,
         term: String,

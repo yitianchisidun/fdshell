@@ -149,7 +149,8 @@ pub(crate) async fn exercise(p: Profile, source: Stats) -> TestResult<()> {
         .db
         .page(None, "", None, String::new())
         .recv_timeout(Duration::from_secs(3))?
-        .ok_or("page")?;
+        .ok_or("page")?
+        .0;
     for name in [
         "fdshell_ssh_metrics()",
         "fdshell_ssh_exec(pwd)",

@@ -670,7 +670,7 @@ impl Desktop {
                         }
                         Ok(r) => self.report = Some(r),
                         Err(e) => {
-                            if self.directory.is_some() {
+                            if self.directory.is_some() || e == catalog::paging::OUT_OF_RANGE {
                                 ui::feedback::post(ctx, ui::feedback::Tone::Failure, e);
                             }
                             self.notice = e.into();

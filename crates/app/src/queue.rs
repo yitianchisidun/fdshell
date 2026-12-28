@@ -105,8 +105,11 @@ pub(crate) struct Reply {
     pub error: String,
 }
 
+#[cfg(windows)]
+mod embedded;
+
 pub(crate) fn launch(tty: bool) -> io::Result<tokio::process::Child> {
-    use std::io::{Read, Write};
+    use std::io::Read;
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let hash = HASH.get_or_init(|| {
         use base64::Engine as _;
@@ -125,7 +128,10 @@ pub(crate) fn launch(tty: bool) -> io::Result<tokio::process::Child> {
             std::thread::current().id()
         ));
         let mut file = fs::File::create_new(&tmp)?;
-        let written = file.write_all(BRIDGE);
+        #[cfg(windows)]
+        let written = embedded::write(&mut file);
+        #[cfg(not(windows))]
+        let written = std::io::Write::write_all(&mut file, BRIDGE);
         drop(file);
         if written.is_err() || fs::rename(&tmp, &path).is_err() {
             let _ = fs::remove_file(tmp);

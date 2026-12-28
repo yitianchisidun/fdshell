@@ -31,7 +31,7 @@ pub(super) async fn execute(
         };
     }
     let write = matches!(kind, Kind::DockerDeploy);
-    if write && p.protect {
+    if write && p.mcp_protected() {
         return Err(INVALID);
     }
     let name = a["name"].as_str().ok_or(INVALID)?;

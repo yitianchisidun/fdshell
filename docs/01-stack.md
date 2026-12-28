@@ -17,14 +17,13 @@ pwsh -NoProfile -File scripts/check.ps1 -Installer
 
 ## 交付
 
-从已通过检查的同一份可执行文件生成安装包、完整便携包、核心包和容器工具包。使用 `python scripts/build_portable.py --exe <发布程序路径>` 生成便携文件。生成前在发布构建中使用编译器路径映射移除本机目录。确认版本、许可、包内文件、可执行文件摘要和更新接口对应。发布前重走安装、原位升级、启动及检查更新。
+公开发布一个完整的 Windows x64 MSI。内部需要免安装验证时，使用 scripts/build_portable.py 生成同组件的本地归档。生成前在发布构建中使用编译器路径映射移除本机目录。确认版本、许可、包内文件、可执行文件摘要和更新接口对应。发布前重走安装、原位升级、启动及检查更新。
 
 完整验证步骤见[验收清单](05-verification.md)。更改主题、指令或资源后分别运行 `sync_design.py`、`sync_commands.py` 或 `sync_brand.py` 并核对生成差异。
 
-### 达梦离线发布
+### 安装包内的达梦运行时
 
-使用 `python scripts/dm_bundle.py --runtime` 在 Windows x64 校验固定版本的 Temurin JDK 和对应源代码，通过 jlink 生成专用镜像，复核 `queuebridge/dm_runtime.json` 中的压缩包、大小和文件树摘要。运行 `python scripts/build_installer.py --offline` 生成离线安装包。将运行时 ZIP、对应源码归档和校验清单一起放在清单指定的发布标签下。升级运行时时审核依赖、许可和模块，使用新的附件名与标签，再显式更新清单、重编主程序。保留旧版依赖的公开附件。
-
+使用 `python scripts/dm_bundle.py --runtime` 在 Windows x64 校验固定版本的 Temurin JDK 和对应源代码，通过 jlink 生成专用镜像，复核 `queuebridge/dm_runtime.json` 中的压缩包、大小和文件树摘要。运行 python scripts/build_installer.py --exe <发布程序路径> 生成 MSI，缺少运行时或校验不符时构建失败。将对应源码归档、许可与校验值一同保存并提供公开获取方式。升级运行时时审核模块、许可和摘要，保留旧版引用的历史附件。
 
 ### 工作区定位
 

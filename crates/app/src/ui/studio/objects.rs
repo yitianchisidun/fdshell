@@ -131,28 +131,45 @@ fn menu(ui: &mut Ui, p: &Profile, s: &str, view: bool, target: Option<&Object>) 
         button(ui, p, "删除", "trash", Command::Drop(t.clone()));
     }
 }
-pub(in crate::ui) fn routines(ui: &mut Ui, b: &mut Browser, group: ui::TreeLevel) {
+pub(in crate::ui) fn routines(
+    ui: &mut Ui,
+    b: &mut Browser,
+    group: ui::TreeLevel,
+    filter: ui::navigation::Filter<'_>,
+) {
+    if !filter.routines(b) {
+        return;
+    }
+    let child = filter.below(l("存储过程 / 函数"));
+    let id = ui.id().with(("search-routines", &b.target().database));
+    let mut open = if filter.active() && b.tree.routines.is_some() {
+        filter.open(ui, id, false)
+    } else {
+        b.tree.routines_open
+    };
     let s = scope(b.target(), &b.tree.schema);
     let count = match &b.tree.routines {
-        Some(Ok(r)) => r.len().to_string(),
+        Some(Ok(r)) => r
+            .iter()
+            .filter(|r| child.routine(&r.name, &r.args))
+            .count()
+            .to_string(),
         _ => String::new(),
     };
     ui.horizontal(|ui| {
         group.indent(ui);
-        let hit = ui::branch(
-            ui,
-            "routine",
-            l("存储过程 / 函数"),
-            &count,
-            b.tree.routines_open,
-            false,
-        );
+        let hit = ui::branch(ui, "routine", l("存储过程 / 函数"), &count, open, false);
         hit.context_menu(|ui| menu(ui, b.target(), &s, false, None));
         if hit.clicked() {
-            b.tree.routines_open = !b.tree.routines_open;
+            open = !open;
+            if filter.active() && b.tree.routines.is_some() {
+                filter.set(ui, id, open);
+            } else {
+                b.tree.routines_open = open;
+            }
         }
     });
-    if !b.tree.routines_open {
+    if !open {
         return;
     }
     let Some(data) = &b.tree.routines else {
@@ -181,7 +198,7 @@ pub(in crate::ui) fn routines(ui: &mut Ui, b: &mut Browser, group: ui::TreeLevel
         Ok(items) => items,
     };
     for t in rows.iter() {
-        if ui::navigation::skip_leaf(ui) {
+        if !child.routine(&t.name, &t.args) || ui::navigation::skip_leaf(ui) {
             continue;
         }
         ui.horizontal(|ui| {

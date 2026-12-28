@@ -63,7 +63,7 @@ def main():
         # Ignore test functions, preserving diagnostic line numbers.
         source = re.sub(r"(?ms)^([ \t]*)#\[test\].*?^\1\}", lambda m: "\n"*m[0].count("\n"), source)
         count += 1
-        calls = Counter(re.findall(r"\btheme::(segments|presets)\(", source))
+        calls = Counter(re.findall(r"\btheme::(?:limited_)?(segments|presets)\(", source))
         fixtures = Counter("presets" if row[3] == "preset" else "segments"
                            for row in cases.pop(name, []))
         if calls != fixtures:

@@ -1665,6 +1665,107 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "ローカルのデータベース一覧と概要",
             "Local database list and summary",
         ],
+        "MCP 权限上限" => ["MCP 權限上限", "MCP 権限の上限", "MCP access limit"],
+        "不开放" => ["不開放", "オフ", "Off"],
+        "所有权限" => ["所有權限", "フルアクセス", "Full access"],
+        "可申请" => ["可申請", "申請可能", "Available"],
+        "只读保护已开启，不能授予写入权限。" => [
+            "唯讀保護已開啟，不能授予寫入權限。",
+            "読み取り専用保護のため書き込みを許可できません。",
+            "Read-only protection blocks write access.",
+        ],
+        "仅限制 MCP，不影响手动操作。" => [
+            "僅限制 MCP，不影響手動操作。",
+            "MCP のみを制限します。手動操作には影響しません。",
+            "Only MCP is restricted. Manual actions are unaffected.",
+        ],
+        "此连接的 MCP 权限上限为只读。" => [
+            "此連線的 MCP 權限上限為唯讀。",
+            "この接続の MCP 権限は読み取り専用です。",
+            "This connection limits MCP to read-only access.",
+        ],
+        "当前连接只提供读取操作。" => [
+            "目前連線僅提供讀取操作。",
+            "この接続では読み取りのみ可能です。",
+            "Only read operations are available on this connection.",
+        ],
+        "未启用 TLS，仅可读取本机已加载的信息。" => [
+            "未啟用 TLS，僅可讀取本機已載入的資訊。",
+            "TLS が無効です。読み込み済みの情報のみ参照できます。",
+            "TLS is off. Only information already loaded locally is available.",
+        ],
+        "已加载的 CPU 核数和内存容量" => [
+            "已載入的 CPU 核數和記憶體容量",
+            "取得済みの CPU コア数とメモリ容量",
+            "Loaded CPU core count and memory size",
+        ],
+        "当前 DB 编号和已加载的键数量" => [
+            "目前 DB 編號和已載入的鍵數量",
+            "現在の DB 番号と取得済みキー数",
+            "Current DB number and loaded key count",
+        ],
+        "已加载的表数量" => [
+            "已載入的資料表數量",
+            "取得済みのテーブル数",
+            "Loaded table count",
+        ],
+        "已加载的库或模式名和表数量" => [
+            "已載入的資料庫或結構描述名稱和資料表數量",
+            "取得済みのデータベース名またはスキーマ名とテーブル数",
+            "Loaded database or schema names and table count",
+        ],
+        "列出库或模式、读取服务器时间" => [
+            "列出資料庫或結構描述、讀取伺服器時間",
+            "データベースまたはスキーマの一覧とサーバー時刻",
+            "List databases or schemas and read server time",
+        ],
+        "测试连接、读取键总数" => [
+            "測試連線、讀取鍵總數",
+            "接続テストとキーの総数",
+            "Test connection and count keys",
+        ],
+        "测试 MQTT 连接" => ["測試 MQTT 連線", "MQTT 接続テスト", "Test MQTT connection"],
+        "不可用" => ["無法使用", "利用不可", "Unavailable"],
+        "仅可读取已加载的库或模式名和表数量。远程查询需启用 TLS。" => [
+            "僅可讀取已載入的資料庫或結構描述名稱和資料表數量。遠端查詢需啟用 TLS。",
+            "読み込んだデータベース名またはスキーマ名とテーブル数のみ参照できます。リモート照会には TLS が必要です。",
+            "Only loaded database or schema names and table counts are available. Remote queries require TLS.",
+        ],
+        "仅可读取当前 DB 编号和已加载的键数量。远程查询需启用 TLS。" => [
+            "僅可讀取目前 DB 編號和已載入的鍵數量。遠端查詢需啟用 TLS。",
+            "現在の DB 番号と読み込んだキー数のみ参照できます。リモート照会には TLS が必要です。",
+            "Only the current DB index and loaded key count are available. Remote queries require TLS.",
+        ],
+        "读取已加载的连接信息" => [
+            "讀取已載入的連線資訊",
+            "読み込み済みの接続情報を参照",
+            "Read loaded connection information",
+        ],
+        "搜索连接和对象" => [
+            "搜尋連線與物件",
+            "接続とオブジェクトを検索",
+            "Search connections and objects",
+        ],
+        "统计总行数" => ["統計總列數", "総行数を取得", "Count rows"],
+        "该页没有数据，请检查页码或刷新。" => [
+            "此頁沒有資料，請檢查頁碼或重新整理。",
+            "データがありません。ページ番号を確認するか更新してください。",
+            "Empty page. Check the page number or refresh.",
+        ],
+        "跳转到页" => ["跳至頁面", "ページに移動", "Go to page"],
+        "跳转" => ["跳轉", "移動", "Go"],
+        "总页数为估算值" => [
+            "總頁數為估計值",
+            "総ページ数は推定値です",
+            "Estimated page count",
+        ],
+        "已知的最少页数" => [
+            "已知的最少頁數",
+            "確認済みの最小ページ数",
+            "Minimum known page count",
+        ],
+        "统计精确总数" => ["統計精確總數", "正確な総数を取得", "Get exact count"],
+        "已加载页" => ["已載入頁", "読み込み済みのページ", "Loaded pages"],
         "自动刷新" => ["自動重新整理", "自動更新", "Auto refresh"],
         "镜像仓库" => ["映像倉庫", "リポジトリ", "Repository"],
         "新名称" => ["新名稱", "新しい名前", "New name"],
@@ -2179,47 +2280,25 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "TLS は無効です。信頼できるネットワークでのみ使用してください。",
             "TLS is off. Use trusted networks only.",
         ],
-        "内置驱动 · JDBC 8.1.5.45" => [
-            "內建驅動程式 · JDBC 8.1.5.45",
-            "内蔵ドライバー · JDBC 8.1.5.45",
-            "Built-in driver · JDBC 8.1.5.45",
-        ],
-        "优先使用本机 Java 17+。缺少时，首次连接会自动准备专用运行时，联网下载约 32 MiB。" => {
-            [
-                "優先使用本機 Java 17+。若缺少，首次連線會自動準備專用執行環境，線上下載約 32 MiB。",
-                "ローカルの Java 17 以降を優先します。ない場合は初回接続時に専用ランタイムを準備します。ダウンロードは約 32 MiB です。",
-                "Uses local Java 17+ when available. Otherwise, the first connection prepares a private runtime (about 32 MiB online).",
-            ]
-        }
-        "离线环境请使用离线安装包，或将运行时压缩包放在程序旁。" => [
-            "離線時請使用離線安裝包，或將執行環境壓縮包放在程式旁。",
-            "オフラインの場合はオフライン版を使うか、アプリと同じ場所にランタイムの ZIP を置いてください。",
-            "Offline, use the offline installer or place the runtime ZIP next to the app.",
-        ],
         "无法释放内置达梦驱动，请检查本机目录权限和磁盘空间。" => [
             "無法解壓內建達夢驅動程式，請檢查本機目錄權限和磁碟空間。",
             "DM ドライバーを展開できません。書き込み権限と空き容量を確認してください。",
             "Cannot extract the DM driver. Check permissions and disk space.",
         ],
-        "无法获取达梦运行时，请检查网络或使用离线安装包。" => [
-            "無法取得達夢執行環境，請檢查網路或使用離線安裝包。",
-            "DM ランタイムを取得できません。ネットワークを確認するかオフライン版を使ってください。",
-            "Cannot download the DM runtime. Check the network or use the offline installer.",
-        ],
-        "达梦运行时校验失败，请重新获取官方离线安装包。" => [
-            "達夢執行環境驗證失敗，請重新取得官方離線安裝包。",
-            "DM ランタイムの検証に失敗しました。オフライン版を再取得してください。",
-            "DM runtime verification failed. Get a fresh offline installer.",
+        "达梦组件缺失或损坏，请修复安装。" => [
+            "達夢元件遺失或損壞，請修復安裝。",
+            "DM コンポーネントが見つからないか破損しています。インストールを修復してください。",
+            "The DM component is missing or damaged. Repair the installation.",
         ],
         "无法准备达梦运行时，请检查本机目录权限和磁盘空间。" => [
             "無法準備達夢執行環境，請檢查本機目錄權限和磁碟空間。",
             "DM ランタイムを準備できません。書き込み権限と空き容量を確認してください。",
             "Cannot prepare the DM runtime. Check permissions and disk space.",
         ],
-        "无法启动达梦运行时，请检查本机 Java 或使用离线安装包。" => [
-            "無法啟動達夢執行環境，請檢查本機 Java 或使用離線安裝包。",
-            "DM ランタイムを起動できません。Java を確認するかオフライン版を使ってください。",
-            "Cannot start the DM runtime. Check Java or use the offline installer.",
+        "无法启动达梦组件，请修复安装。" => [
+            "無法啟動達夢元件，請修復安裝。",
+            "DM コンポーネントを起動できません。インストールを修復してください。",
+            "Cannot start the DM component. Repair the installation.",
         ],
         "安装目录" => ["安裝目錄", "インストール先", "Installation folder"],
         "请分批复制自动生成和手动指定自增值的行。" => [

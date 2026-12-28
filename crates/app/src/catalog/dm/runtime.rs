@@ -1,5 +1,4 @@
-//! Resolve a compatible JVM only for DM connections. No profile data crosses
-//! the runtime download boundary. The child inherits no Java option variables.
+//! DM connections use the bundled image, verified before each launch.
 use super::{DRIVER, JVM, Result};
 use std::{
     env,
@@ -9,8 +8,7 @@ use std::{
 };
 use tokio::process::Command;
 
-const NETWORK: &str = "无法获取达梦运行时，请检查网络或使用离线安装包。";
-const DIGEST: &str = "达梦运行时校验失败，请重新获取官方离线安装包。";
+const DIGEST: &str = "达梦组件缺失或损坏，请修复安装。";
 const LOCAL: &str = "无法准备达梦运行时，请检查本机目录权限和磁盘空间。";
 
 pub(super) fn command(java: &Path) -> Command {
@@ -106,19 +104,23 @@ async fn private() -> Result<PathBuf> {
             .map(|item| PathBuf::from(item.name))
             .filter(|p| p.is_absolute() && p.is_file())
             .ok_or(LOCAL),
-        "network" => Err(NETWORK),
-        "digest" => Err(DIGEST),
+        // Unpackaged development builds can still use a compatible local JDK.
+        "missing" if cfg!(debug_assertions) => {
+            tokio::time::timeout(Duration::from_secs(7), system())
+                .await
+                .ok()
+                .flatten()
+                .ok_or(DIGEST)
+        }
+        "missing" | "digest" => Err(DIGEST),
         _ => Err(LOCAL),
     }
 }
 
 pub(super) async fn java() -> Result<PathBuf> {
-    if let Ok(Some(path)) = tokio::time::timeout(Duration::from_secs(7), system()).await {
-        return Ok(path);
-    }
-    tokio::time::timeout(Duration::from_secs(145), private())
+    tokio::time::timeout(Duration::from_secs(60), private())
         .await
-        .map_err(|_| NETWORK)?
+        .map_err(|_| LOCAL)?
 }
 
 // Never trust a preexisting jar or class. Publish a complete, verified file
@@ -127,8 +129,18 @@ pub(super) fn install(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::{Read, Write};
     let matches = || {
         std::fs::File::open(path).is_ok_and(|f| {
-            let mut buf = Vec::new();
-            f.take(data.len() as u64 + 1).read_to_end(&mut buf).is_ok() && buf == data
+            if !f
+                .metadata()
+                .is_ok_and(|meta| meta.len() == data.len() as u64)
+            {
+                return false;
+            }
+            let mut f = f;
+            let mut buf = [0; 16 * 1024];
+            data.chunks(buf.len()).all(|chunk| {
+                let part = &mut buf[..chunk.len()];
+                f.read_exact(part).is_ok() && part == chunk
+            })
         })
     };
     if matches() {
@@ -203,7 +215,7 @@ mod tests {
             p.database.clone_from(&user);
             let mut c = Session::open(&p, &pass).await?;
             let schemas = c.schemas(None, false, &user).await?;
-            let tables = c.tables(String::new(), "", false).await?;
+            let tables = c.tables(String::new(), "", false, 0).await?;
             let t = Table { schema: user.clone(), name: "PROBE".into(), base: true, comment: String::new() };
             let rows = columns(&mut c, &t).await?;
             if !schemas.contains(&user) || !schemas.contains(&empty)

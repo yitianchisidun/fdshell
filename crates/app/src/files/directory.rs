@@ -433,6 +433,19 @@ impl Browser {
             .ok()?;
         Some(rx)
     }
+    pub fn has_unread_pages(&self) -> bool {
+        self.more
+    }
+    pub fn cached_pages(&self) -> std::ops::RangeInclusive<usize> {
+        self.index.saturating_sub(self.previous.len())..=self.index + self.ahead.len()
+    }
+    pub fn seek_cached(&mut self, page: usize) {
+        if !self.busy() && self.cached_pages().contains(&page) {
+            for _ in 0..page.abs_diff(self.index) {
+                self.turn(page > self.index);
+            }
+        }
+    }
     pub fn turn(&mut self, forward: bool) {
         if self.busy() {
             return;
@@ -1193,6 +1206,22 @@ mod tests {
             }],
             more: true,
         }
+    }
+    #[test]
+    fn cached_seeks_never_walk_the_server_or_read_evicted_pages() -> Result<()> {
+        let mut b = Browser::default();
+        b.accept(Read::Open, group(0))?;
+        for n in 1..=5 {
+            b.accept(Read::Next, group(n))?;
+        }
+        assert_eq!(b.cached_pages(), 2..=5);
+        for (dest, want) in [(2, 2), (0, 2), (6, 2), (5, 5), (3, 3)] {
+            b.seek_cached(dest);
+            assert_eq!(b.index, want);
+            assert_eq!(b.entries[0].name, format!("page-{want}"));
+            assert!(!b.busy());
+        }
+        Ok(())
     }
     #[test]
     fn saved_metadata_preserves_navigation_and_reorders_by_size() -> Result<()> {

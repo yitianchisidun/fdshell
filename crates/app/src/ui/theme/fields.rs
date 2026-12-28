@@ -328,20 +328,26 @@ pub(crate) fn seconds(
         .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.set_width((width - 16.).max(48.));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().interact_size.y = 24.;
-                ui.spacing_mut().item_spacing.x = 4.;
-                let hit = ui.add_sized(
-                    [ui.available_width() - 18., 24.],
-                    inline_number(egui::DragValue::new(value).range(range)),
-                );
-                ui.label(
-                    egui::RichText::new("s")
-                        .size(super::CAPTION)
-                        .color(colors(ui).muted),
-                );
-                hit
-            })
+            // Keep the suffix after the value even when the toolbar places
+            // this field from the trailing edge.
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 24.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().interact_size.y = 24.;
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    let hit = ui.add_sized(
+                        [ui.available_width() - 18., 24.],
+                        inline_number(egui::DragValue::new(value).range(range)),
+                    );
+                    ui.label(
+                        egui::RichText::new("s")
+                            .size(super::CAPTION)
+                            .color(colors(ui).muted),
+                    );
+                    hit
+                },
+            )
             .inner
         });
     let rect = field.response.rect;

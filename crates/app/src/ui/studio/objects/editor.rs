@@ -235,7 +235,18 @@ impl Editor {
                         self.page += 1;
                         reload = true;
                     }
-                    ui.label((self.page + 1).to_string());
+                    if let Some(v) = &d.result
+                        && let Some(to) = ui::pager::jump(
+                            ui,
+                            self.page,
+                            ui::pager::Total::remote(self.page, v.more),
+                            false,
+                        )
+                        .page
+                    {
+                        self.page = to;
+                        reload = true;
+                    }
                     if ui::database::turn(ui, true, self.page != 0) {
                         self.page = self.page.saturating_sub(1);
                         reload = true;

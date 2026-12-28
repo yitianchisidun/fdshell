@@ -102,11 +102,17 @@ impl Page {
             {
                 go = Some(self.number - 1);
             }
-            ui.caption(format!(
-                "{} / {}",
-                self.number,
-                self.results.count.div_ceil(20).max(self.number)
-            ));
+            let pages = self.results.count.div_ceil(20).max(self.number);
+            if let Some(to) = crate::ui::pager::jump(
+                ui,
+                self.number.saturating_sub(1),
+                crate::ui::pager::Total::known(pages),
+                false,
+            )
+            .page
+            {
+                go = Some(to + 1);
+            }
             if ui
                 .add_enabled_ui(self.number * 20 < self.results.count, |ui| {
                     page_arrow(ui, false, l("下一页"))
@@ -267,53 +273,51 @@ fn platform_details(ui: &mut Ui, repo: &str, row: Option<&Entry>) -> egui::Respo
     let screen = ui.ctx().content_rect();
     let width = (screen.width() - 48.).clamp(208., 352.);
     let room = (screen.bottom() - anchor.rect.bottom()).max(anchor.rect.top() - screen.top());
-    egui::Popup::from_toggle_button_response(&anchor)
-        .id(anchor.id.with((repo, &row.name)))
-        .layout(Layout::top_down(Align::Min))
-        .width(width + 24.)
-        .gap(5.)
-        .frame(theme::popup(ui).inner_margin(12))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing = vec2(6., 6.);
-            ui.horizontal(|ui| {
-                ui.strong(l("平台详情"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if close_button(ui).clicked() {
-                        ui.close();
-                    }
-                });
+    theme::anchored_panel(
+        ui,
+        egui::Popup::from_toggle_button_response(&anchor).id(anchor.id.with((repo, &row.name))),
+        anchor.rect,
+        width,
+    )
+    .show(|ui| {
+        theme::panel_body(ui, width);
+        theme::control_row(ui, |ui| {
+            ui.strong(l("平台详情"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if close_button(ui).clicked() {
+                    ui.close();
+                }
             });
-            ScrollArea::vertical()
-                .max_height((room - 78.).clamp(80., 318.))
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(format!("{repo}:{}", row.name)).monospace())
-                            .wrap(),
-                    );
-                    if !row.digest.is_empty() {
-                        ui.horizontal(|ui| {
-                            if icon_button(ui, "copy", l("复制"), vec2(26., 26.)).clicked() {
-                                ui.ctx().copy_text(row.digest.clone());
-                            }
-                            ui.add(
-                                egui::Label::new(RichText::new(&row.digest).monospace().small())
-                                    .wrap()
-                                    .selectable(true),
-                            );
-                        });
-                    }
-                    if !row.platforms.is_empty() {
-                        ui.separator();
-                        for platform in &row.platforms {
-                            ui.monospace(platform);
-                        }
-                    } else {
-                        ui.caption(l("暂无匹配结果"));
-                    }
-                });
         });
+        ScrollArea::vertical()
+            .max_height((room - 78.).clamp(80., 318.))
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(format!("{repo}:{}", row.name)).monospace())
+                        .wrap(),
+                );
+                if !row.digest.is_empty() {
+                    ui.horizontal(|ui| {
+                        if icon_button(ui, "copy", l("复制"), vec2(26., 26.)).clicked() {
+                            ui.ctx().copy_text(row.digest.clone());
+                        }
+                        ui.add(
+                            egui::Label::new(RichText::new(&row.digest).monospace().small())
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+                }
+                if !row.platforms.is_empty() {
+                    ui.separator();
+                    for platform in &row.platforms {
+                        ui.monospace(platform);
+                    }
+                } else {
+                    ui.caption(l("暂无匹配结果"));
+                }
+            });
+    });
     anchor
 }
 pub(super) enum Action {

@@ -10,7 +10,7 @@ fn timing(ui: &mut Ui, label: &str, value: &mut u32, repeat: bool) {
         glyph(ui, "clock", 15.);
         ui.strong(l(label));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.allocate_ui(vec2(112., 30.), |ui| {
+            ui.allocate_ui(vec2(106., 30.), |ui| {
                 seconds(ui, value, if repeat { 86400 } else { u32::MAX })
             });
         });
@@ -68,7 +68,7 @@ impl Composer {
             .into();
         }
         ui.add_sized(
-            [ui.available_width(), 30.],
+            [ui.available_width(), theme::CONTROL],
             crate::ui::theme::entry(
                 crate::ui::theme::line_edit(&mut self.content_type).hint_text("application/json"),
             ),
@@ -95,7 +95,7 @@ impl Composer {
                 let w = (ui.available_width() - 26. - 2. * ui.spacing().item_spacing.x) / 2.;
                 for (s, hint) in [(k, "Key"), (v, "Value")] {
                     ui.add_sized(
-                        [w, 30.],
+                        [w, theme::CONTROL],
                         crate::ui::theme::entry(crate::ui::theme::line_edit(s).hint_text(hint)),
                     );
                 }
@@ -144,9 +144,7 @@ impl Composer {
             width,
         )
         .show(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing = vec2(6., 6.);
-            ui.spacing_mut().interact_size.y = 24.;
+            theme::panel_body(ui, width);
             control_row(ui, |ui| {
                 ui.label(bold(l("发布选项"), theme::BODY));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -168,8 +166,15 @@ impl Composer {
             }
             // An anchored popup may inherit its previous, shorter size. Let
             // the content shrink naturally within the actual screen budget.
-            let body_height =
-                (height - theme::CONTROL - 6. - if v5 { 39. } else { 0. }).clamp(64., 320.);
+            let body_height = (height
+                - theme::CONTROL
+                - theme::GUTTER
+                - if v5 {
+                    theme::TRACK_HEIGHT + theme::GUTTER
+                } else {
+                    0.
+                })
+            .clamp(64., 320.);
             ScrollArea::vertical()
                 .id_salt(("settings", *tab))
                 .min_scrolled_height(body_height)

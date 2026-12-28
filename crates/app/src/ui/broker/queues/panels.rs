@@ -30,9 +30,7 @@ pub(super) fn panel(
         width,
     )
     .show(|ui| {
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing = vec2(7., 7.);
-        ui.spacing_mut().interact_size.y = 24.;
+        theme::panel_body(ui, width);
         egui::ScrollArea::vertical()
             .id_salt(anchor.id)
             .min_scrolled_height(height.max(110.))
@@ -180,18 +178,16 @@ impl Workspace {
                     field(ui, l("位点"), &mut self.seek.offset, "0");
                 }
                 _ => {
-                    control_row(ui, |ui| {
-                        for (seconds, name) in [(300, "5 min"), (3600, "1 h"), (86400, "24 h")] {
-                            if secondary(ui, name) {
-                                self.seek.stamp = SystemTime::now()
-                                    .duration_since(SystemTime::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_millis()
-                                    .saturating_sub(seconds * 1000)
-                                    .to_string();
-                            }
-                        }
-                    });
+                    let labels = ["5 min", "1 h", "24 h"];
+                    if let Some(index) = theme::presets(ui, labels, labels, None) {
+                        let seconds = [300_u128, 3600, 86400][index];
+                        self.seek.stamp = SystemTime::now()
+                            .duration_since(SystemTime::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis()
+                            .saturating_sub(seconds * 1000)
+                            .to_string();
+                    }
                     field(ui, l("时间戳（毫秒）"), &mut self.seek.stamp, "");
                     let preview = self
                         .seek

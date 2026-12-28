@@ -557,7 +557,9 @@ mod tests {
                 if !tls && driver == "ssh" {
                     continue;
                 }
-                for protect in [true, false] {
+                for (protect, agent_only) in
+                    [(true, false), (false, false), (false, true), (true, true)]
+                {
                     let mut p = crate::Profile::new(driver);
                     p.host = "localhost".into();
                     p.id = 8;
@@ -571,7 +573,9 @@ mod tests {
                     }
                     p.tls = tls;
                     p.protect = protect;
+                    p.mcp_read_only = agent_only;
                     p.mcp_access = true;
+                    let protect = protect || agent_only;
                     assert!(p.valid(), "{driver} {:?}", p.validation_error());
                     let mut hidden = p.clone();
                     hidden.id = 9;
@@ -587,6 +591,10 @@ mod tests {
                     assert_eq!(items.len(), 1);
                     assert_eq!(items[0]["driver"], driver);
                     let advertised = items[0]["tools"].as_array().ok_or("tools")?;
+                    if protect {
+                        assert_eq!(items[0]["readOnly"], true, "{driver}");
+                        assert!(consent::options(&p).iter().all(|s| s.read()));
+                    }
                     assert_eq!(
                         advertised.is_empty(),
                         consent::options(&p).is_empty(),
@@ -866,7 +874,8 @@ mod tests {
         let rows = db
             .page(None, "", None, String::new())
             .recv_timeout(Duration::from_secs(3))?
-            .ok_or("page")?;
+            .ok_or("page")?
+            .0;
         assert_eq!(rows.len(), 3);
         assert_eq!(
             rows.iter()

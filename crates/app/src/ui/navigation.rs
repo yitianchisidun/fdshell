@@ -1,6 +1,8 @@
 //! Connection tree and home list. Tree depth follows actual ancestry.
 use super::*;
 
+mod filter;
+pub(super) use filter::{Filter, view_label};
 const TREE_ICON: f32 = theme::ICON;
 const LEAF_HEIGHT: f32 = 28.;
 const BRANCH_HEIGHT: f32 = 32.;
@@ -72,6 +74,7 @@ struct GroupRows {
 // Indexes are relative to the current book. They contain no credentials.
 #[derive(Default)]
 pub(super) struct Index {
+    hits: std::collections::HashSet<u64>,
     profiles: std::sync::OnceLock<std::collections::HashMap<u64, usize>>,
     tree: Option<(String, [bool; 7], [GroupRows; 7])>,
     home: Option<(String, String, Category, Vec<usize>)>,
@@ -111,7 +114,13 @@ impl Index {
         }
         &self
             .tree
-            .get_or_insert_with(|| (term.into(), expanded, grouped(book, expanded, term)))
+            .get_or_insert_with(|| {
+                (
+                    term.into(),
+                    expanded,
+                    grouped_with(book, expanded, term, &self.hits),
+                )
+            })
             .2
     }
     fn home(
@@ -138,7 +147,9 @@ impl Index {
                     .filter_map(|(i, p)| {
                         ((group == Category::All || p.category() == group)
                             && matches_connection(book, p, term)
-                            && (side.is_empty() || matches_connection(book, p, side)))
+                            && (side.is_empty()
+                                || self.hits.contains(&p.id)
+                                || matches_connection(book, p, side)))
                         .then_some(i)
                     })
                     .collect();
@@ -156,13 +167,22 @@ fn matches_connection(book: &crate::model::Book, p: &Profile, term: &str) -> boo
 }
 // Group once per filter or expansion change. Keep display order within each folder, without
 // sorting 10,000 items or allocating rows for collapsed categories.
+#[cfg(test)]
 fn grouped(book: &crate::model::Book, expanded: [bool; 7], term: &str) -> [GroupRows; 7] {
+    grouped_with(book, expanded, term, &Default::default())
+}
+fn grouped_with(
+    book: &crate::model::Book,
+    expanded: [bool; 7],
+    term: &str,
+    hits: &std::collections::HashSet<u64>,
+) -> [GroupRows; 7] {
     let mut groups: [GroupRows; 7] = Default::default();
     for (i, p) in book
         .profiles
         .iter()
         .enumerate()
-        .filter(|(_, p)| matches_connection(book, p, term))
+        .filter(|(_, p)| hits.contains(&p.id) || matches_connection(book, p, term))
     {
         for n in [0, slot(p.category())] {
             groups[n].count += 1;
@@ -210,7 +230,9 @@ fn grouped(book: &crate::model::Book, expanded: [bool; 7], term: &str) -> [Group
                     path.push(parent);
                     at = parent;
                 }
-                if !bucket.is_empty() {
+                if !bucket.is_empty()
+                    || (!term.is_empty() && crate::search::contains(&dirs[i], term))
+                {
                     for &ancestor in &path {
                         visible[ancestor] = true;
                     }
@@ -405,8 +427,12 @@ fn branch_row(
         egui::FontId::proportional(12.),
         ui.visuals().weak_text_color(),
     );
-    let label = if active {
+    let label = if icon == "sql" && slide.is_none() && (expanded || active) {
+        bold(title, 14.).color(theme::colors(ui).blue)
+    } else if active {
         bold(title, 14.)
+    } else if expanded && matches!(icon, "grid" | "view" | "query" | "routine") {
+        bold(title, 13.5)
     } else {
         RichText::new(title).size(14.)
     };
@@ -539,11 +565,8 @@ impl Desktop {
             egui::Stroke::new(1_f32, theme::colors(ui).line),
         );
         ui.add_space(f32::from(super::cells::TOOL_INSET));
-        let search = super::controls::connection_search(
-            ui,
-            &mut self.filter,
-            tr(z, "搜索连接", "Search connections"),
-        );
+        let search =
+            super::controls::connection_search(ui, &mut self.filter, localize("搜索连接和对象"));
         if self.draft.is_none()
             && self.shell.settings.is_none()
             && !self.library.open
@@ -555,6 +578,7 @@ impl Desktop {
         }
         ui.add_space((f32::from(super::cells::TOOL_INSET) - ui.spacing().item_spacing.y).max(0.));
         let term = self.filter.trim().to_lowercase();
+        self.search_children(&term);
         let mut chosen = None;
         let mut read_key = None;
         let mut redis_request = None;
@@ -720,6 +744,7 @@ impl Desktop {
                                 while let Some(at) = next_leaf(ui, &mut rows, &anchors) {
                                     let p = &self.book.profiles[visible.entries[at]];
                                     let has_db = self.databases.contains_key(&p.id);
+                                    let filter = if term.is_empty() || matches_connection(&self.book,p,&term) {Filter::default()} else { Filter(&term) };
                                     let show_queries =
                                         matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
                                             && (has_db || self.selected == Some(p.id));
@@ -744,7 +769,7 @@ impl Desktop {
                                     }
                                     let folded = ui
                                         .push_id((slot, p.id), |ui| {
-                                            let id = ui.id().with("folded-objects");
+                                            let id = if term.is_empty() {ui.id().with("folded-objects")} else {ui.id().with(("search-folded",&term))};
                                             if reveal == Some(p.id) {
                                                 ui.data_mut(|d| d.remove::<bool>(id));
                                             }
@@ -852,6 +877,9 @@ impl Desktop {
                                     let mut siblings =
                                         |ui: &mut Ui, rows: &[(String, String, String)]| {
                                             for (name, _, _) in rows {
+                                            if !filter.accepts(name) && !self.studio.trees.get(&(p.id,name.clone())).is_some_and(|b|filter.browser(b)) {
+                                                continue;
+                                            }
                                                 if !self
                                                     .studio
                                                     .trees
@@ -872,8 +900,7 @@ impl Desktop {
                                                             p,
                                                             b,
                                                             depth,
-                                                            false,
-                                                            self.book.hide_schema,
+                                                            (false,self.book.hide_schema),filter,
                                                             &mut draft,
                                                         ) {
                                                             super::studio::activate(
@@ -935,7 +962,8 @@ impl Desktop {
                                             }
                                         };
                                     siblings(ui, &names[..at.unwrap_or(names.len())]);
-                                    if let Some(b) = self.databases.get_mut(&p.id) {
+                                    if let Some(b) = self.databases.get_mut(&p.id)
+                                        && (filter.browser(b) || filter.queries(&self.book,b.target())) {
                                         let selected = self.selected == Some(p.id)
                                             && !self.db_lists.get(&p.id).is_some_and(|d| d.visible)
                                             && self.queries.active.is_none()
@@ -948,8 +976,7 @@ impl Desktop {
                                                     p,
                                                     b,
                                                     depth,
-                                                    selected,
-                                                    self.book.hide_schema,
+                                                    (selected,self.book.hide_schema),filter,
                                                     &mut query_action,
                                                 )
                                             })
@@ -961,7 +988,8 @@ impl Desktop {
                                     if show_queries && let Some(browser) = self.databases.get(&p.id)
                                     {
                                         let query_parent = depth.child();
-                                        if !browser.tree.collapsed
+                                        let search_id = ui.id().with(("database-tree",slot,p.id)).with(("search-db",&browser.target().database));
+                                        if filter.open(ui, search_id, !browser.tree.collapsed)
                                             && let Some(command) = ui
                                                 .push_id(("saved-queries", slot, p.id), |ui| {
                                                     queries::tree(
@@ -970,6 +998,7 @@ impl Desktop {
                                                         &self.book,
                                                         &self.queries,
                                                         query_parent,
+                                                        filter.below(&browser.target().database),
                                                     )
                                                 })
                                                 .inner
@@ -988,18 +1017,33 @@ impl Desktop {
                                         let enabled =
                                             self.probe.is_none() && self.expiry_dialog.is_none();
                                         ui.push_id(("redis-tree", slot, p.id), |ui| {
-                                            let start = page.db_start;
-                                            let end =
-                                                (start.saturating_add(32)).min(page.dbs.total);
-                                            if start > 0
-                                                && super::page_arrow(ui, true, localize("上一页"))
-                                            {
-                                                page.db_start = start.saturating_sub(32)
+                                            let range = filter.redis_range(page);
+                                            let (start,end) = (range.start,range.end);
+                                            let matching_key = filter.active() && page.names.iter().any(|name| filter.accepts(name));
+                                            let current_db = page.target.db_index();
+                                            if !filter.active() && page.dbs.total > 32 {
+                                                ui.horizontal(|ui| {
+                                                    depth.child().indent(ui);
+                                                    let page_index = (start/32) as usize;
+                                                    let pages = page.dbs.total.div_ceil(32) as usize;
+                                                    if super::database::turn(ui,true,start>0) {
+                                                        page.db_start=start.saturating_sub(32);
+                                                    }
+                                                    if let Some(to)=super::pager::jump(ui,page_index,super::pager::Total::known(pages),false).page {
+                                                        page.db_start=to as u32 * 32;
+                                                    }
+                                                    if super::database::turn(ui,false,end<page.dbs.total) {
+                                                        page.db_start=end;
+                                                    }
+                                                });
                                             }
-                                            for db in start..end {
+                                            for db in range.chain((matching_key && !(start..end).contains(&current_db)).then_some(current_db)) {
+                                                if !filter.db(db) && !(matching_key && db == current_db) {continue;}
+
                                                 let selected =
                                                     !page.overview && page.target.db_index() == db;
-                                                let opened = selected && page.expanded;
+                                                let db_id=ui.id().with(("search-redis-db",db));
+                                                let opened = (selected || (matching_key && db == current_db)) && filter.open(ui,db_id,page.expanded);
                                                 ui.push_id(db, |ui| ui.horizontal(|ui| {
                                                     depth.child().indent(ui);
                                                     let hit = branch(
@@ -1011,7 +1055,9 @@ impl Desktop {
                                                         selected,
                                                     );
                                                     if enabled && super::navigation_click(&hit) {
-                                                        if selected && arrow_clicked(&hit) {
+                                                        if filter.active() && db == current_db && (selected || matching_key) && arrow_clicked(&hit) {
+                                                            filter.set(ui,db_id,!opened);
+                                                        } else if selected && arrow_clicked(&hit) {
                                                             page.expanded = !opened;
                                                         } else if selected && current.is_none() {
                                                             page.expanded = true;
@@ -1033,17 +1079,13 @@ impl Desktop {
                                                             .filter(|k| k.target.db_index() == db)
                                                             .map(|k| k.key.as_str()),
                                                         depth.child(),
-                                                        enabled,
+                                                        enabled, filter.below(&format!("DB {db}")),
                                                     )
                                                 {
                                                     read_key = Some((page.target.clone(), name));
                                                 }
                                             }
-                                            if end < page.dbs.total
-                                                && super::page_arrow(ui, false, localize("下一页"))
-                                            {
-                                                page.db_start = end
-                                            }
+
                                         });
                                     }
                                 }
@@ -1191,6 +1233,97 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sidebar_filters_loaded_names_preserves_ancestors_and_does_no_io()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = super::super::ops_lab::scene();
+        let mut app = Desktop::from_book(
+            tokio::runtime::Runtime::new()?,
+            &ctx,
+            None,
+            Default::default(),
+            String::new(),
+        );
+        let mut p = Profile::new("postgres");
+        p.id = 17;
+        p.name = "Demo".into();
+        p.database = "analytics".into();
+        app.book.profiles.push(p.clone());
+        app.db_lists.insert(
+            17,
+            crate::catalog::directory::Page {
+                rows: vec![
+                    ("analytics".into(), "".into(), "".into()),
+                    ("Extra_DB".into(), "".into(), "".into()),
+                ],
+                visible: true,
+                index: 0,
+                more: false,
+                filter: String::new(),
+            },
+        );
+        let mut b = crate::catalog::Browser::from_page(
+            crate::catalog::List {
+                tables: vec![
+                    crate::catalog::Table {
+                        schema: "public".into(),
+                        name: "Orders_today".into(),
+                        base: true,
+                        comment: String::new(),
+                    },
+                    crate::catalog::Table {
+                        schema: "public".into(),
+                        name: "quarterly_报表".into(),
+                        base: false,
+                        comment: String::new(),
+                    },
+                ],
+                stats: vec![],
+                index: 0,
+                more: false,
+            },
+            None,
+            &p,
+            0,
+        );
+        b.tree.collapsed = true;
+        b.tree.schemas = vec!["public".into(), "warehouse".into()];
+        b.tree.schema = "public".into();
+        b.tree.schema_closed = true;
+        app.databases.insert(17, Box::new(b));
+        theme::reduce_motion(&ctx, true);
+        for (term, expected, absent) in [
+            ("eXtra", "Extra_DB", "analytics"),
+            ("ORDERS", "Orders_today", "quarterly_报表"),
+            ("报表", "quarterly_报表", "Orders_today"),
+            ("WARE", "warehouse", "Orders_today"),
+            ("unknown", "", "Demo"),
+        ] {
+            app.filter = term.into();
+            let mut draw = |ui: &mut Ui| {
+                ui.set_width(310.);
+                app.sidebar(ui);
+            };
+            super::super::ops_lab::frame(&ctx, vec![], &mut draw);
+            let out = super::super::ops_lab::frame(&ctx, vec![], draw);
+            let labels = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                expected.is_empty() || labels.contains(&expected),
+                "{term}: {labels:?}"
+            );
+            assert!(!labels.contains(&absent), "{term}: {labels:?}");
+            assert!(app.probe.is_none() && app.studio.loading.is_empty());
+            assert!(app.databases[&17].tree.collapsed && app.databases[&17].tree.schema_closed);
+        }
+        Ok(())
+    }
     #[test]
     fn connection_tree_starts_closed_and_search_does_not_change_it() {
         let mut shell = ShellState::default();

@@ -201,43 +201,41 @@ impl ExpiryDialog {
         }
         let mut open = true;
         let mut cancel = false;
-        let width = (ui.ctx().content_rect().width() - 32.).clamp(234., 280.);
-        egui::Popup::from_response(anchor)
-            .id(anchor.id.with(("ttl", p.id, p.db_index(), &k.key)))
-            .open_bool(&mut open)
-            .width(width + 24.)
-            .layout(egui::Layout::top_down(egui::Align::Min))
-            .gap(5.)
-            .frame(theme::popup(ui).inner_margin(12))
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = egui::vec2(6., 8.);
-                self.inputs(ui);
-                let value = self.value();
-                let allow = value.is_some() && !(k.ttl < 0 && value == Some(Expiry::Permanent));
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, theme::CONTROL),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        if ui.add_enabled_ui(allow, |ui| primary(ui, l("应用"))).inner {
-                            self.review = value;
-                        }
-                        cancel = secondary(ui, l("取消"));
-                        if self.mode == Mode::Timed && !self.duration.is_empty() && value.is_none()
-                        {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(l("时长无效"))
-                                        .size(theme::CAPTION)
-                                        .color(theme::colors(ui).failure),
-                                )
-                                .truncate(),
-                            );
-                        }
-                    },
-                );
-            });
+        let width = (ui.ctx().content_rect().width() - 52.).clamp(234., 280.);
+        theme::anchored_panel(
+            ui,
+            egui::Popup::from_response(anchor)
+                .id(anchor.id.with(("ttl", p.id, p.db_index(), &k.key)))
+                .open_bool(&mut open),
+            anchor.rect,
+            width,
+        )
+        .show(|ui| {
+            theme::panel_body(ui, width);
+            self.inputs(ui);
+            let value = self.value();
+            let allow = value.is_some() && !(k.ttl < 0 && value == Some(Expiry::Permanent));
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, theme::CONTROL),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if ui.add_enabled_ui(allow, |ui| primary(ui, l("应用"))).inner {
+                        self.review = value;
+                    }
+                    cancel = secondary(ui, l("取消"));
+                    if self.mode == Mode::Timed && !self.duration.is_empty() && value.is_none() {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(l("时长无效"))
+                                    .size(theme::CAPTION)
+                                    .color(theme::colors(ui).failure),
+                            )
+                            .truncate(),
+                        );
+                    }
+                },
+            );
+        });
         (cancel || !open, self.confirmed())
     }
 }

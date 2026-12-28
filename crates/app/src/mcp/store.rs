@@ -308,20 +308,39 @@ impl Store {
         Ok(())
     }
 
-    pub fn page(
+    #[cfg(test)]
+    fn page(
         &self,
         before: Option<u64>,
         service: &str,
         ok: Option<bool>,
         term: &str,
-    ) -> Result<Vec<(u64, Entry)>> {
-        let ceiling = before
-            .unwrap_or(u64::MAX)
-            .saturating_sub(1)
-            .min(i64::MAX as u64);
+    ) -> Result<super::journal::Rows> {
+        self.scan(
+            before.map(|before| super::journal::Cursor {
+                ceiling: before.saturating_sub(1),
+                skip: 0,
+                total: 0,
+            }),
+            service,
+            ok,
+            term,
+        )
+        .map(|(rows, _)| rows)
+    }
+
+    pub(super) fn scan(
+        &self,
+        cursor: Option<super::journal::Cursor>,
+        service: &str,
+        ok: Option<bool>,
+        term: &str,
+    ) -> Result<super::journal::Batch> {
+        use super::journal::PAGE;
+        let ceiling = cursor.map_or(i64::MAX, |c| c.ceiling.min(i64::MAX as u64) as i64);
         let term = term.trim().to_ascii_lowercase();
         let mut sql = String::from("SELECT * FROM events WHERE id<=?");
-        let mut args = vec![Value::Integer(ceiling as i64)];
+        let mut args = vec![Value::Integer(ceiling)];
         match service {
             "" => {}
             "SQL" => {
@@ -332,7 +351,7 @@ impl Store {
             }
             name => {
                 let Ok(kind) = ordinal(SERVICES, name) else {
-                    return Ok(vec![]);
+                    return Ok((vec![], 0));
                 };
                 sql.push_str(" AND service=?");
                 args.push(self.1.tag("service", kind as i64)?);
@@ -353,7 +372,7 @@ impl Store {
             } else if term.contains(" #") {
                 let (kind, session) = client_parts(term.as_str());
                 let Some(session) = session else {
-                    return Ok(vec![]);
+                    return Ok((vec![], 0));
                 };
                 sql.push_str(" AND client=? AND session=?");
                 args.extend([
@@ -376,16 +395,43 @@ impl Store {
                     }
                 }
                 if conditions.is_empty() {
-                    return Ok(vec![]);
+                    return Ok((vec![], 0));
                 }
                 sql.push_str(&format!(" AND ({})", conditions.join(" OR ")));
             }
         }
-        sql.push_str(" ORDER BY id DESC LIMIT 51");
-        self.0
+        // Read a bounded page of encrypted records. Count only at the start
+        // of a filtered snapshot; subsequent turns reuse its size.
+        let count = if cursor.is_none() && args.len() > 1 {
+            Some(sql.replacen("SELECT *", "SELECT COUNT(*)", 1))
+        } else {
+            None
+        };
+        sql.push_str(" ORDER BY id DESC LIMIT ? OFFSET ?");
+        args.push(Value::Integer((PAGE + 1) as i64));
+        args.push(Value::Integer(
+            cursor.map_or(0, |c| c.skip.min(i64::MAX as usize) as i64),
+        ));
+        let rows = self
+            .0
             .prepare_cached(&sql)?
-            .query_map(rusqlite::params_from_iter(args), |r| self.1.decode(r))?
-            .collect()
+            .query_map(rusqlite::params_from_iter(&args), |r| self.1.decode(r))?
+            .collect::<Result<super::journal::Rows>>()?;
+        let total = if let Some(cursor) = cursor {
+            cursor.total
+        } else if rows.len() <= PAGE {
+            rows.len()
+        } else if let Some(count) = count {
+            self.0
+                .prepare_cached(&count)?
+                .query_row(rusqlite::params_from_iter(&args[..args.len() - 2]), |r| {
+                    r.get(0)
+                })?
+        } else {
+            self.0
+                .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?
+        };
+        Ok((rows, total))
     }
 }
 
@@ -569,6 +615,17 @@ mod tests {
         let first = db.page(None, "SQL", Some(true), "SQL_summary")?;
         assert_eq!(first.len(), 51);
         assert_eq!(first[0].0, 215);
+        for service in ["", "SQL"] {
+            let (_, total) = db.scan(None, service, None, "")?;
+            assert_eq!(total, 215);
+            let cursor = super::super::journal::Cursor {
+                ceiling: 215,
+                skip: 200,
+                total,
+            };
+            let (last, n) = db.scan(Some(cursor), service, None, "")?;
+            assert_eq!((last[0].0, last.len(), n), (15, 15, 215));
+        }
         assert_eq!(
             db.page(Some(first[49].0), "MySQL", None, "codex #71")?[0].0,
             165
@@ -576,6 +633,16 @@ mod tests {
         assert_eq!(db.page(Some(16), "", None, "#1888")?.len(), 15);
         assert!(db.page(None, "Redis", None, "")?.is_empty());
         assert!(db.page(None, "", Some(false), "")?.is_empty());
+        db.append(&sample())?;
+        let window = super::super::journal::Cursor {
+            ceiling: 215,
+            skip: 150,
+            total: 215,
+        };
+        let (snapshot, total) = db.scan(Some(window), "SQL", Some(true), "SQL_summary")?;
+        assert_eq!((snapshot[0].0, total), (65, 215));
+        assert_eq!(db.scan(None, "SQL", Some(true), "SQL_summary")?.1, 216);
+        db.delete(Some(216))?;
         db.delete(Some(215))?;
         assert_eq!(db.page(None, "", None, "工具")?[0].0, 214);
         db.delete(None)?;
@@ -583,7 +650,7 @@ mod tests {
         drop(db);
         let mut db = Store::open(&path)?;
         db.append(&sample())?;
-        assert_eq!(db.page(None, "", None, "")?[0].0, 216);
+        assert_eq!(db.page(None, "", None, "")?[0].0, 217);
         db.0.execute("UPDATE events SET payload=zeroblob(92)", [])?;
         assert!(db.page(None, "", None, "").is_err());
         db.0.pragma_update(None, "user_version", VERSION + 1)?;

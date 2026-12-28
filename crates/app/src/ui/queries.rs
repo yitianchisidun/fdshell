@@ -22,11 +22,19 @@ pub(super) fn tree(
     book: &Book,
     w: &Workspace,
     parent: super::TreeLevel,
+    filter: super::navigation::Filter<'_>,
 ) -> Option<Command> {
     let mut action = None;
-    let entries = book.queries.iter().filter(|q| q.matches(p));
+    let filter = filter.below(l("查询"));
+    let entries = book
+        .queries
+        .iter()
+        .filter(|q| filter.accepts(&q.title) && q.matches(p));
     let count = entries.clone().count();
-    let id = ui.id().with("closed");
+    if filter.active() && count == 0 {
+        return None;
+    }
+    let id = ui.id().with(("closed", filter.0));
     if w.reveal
         .is_some_and(|id| entries.clone().any(|q| q.id == id))
     {
@@ -1282,7 +1290,16 @@ fn editor(
                             if super::database::turn(ui, false, view.page + 1 < pages) {
                                 view.page += 1;
                             }
-                            ui.caption(format!("{} / {}", view.page + 1, pages));
+                            if let Some(to) = super::pager::jump(
+                                ui,
+                                view.page,
+                                super::pager::Total::known(pages),
+                                false,
+                            )
+                            .page
+                            {
+                                view.page = to;
+                            }
                             if super::database::turn(ui, true, view.page > 0) {
                                 view.page -= 1;
                             }

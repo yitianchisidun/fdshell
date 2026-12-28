@@ -6,7 +6,7 @@
     ["audit",256,"操作记录|在线客户端","segments"]
   ],
   "ui/approval.rs": [
-    ["approval",390,"只读|自定义|完整权限","segments"],
+    ["approval",390,"只读|自定义|所有权限","segments"],
     ["approval-time",390,"15 分钟|1 小时|4 小时|8 小时","segments"]
   ],
   "ui/broker/options.rs": [
@@ -18,7 +18,8 @@
     ["topics",284,"主题|消费组|Broker","segments"]
   ],
   "ui/broker/queues/panels.rs": [
-    ["seek",336,"最新|位点|时间","segments"],
+    ["seek",302,"最新|位点|时间","segments"],
+    ["seek-time",302,"5 min|1 h|24 h","preset"],
     ["exchange",360,"direct|topic|fanout|headers","segments"]
   ],
   "ui/broker/settings.rs": [
@@ -26,6 +27,7 @@
     ["transport",235,"TCP|WebSocket","segments"]
   ],
   "ui/connection_form.rs": [
+    ["mcp-access",500,"不开放|只读|所有权限","segments"],
     ["profile",500,"基本连接|安全与权限","segments"],
     ["session",500,"基本连接|会话与订阅|安全与权限","segments"],
     ["rocketmq",500,"Remoting  ·  4.x / 5.x|gRPC  ·  5.x Proxy","segments"],

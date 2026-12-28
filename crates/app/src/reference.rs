@@ -391,7 +391,19 @@ impl Library {
                 crate::ui::page_arrow(ui, false, localize("下一页"))
             })
             .inner;
-        ui.caption(format!("{}–{} / {}", page.start + 1, page.end, count));
+        if let Some(to) = crate::ui::pager::jump(
+            ui,
+            page.start / PAGE_SIZE,
+            crate::ui::pager::Total::known(count.div_ceil(PAGE_SIZE)),
+            false,
+        )
+        .page
+        {
+            self.selected = to * PAGE_SIZE;
+            self.focus = true;
+            self.reveal = true;
+            ui.ctx().request_repaint();
+        }
         let prev = ui
             .add_enabled_ui(page.start > 0, |ui| {
                 crate::ui::page_arrow(ui, true, localize("上一页"))

@@ -1,5 +1,5 @@
 //! One draft owns one cancellable test. A field change drops both task and result.
-use super::{Profile, egui, localize as l, theme::Caption as _};
+use super::{Profile, egui, localize as l};
 use egui::{Ui, vec2};
 use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
@@ -30,12 +30,6 @@ impl Check {
         let picker = self.dm_picker.take();
         self.reset_form();
         self.dm_picker = picker;
-    }
-    pub(super) fn dm_driver(ui: &mut Ui) {
-        crate::ui::theme::disclosure(egui::RichText::new(l("内置驱动 · JDBC 8.1.5.45"))).show(ui, |ui| {
-            ui.caption(l("优先使用本机 Java 17+。缺少时，首次连接会自动准备专用运行时，联网下载约 32 MiB。"));
-            ui.caption(l("离线环境请使用离线安装包，或将运行时压缩包放在程序旁。"));
-        });
     }
     pub(super) fn dm_tls(&mut self, ui: &mut Ui, p: &mut Profile) {
         use crate::files::picker::{self, Pick};

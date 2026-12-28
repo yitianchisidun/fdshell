@@ -10,12 +10,12 @@ use tokio::{
 };
 const JDBC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dm.jar"));
 const BRIDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dm-bridge.jar"));
-// Includes the bounded first-use runtime download. The actual database
+// Includes local extraction and integrity checks. The actual database
 // handshake retains its own independent twenty second deadline.
-pub(crate) const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+pub(crate) const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 const TLS_ERROR: &str = "达梦安全连接失败，请检查加密模式、证书、主机名和登录凭据。";
 const DRIVER: &str = "无法释放内置达梦驱动，请检查本机目录权限和磁盘空间。";
-const JVM: &str = "无法启动达梦运行时，请检查本机 Java 或使用离线安装包。";
+const JVM: &str = "无法启动达梦组件，请修复安装。";
 const IO: &str = "达梦连接中断，请刷新核实操作结果。";
 const DENIED: &str = "达梦操作失败，请检查权限、约束和数据格式。";
 const LARGE: &str = "结果过大，请缩小范围。";
@@ -257,6 +257,15 @@ impl Session {
         reverse: bool,
         term: &str,
     ) -> Result<Vec<String>> {
+        self.schema_page(edge, reverse, term, 0).await
+    }
+    pub(super) async fn schema_page(
+        &mut self,
+        edge: Option<&str>,
+        reverse: bool,
+        term: &str,
+        skip: usize,
+    ) -> Result<Vec<String>> {
         let (cmp, dir) = if reverse { ("<", "DESC") } else { (">", "ASC") };
         let cond = if edge.is_some() {
             format!("AND OWNER {cmp} ?")
@@ -272,7 +281,7 @@ impl Session {
         };
         args.extend(edge);
         let sql = format!(
-            "SELECT OWNER FROM (SELECT OWNER FROM ALL_OBJECTS UNION SELECT USER FROM DUAL UNION SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE='SCH' AND OWNER=USER) D WHERE 1=1 {filter} {cond} ORDER BY OWNER {dir} LIMIT 201"
+            "SELECT OWNER FROM (SELECT OWNER FROM ALL_OBJECTS UNION SELECT USER FROM DUAL UNION SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE='SCH' AND OWNER=USER) D WHERE 1=1 {filter} {cond} ORDER BY OWNER {dir} LIMIT 201 OFFSET {skip}"
         );
         Ok(self
             .rows(&sql, &args)
@@ -286,6 +295,7 @@ impl Session {
         name: String,
         term: &str,
         reverse: bool,
+        skip: i64,
     ) -> Result<Vec<TableMeta>> {
         let (cmp, dir) = if reverse { ("<", "DESC") } else { (">", "ASC") };
         let cond = if !name.is_empty() {
@@ -308,7 +318,7 @@ impl Session {
             args.push(name.as_str());
         }
         let sql = format!(
-            "SELECT TABLE_NAME,COMMENTS,TABLE_TYPE FROM ALL_TAB_COMMENTS WHERE OWNER=? {filter} {cond} ORDER BY TABLE_NAME {dir} LIMIT 101"
+            "SELECT TABLE_NAME,COMMENTS,TABLE_TYPE FROM ALL_TAB_COMMENTS WHERE OWNER=? {filter} {cond} ORDER BY TABLE_NAME {dir} LIMIT 101 OFFSET {skip}"
         );
         self.rows(&sql, &args)
             .await?

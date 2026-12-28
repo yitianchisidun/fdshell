@@ -169,8 +169,8 @@ impl Lab {
                                 p,
                                 b,
                                 crate::ui::TreeLevel::ROOT,
-                                true,
-                                true,
+                                (true, true),
+                                Default::default(),
                                 &mut None,
                             );
                         }
@@ -608,6 +608,124 @@ fn live_catalog_workflow() -> Check {
         PathBuf::from(std::env::var_os("FDSHELL_SQL_UI_DIR").ok_or("output")?).join(&p.driver);
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(seed(&mut p))?;
+    rt.block_on(crate::catalog::verify_paging(&p))?;
     p.protect = true;
     Lab::new(rt, p, root)?.interactions()
+}
+
+#[test]
+#[ignore = "requires an isolated, seeded UI fixture with page_sample ids from 1 to 9000 (MySQL) or 300000 (PostgreSQL)"]
+fn live_seek() -> Check {
+    let mut p = fixture(&std::env::var("FDSHELL_SQL_FIXTURE")?, "LOOP_PORT")?;
+    let pages = match p.driver.as_str() {
+        "postgres" => 1000,
+        "mysql" => 30,
+        _ => return Err("unsupported fixture".into()),
+    };
+    let root =
+        PathBuf::from(std::env::var_os("FDSHELL_SQL_UI_DIR").ok_or("output")?).join(&p.driver);
+    std::fs::create_dir_all(&root)?;
+    p.protect = true;
+    let mut lab = Lab::new(tokio::runtime::Runtime::new()?, p, root)?;
+    lab.wait("page_sample", true)?;
+    lab.click("page_sample", Secondary, 1)?;
+    lab.click(l("打开"), Primary, 0)?;
+    lab.wait("value-1", true)?;
+    lab.snap("first")?;
+    let first = lab
+        .labels
+        .iter()
+        .find(|(s, _)| s.starts_with("1 / "))
+        .ok_or("page indicator")?
+        .0
+        .clone();
+    lab.click(&first, Primary, 1)?;
+    lab.click(l("统计精确总数"), Primary, 0)?;
+    lab.wait(&format!("1 / {pages}"), true)?;
+    lab.snap("count")?;
+    let mut page = 1;
+    for dest in [pages, pages / 2, 1] {
+        lab.click(&format!("{page} / {pages}"), Primary, 1)?;
+        lab.frame(vec![egui::Event::Text(dest.to_string())], None)?;
+        if page == 1 {
+            lab.snap("jump")?;
+        }
+        let start = Instant::now();
+        lab.click(l("跳转"), Primary, 0)?;
+        lab.wait(&format!("{dest} / {pages}"), true)?;
+        let v = lab.app.databases[&lab.p.id]
+            .preview
+            .as_ref()
+            .ok_or("preview")?;
+        assert_eq!(v.index, dest - 1);
+        assert_eq!(v.rows[0][0], ((dest - 1) * 300 + 1).to_string());
+        assert_eq!(v.rows.len(), 300);
+        assert_eq!(v.more, dest < pages);
+        eprintln!(
+            "{} page {} including UI frames {:?}",
+            lab.p.driver,
+            dest,
+            start.elapsed()
+        );
+        lab.snap(&format!("page-{dest}"))?;
+        page = dest;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires 205 zseekNNN tables in a disposable seeded database, with 205 additional visible databases for MySQL"]
+fn live_list_seek() -> Check {
+    let mut p = fixture(&std::env::var("FDSHELL_SQL_FIXTURE")?, "LOOP_PORT")?;
+    let rt = tokio::runtime::Runtime::new()?;
+    let root =
+        PathBuf::from(std::env::var_os("FDSHELL_SQL_UI_DIR").ok_or("output")?).join(&p.driver);
+    std::fs::create_dir_all(&root)?;
+    p.protect = true;
+    if p.driver == "mysql" {
+        rt.block_on(async {
+            use crate::catalog::directory::Cursor;
+            let get = |cursor: Cursor| async {
+                cursor
+                    .fetch(adapter::sql_link(&p, &p.password()?).await?)
+                    .await
+            };
+            let second = get(Cursor::jump(1)).await?;
+            assert!(!second.more && second.index == 1);
+            let first = get(second.step(true).ok_or("previous")?).await?;
+            assert!(first.more && first.index == 0);
+            assert_eq!(
+                get(first.step(false).ok_or("next")?).await?.rows,
+                second.rows
+            );
+            assert!(matches!(
+                get(Cursor::jump(3)).await,
+                Err(crate::catalog::paging::OUT_OF_RANGE)
+            ));
+            Check::Ok(())
+        })?;
+    }
+    let mut lab = Lab::new(rt, p, root)?;
+    lab.wait("1 / ≥2", true)?;
+    lab.click("1 / ≥2", Primary, 1)?;
+    lab.frame(vec![egui::Event::Text("3".into())], None)?;
+    lab.click(l("跳转"), Primary, 0)?;
+    lab.wait("3 / 3", true)?;
+    assert_eq!(
+        lab.app.databases[&lab.p.id]
+            .page
+            .tables
+            .last()
+            .ok_or("last")?
+            .name,
+        "zseek205"
+    );
+    lab.snap("list-last")?;
+    lab.click("3 / 3", Primary, 1)?;
+    lab.frame(vec![egui::Event::Text("1".into())], None)?;
+    lab.click(l("跳转"), Primary, 0)?;
+    lab.wait("visits", true)?;
+    assert_eq!(lab.app.databases[&lab.p.id].page.index, 0);
+    lab.snap("list-first")?;
+    Ok(())
 }

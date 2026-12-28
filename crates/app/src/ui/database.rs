@@ -5,88 +5,103 @@ use crate::ui::theme::Caption as _;
 use eframe::egui::{self, Align, Layout, Rect, Ui, vec2};
 
 use super::cells::{caption, line};
+use super::navigation::Filter;
+use super::pager::{Total, jump};
 // Show only the current bounded metadata page. Expanding a node does no I/O.
 pub(super) fn tree(
     ui: &mut Ui,
     p: &Profile,
     b: &mut Browser,
     depth: super::TreeLevel,
-    selected: bool,
-    hide: bool,
+    (selected, hide): (bool, bool),
+    filter: Filter<'_>,
     query: &mut Option<super::queries::Command>,
 ) -> Option<Option<usize>> {
     let mut choice = None;
     let database = depth.child();
     let group = database.child();
     let title = b.target().database.clone();
+    let id = ui.id().with(("search-db", &title));
+    let mut open = filter.open(ui, id, !b.tree.collapsed);
     ui.horizontal(|ui| {
         database.indent(ui);
-        let hit = super::branch(
-            ui,
-            "sql",
-            &title,
-            "",
-            !b.tree.collapsed,
-            selected && b.preview.is_none(),
-        );
+        let hit = super::branch(ui, "sql", &title, "", open, selected && b.preview.is_none());
         hit.context_menu(|ui| super::studio::db_menu(ui, p, &title, false));
         if hit.clicked() {
             if super::arrow_clicked(&hit) {
-                b.tree.collapsed = !b.tree.collapsed;
+                open = !open;
             } else if super::activate_item(&hit, (p.id, &title)) {
-                b.tree.collapsed = false;
+                open = true;
                 choice = Some(None);
             }
         }
     });
-    if b.tree.collapsed {
+    if filter.active() {
+        filter.set(ui, id, open);
+    } else {
+        b.tree.collapsed = !open;
+    }
+    if !open {
         return choice;
     }
+    let filter = filter.below(&title);
     if p.driver == "postgres" && !b.tree.schemas.is_empty() {
         for i in 0..b.tree.schemas.len() {
             let schema = &b.tree.schemas[i];
             let current = b.tree.schema == *schema;
+            if !(filter.accepts(schema) || current && filter.contents(b)) {
+                continue;
+            }
             if !current && super::navigation::skip_leaf(ui) {
                 continue;
             }
             let schema = schema.clone();
             let schema = &schema;
+            let id = ui.id().with(("search-schema", schema));
+            let mut open = current && filter.open(ui, id, !b.tree.schema_closed);
             ui.push_id(i, |ui| {
                 ui.horizontal(|ui| {
                     group.indent(ui);
-                    let hit = super::branch(
-                        ui,
-                        "folder",
-                        schema,
-                        "",
-                        current && !b.tree.schema_closed,
-                        current,
-                    );
+                    let hit = super::branch(ui, "folder", schema, "", open, current);
                     hit.context_menu(|ui| super::studio::schema_menu(ui, b.target(), schema));
                     if hit.clicked() {
                         if current {
-                            b.tree.schema_closed = !b.tree.schema_closed;
+                            open = !open;
+                            if filter.active() {
+                                filter.set(ui, id, open)
+                            } else {
+                                b.tree.schema_closed = !open;
+                            }
                         } else {
                             super::studio::choose_schema(ui, b.target(), schema);
                         }
                     }
                 })
             });
-            if current && !b.tree.schema_closed {
-                choice = groups(ui, p, b, group.child(), selected, true, query).or(choice);
+            if open {
+                choice = groups(
+                    ui,
+                    p,
+                    b,
+                    group.child(),
+                    (selected, true),
+                    filter.below(schema),
+                    query,
+                )
+                .or(choice);
             }
         }
         return choice;
     }
-    groups(ui, p, b, group, selected, hide, query).or(choice)
+    groups(ui, p, b, group, (selected, hide), filter, query).or(choice)
 }
 fn groups(
     ui: &mut Ui,
     p: &Profile,
     b: &mut Browser,
     group: super::TreeLevel,
-    selected: bool,
-    hide: bool,
+    (selected, hide): (bool, bool),
+    filter: Filter<'_>,
     query: &mut Option<super::queries::Command>,
 ) -> Option<Option<usize>> {
     let title = b.target().database.clone();
@@ -96,17 +111,16 @@ fn groups(
         let (label, icon, open) = if base {
             ("表", "grid", !b.tree.tables_closed)
         } else {
-            (
-                if p.driver == "mysql" && title.eq_ignore_ascii_case("information_schema") {
-                    "系统视图"
-                } else {
-                    "视图"
-                },
-                "view",
-                b.tree.views_open,
-            )
+            (super::navigation::view_label(b), "view", b.tree.views_open)
         };
-        let count = b.page.tables.iter().filter(|t| t.base == base).count();
+        let child = filter.below(l(label));
+        let matches = |t: &crate::catalog::Table| t.base == base && child.table(t);
+        let count = b.page.tables.iter().filter(|t| matches(t)).count();
+        if child.active() && count == 0 {
+            continue;
+        }
+        let id = ui.id().with(("search-kind", &title, base));
+        let open = filter.open(ui, id, open);
         ui.horizontal(|ui| {
             group.indent(ui);
             let hit = super::branch(ui, icon, l(label), &count.to_string(), open, false);
@@ -118,7 +132,9 @@ fn groups(
                 }
             });
             if hit.clicked() {
-                if base {
+                if filter.active() {
+                    filter.set(ui, id, !open);
+                } else if base {
                     b.tree.tables_closed = open;
                 } else {
                     b.tree.views_open = !open;
@@ -128,13 +144,7 @@ fn groups(
         if !open {
             continue;
         }
-        for (i, t) in b
-            .page
-            .tables
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.base == base)
-        {
+        for (i, t) in b.page.tables.iter().enumerate().filter(|(_, t)| matches(t)) {
             if super::navigation::skip_leaf(ui) {
                 continue;
             }
@@ -183,7 +193,7 @@ fn groups(
             });
         }
     }
-    super::studio::routines(ui, b, group);
+    super::studio::routines(ui, b, group, filter);
     choice
 }
 fn row_count(n: u64) -> String {
@@ -739,7 +749,37 @@ impl Desktop {
                         if turn(ui, false, active && v.more && !v.pk.is_empty()) {
                             request = Some(Request::Turn(false));
                         }
-                        ui.caption((v.index + 1).to_string());
+                        let total =
+                            Total::rows(v.index, v.size, v.more, b.total(), b.estimate(&v.table));
+                        if v.pk.is_empty() && v.more {
+                            let label = total.label(v.index);
+                            if b.total().is_none() {
+                                if ui
+                                    .add_enabled(active, super::plain(label))
+                                    .on_hover_text(l("统计精确总数"))
+                                    .clicked()
+                                {
+                                    request = Some(Request::Count);
+                                }
+                            } else {
+                                ui.caption(label)
+                                    .on_hover_text(l(crate::catalog::paging::SINGLE));
+                            }
+                        } else {
+                            let seek = ui
+                                .push_id(("page-jump", p.id, b.scope()), |ui| {
+                                    ui.add_enabled_ui(active, |ui| {
+                                        jump(ui, v.index, total, v.more && b.total().is_none())
+                                    })
+                                    .inner
+                                })
+                                .inner;
+                            if seek.count {
+                                request = Some(Request::Count);
+                            } else if let Some(index) = seek.page {
+                                request = Some(Request::Jump(index));
+                            }
+                        }
                         if turn(ui, true, active && v.index > 0) {
                             request = Some(Request::Turn(true));
                         }
@@ -786,7 +826,20 @@ impl Desktop {
                             if turn(ui, false, active && !filtered && b.page.more) {
                                 request = Some(Request::Next);
                             }
-                            ui.caption((b.page.index + 1).to_string());
+                            if let Some(index) = ui
+                                .add_enabled_ui(active && !filtered, |ui| {
+                                    jump(
+                                        ui,
+                                        b.page.index,
+                                        Total::remote(b.page.index, b.page.more),
+                                        false,
+                                    )
+                                    .page
+                                })
+                                .inner
+                            {
+                                request = Some(Request::JumpList(index));
+                            }
                             if turn(ui, true, active && !filtered && b.page.index > 0) {
                                 request = Some(Request::Prev);
                             }
@@ -837,8 +890,11 @@ pub(super) fn directory(
                 if turn(ui, reverse, next.is_some()) {
                     action = next.map(Browse::Page);
                 }
-                if reverse {
-                    ui.caption((page.index + 1).to_string());
+                if reverse
+                    && let Some(index) =
+                        jump(ui, page.index, Total::remote(page.index, page.more), false).page
+                {
+                    action = Some(Browse::Page(crate::catalog::directory::Cursor::jump(index)));
                 }
             }
         }

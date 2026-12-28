@@ -701,8 +701,8 @@ mod tests {
                         &p,
                         &mut tree,
                         super::super::TreeLevel::ROOT,
-                        false,
-                        true,
+                        (false, true),
+                        Default::default(),
                         &mut None,
                     );
                     if let Some(e) = ui.data(|d| d.get_temp::<Event>(egui::Id::new("db-operation")))

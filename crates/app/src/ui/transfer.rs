@@ -102,9 +102,11 @@ impl Desktop {
             .gap(super::theme::GUTTER)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.set_width(400_f32.min((ui.ctx().content_rect().width() - 52.).max(186.)));
+                super::theme::panel_body(
+                    ui,
+                    (ui.ctx().content_rect().width() - 52.).clamp(186., 400.),
+                );
                 panel_header(ui, None);
-                ui.add_space(6.);
                 egui::ScrollArea::vertical()
                     .max_height(310.)
                     .show(ui, |ui| {
@@ -160,7 +162,7 @@ impl Desktop {
     }
 }
 fn panel_header(ui: &mut Ui, history: Option<(&mut History, &mut Transfer)>) {
-    ui.horizontal(|ui| {
+    super::theme::control_row(ui, |ui| {
         ui.label(super::bold(l("文件传输"), 16.));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if super::close_button(ui).clicked() {
@@ -607,8 +609,7 @@ pub(super) fn status(ui: &mut Ui, state: &mut Transfer, history: &mut History, c
         .width(width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing = egui::vec2(6., 6.);
+            theme::panel_body(ui, width);
             panel_header(ui, Some((history, state)));
             if !state.available()
                 || matches!(

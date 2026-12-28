@@ -8,7 +8,7 @@ use crate::ui::theme::Caption as _;
 use eframe::egui::{self, Ui};
 use std::time::{Duration, Instant};
 
-pub(super) const PAGE: usize = 50;
+pub(super) use crate::mcp::journal::PAGE;
 pub(super) const RESULTS: [&str; 3] = ["全部结果", "成功", "失败"];
 pub(super) fn scope_key(index: usize) -> &'static str {
     index
@@ -51,7 +51,10 @@ pub(super) struct History {
     pub loading: Option<(u64, std::sync::mpsc::Receiver<Option<String>>)>,
     pub loaded: Option<(u64, String)>,
     pub confirm: Option<Option<u64>>,
-    pub anchors: Vec<u64>,
+    pub page: usize,
+    pub total: usize,
+    top: u64,
+    cursor: Option<crate::mcp::journal::Cursor>,
     pub reset: bool,
     pub pending: Option<Reply>,
     pub deleting: bool,
@@ -86,6 +89,24 @@ impl History {
             self.loading = Some((id, db.detail(id)));
         }
     }
+    pub fn seek(&mut self, page: usize) {
+        self.cursor = if page == 0 {
+            None
+        } else {
+            let (ceiling, skip) = if page == self.page + 1 && self.rows.len() > PAGE {
+                (self.rows[PAGE - 1].0.saturating_sub(1), 0)
+            } else {
+                (self.top, page.saturating_mul(PAGE))
+            };
+            Some(crate::mcp::journal::Cursor {
+                ceiling,
+                skip,
+                total: self.total,
+            })
+        };
+        self.page = page;
+        self.invalidate(false);
+    }
     pub fn invalidate(&mut self, search: bool) {
         self.revision = None;
         self.selected = None;
@@ -95,12 +116,17 @@ impl History {
     pub fn refresh(&mut self, ctx: &egui::Context, db: &Journal) {
         if let Some(reply) = &self.pending {
             match reply.try_recv() {
-                Ok(Some(rows)) => {
+                Ok(Some((rows, total))) => {
                     if self.deleting {
                         self.deleting = false;
-                        self.anchors.clear();
-                        self.invalidate(false);
+                        self.seek(0);
                     } else if self.revision.is_some() {
+                        if self.page == 0 {
+                            self.top = rows.first().map_or(0, |r| r.0);
+                        } else if rows.is_empty() {
+                            self.seek(0);
+                        }
+                        self.total = total;
                         self.rows = rows;
                         if self
                             .selected
@@ -130,7 +156,7 @@ impl History {
         }
         let latest = db.revision();
         if let Some(rev) = self.revision {
-            if !self.anchors.is_empty() || rev == latest {
+            if self.page > 0 || rev == latest {
                 return;
             }
             if self
@@ -144,7 +170,7 @@ impl History {
         self.last = Some(Instant::now());
         self.revision = Some(latest);
         self.pending = Some(db.page(
-            self.anchors.last().copied(),
+            self.cursor,
             scope_key(self.filter.scope),
             match self.filter.result {
                 1 => Some(true),
@@ -317,7 +343,12 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(format!("#{}", p.id));
                 ui.label(&p.name);
-                ui.caption(super::approval::ceiling(p));
+                let level = super::approval::level(p);
+                ui.label(level);
+                let detail = super::approval::ceiling(p);
+                if detail != level {
+                    ui.caption(detail);
+                }
             });
         }
         ui.add_space(10.);

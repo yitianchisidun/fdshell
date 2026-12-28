@@ -58,6 +58,8 @@ impl Edge {
         before.chain(keys).chain(extra.take(usize::from(self.pg)))
     }
 }
+pub(crate) const MAX_INDEX: usize = u32::MAX as usize - 1;
+pub(crate) const OUT_OF_RANGE: &str = "该页没有数据，请检查页码或刷新。";
 impl Window {
     pub fn ordered(size: usize, order: Option<Order>) -> Self {
         Self {
@@ -281,8 +283,14 @@ impl Window {
             sql.push_str(&format!(" ORDER BY {}", ordering.join(", ")));
         }
         sql.push_str(&format!(" LIMIT {}", data.size + 1));
-        // A read-only view has no verified unique key. Never reuse this fallback for table browsing.
-        if !data.table.base && self.index != 0 {
+        // Adjacent pages use keyset predicates. Only an explicit random seek (or
+        // a view) uses OFFSET. Never fall back to unordered offsets for base tables.
+        if self.edge.is_none() && self.index != 0 {
+            if self.index > MAX_INDEX
+                || (data.table.base && (data.pk.is_empty() || self.size != data.size))
+            {
+                return Err(FAIL);
+            }
             sql.push_str(&format!(
                 " OFFSET {}",
                 self.index.checked_mul(data.size).ok_or(FAIL)?
@@ -291,6 +299,9 @@ impl Window {
         Ok(())
     }
     pub fn finish(&self, data: &mut Preview) -> Result<()> {
+        if self.edge.is_none() && self.index != 0 && data.rows.is_empty() {
+            return Err(OUT_OF_RANGE);
+        }
         if self.edge.is_some() && data.rows.is_empty() {
             return Err(FAIL);
         }

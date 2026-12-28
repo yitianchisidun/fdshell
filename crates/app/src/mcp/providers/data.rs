@@ -617,7 +617,7 @@ async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String,
     Ok(text)
 }
 async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'static str> {
-    if p.protect {
+    if p.mcp_protected() {
         return Err(INVALID);
     }
     let a = Kind::Update.parse(line).ok_or(INVALID)?;
@@ -665,7 +665,7 @@ async fn string(
     line: &str,
     write: bool,
 ) -> Result<String, &'static str> {
-    if write && p.protect {
+    if write && p.mcp_protected() {
         return Err(INVALID);
     }
     let k = if write { Kind::Set } else { Kind::Get };
@@ -765,6 +765,9 @@ mod tests {
             p.protect = true;
             assert_eq!(t.permitted(&p, &line), t.read_only);
             p.protect = false;
+            p.mcp_read_only = true;
+            assert_eq!(t.permitted(&p, &line), t.read_only);
+            p.mcp_read_only = false;
             assert!(t.permitted(&p, &line));
             assert!(
                 !t.audit_command(&line)

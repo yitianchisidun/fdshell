@@ -1,6 +1,37 @@
 //! Edit a profile draft without mutating the live connection.
 use super::*;
 
+fn mcp_level(ui: &mut Ui, p: &mut Profile) {
+    let ssh = p.driver == "ssh";
+    let locked = !ssh && p.protect;
+    let current = if !p.mcp_access {
+        0
+    } else if p.mcp_protected() {
+        1
+    } else {
+        2
+    };
+    let mut level = current;
+    ui.label(localize("MCP 权限上限"));
+    theme::limited_segments(
+        ui,
+        &mut level,
+        &[localize("不开放"), localize("只读"), localize("所有权限")],
+        if locked { 2 } else { 3 },
+    );
+    if current != level {
+        p.mcp_access = level != 0;
+        // SSH uses protect only for MCP, independent of the interactive terminal.
+        if ssh {
+            p.protect = level != 2;
+        }
+        p.mcp_read_only = !ssh && level == 1;
+    }
+    if locked && !p.mcp_access {
+        ui.caption(localize("只读保护已开启，不能授予写入权限。"));
+    }
+}
+
 impl Desktop {
     pub(super) fn cancel_profile(&mut self) {
         self.draft = None;
@@ -483,7 +514,6 @@ impl Desktop {
                         }
                         if dm {
                             self.check.dm_tls(ui, p);
-                            super::check::Check::dm_driver(ui);
                         } else if p.tls {
                             ui.caption(tr(
                                 z,
@@ -508,11 +538,11 @@ impl Desktop {
                         }
                         ui.separator();
                         if !docker || p.tls {
-                            option(
-                                ui,
-                                tr(z, "允许 MCP 访问", "Allow MCP access"),
-                                &mut p.mcp_access,
-                            );
+                            // Removing local protection must not lift an existing agent limit.
+                            if !ssh && original.protect && !p.protect && p.mcp_access {
+                                p.mcp_read_only = true;
+                            }
+                            mcp_level(ui, p);
                         }
                         if p.mcp_access {
                             if p.tls && matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
@@ -574,8 +604,7 @@ impl Desktop {
                                 });
                             }
                             if ssh {
-                                option(ui, tr(z, "MCP 只读保护", "MCP read-only"), &mut p.protect);
-                                if p.protect {
+                                if p.mcp_protected() {
                                     ui.caption(tr(
                                         z,
                                         "只允许预设查询命令。",
@@ -599,9 +628,9 @@ impl Desktop {
                                         p.driver.as_str(),
                                         "postgres" | "mysql" | "dm"
                                     ) {
-                                        "可授权查看已加载的库列表和摘要。远程查询需开启 TLS。"
+                                        "仅可读取已加载的库或模式名和表数量。远程查询需启用 TLS。"
                                     } else {
-                                        "MCP 仅可查看本地摘要。远程查询需开启 TLS，不影响手动连接。"
+                                        "仅可读取当前 DB 编号和已加载的键数量。远程查询需启用 TLS。"
                                     },
                                 ));
                             } else if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
@@ -612,13 +641,19 @@ impl Desktop {
                                 } else {
                                     "未选择数据库，仅可查看元数据。"
                                 }));
+                            } else if p.mcp_protected() {
+                                ui.caption(localize(if p.protect {
+                                    "只读保护已开启，不能授予写入权限。"
+                                } else {
+                                    "仅限制 MCP，不影响手动操作。"
+                                }));
                             } else if docker {
                                 ui.caption(localize("资源、日志和启停分别授权。"));
-                            } else if p.queue() && !p.protect {
+                            } else if p.queue() {
                                 ui.caption(localize("可单独授权发布消息。"));
-                            } else if p.driver == "mqtt" && !p.protect {
+                            } else if p.driver == "mqtt" {
                                 ui.caption(localize("可授权订阅与发布。"));
-                            } else if !p.protect {
+                            } else {
                                 ui.colored_label(
                                     ui.visuals().warn_fg_color,
                                     tr(
@@ -627,8 +662,6 @@ impl Desktop {
                                         "Reads and conditional updates may be approved.",
                                     ),
                                 );
-                            } else {
-                                ui.caption(tr(z, "仅可授权查询。", "Only reads may be approved."));
                             }
                         }
                     }
@@ -798,4 +831,43 @@ impl Desktop {
             self.cancel_profile();
         }
     }
+}
+
+#[test]
+fn connection_mcp_roles_are_independent_of_manual_writes() -> Result<(), Box<dyn std::error::Error>>
+{
+    use super::ops_lab::{click, scene};
+    let ctx = scene();
+    theme::reduce_motion(&ctx, true);
+    for driver in [
+        "ssh", "mysql", "postgres", "dm", "redis", "mqtt", "kafka", "rocketmq", "rabbitmq",
+        "docker",
+    ] {
+        let mut p = Profile::new(driver);
+        p.tls = true;
+        if matches!(driver, "mysql" | "postgres" | "dm") {
+            p.database = "demo".into();
+        }
+        if driver != "ssh" {
+            p.protect = true;
+            click(&ctx, localize("所有权限"), |ui| mcp_level(ui, &mut p))?;
+            assert!(!p.mcp_access && p.protect);
+            p.protect = false;
+        }
+        for (label, expected) in [("只读", 1), ("所有权限", 2), ("只读", 1), ("不开放", 0)]
+        {
+            click(&ctx, localize(label), |ui| mcp_level(ui, &mut p))?;
+            assert!(driver == "ssh" || !p.protect);
+            assert_eq!(p.mcp_access, expected != 0, "{driver} {label}");
+            let saved: Profile = serde_json::from_slice(&serde_json::to_vec(&p)?)?;
+            let choices = crate::mcp::consent::options(&saved);
+            assert_eq!(choices.is_empty(), expected == 0, "{driver} {label}");
+            assert_eq!(
+                choices.iter().any(|s| !s.read()),
+                expected == 2,
+                "{driver} {label}"
+            );
+        }
+    }
+    Ok(())
 }

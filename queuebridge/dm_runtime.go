@@ -1,24 +1,19 @@
-// The only downloadable executable component is pinned at build time. Never
-// accept a URL, digest, account or destination from a database profile.
+// DM provisioning uses only the pinned local image. Profiles cannot provide paths or URLs.
 package main
 
 import (
 	"archive/zip"
-	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 //go:embed dm_runtime.json
@@ -35,18 +30,15 @@ func dmRuntime(q request) result {
 	if err != nil || q.Op != "prepare" || !filepath.IsAbs(q.Local) || json.Unmarshal(dmManifest, &img) != nil {
 		return result{Error: "local"}
 	}
-	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, CheckRedirect: releaseRedirect, Timeout: 2 * time.Minute}
 	dir := filepath.Join(cache, "fdshell", "drivers")
-	java, problem := img.prepare(client, dir, q.Local)
+	java, problem := img.prepare(dir, q.Local)
 	if problem != "" {
 		return result{Error: problem}
 	}
 	return result{Items: []item{{Name: java}}}
 }
 
-func (img dmImage) prepare(client *http.Client, dir, bundle string) (string, string) {
+func (img dmImage) prepare(dir, bundle string) (string, string) {
 	root := filepath.Join(dir, "jre-"+img.Tree[:16])
 	java := filepath.Join(root, "bin", "java.exe")
 	if img.valid(root) {
@@ -60,7 +52,7 @@ func (img dmImage) prepare(client *http.Client, dir, bundle string) (string, str
 		return "", "local"
 	}
 	defer os.RemoveAll(tmp)
-	file, problem := img.archive(client, tmp, []string{bundle, dir})
+	file, problem := img.archive(bundle, dir)
 	if problem != "" {
 		return "", problem
 	}
@@ -81,7 +73,7 @@ func (img dmImage) prepare(client *http.Client, dir, bundle string) (string, str
 	return java, ""
 }
 
-func (img dmImage) archive(client *http.Client, tmp string, folders []string) (string, string) {
+func (img dmImage) archive(folders ...string) (string, string) {
 	for _, folder := range folders {
 		path := filepath.Join(folder, img.File)
 		if info, err := os.Lstat(path); err == nil {
@@ -93,35 +85,7 @@ func (img dmImage) archive(client *http.Client, tmp string, folders []string) (s
 			return "", "local"
 		}
 	}
-	response, err := webAsset(
-		context.Background(),
-		client,
-		img.Tag,
-		img.File,
-		http.MethodGet,
-	)
-	if err != nil {
-		return "", "network"
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", "network"
-	}
-	if response.ContentLength >= 0 && response.ContentLength != img.Size {
-		return "", "digest"
-	}
-	file, err := os.CreateTemp(tmp, "runtime-*.zip")
-	if err != nil {
-		return "", "local"
-	}
-	size, copyErr := io.Copy(file, io.LimitReader(response.Body, img.Size+1))
-	if err = file.Close(); err != nil || copyErr != nil {
-		return "", "network"
-	}
-	if size != img.Size {
-		return "", "digest"
-	}
-	return file.Name(), ""
+	return "", "missing"
 }
 
 func (img dmImage) extract(path, root string) bool {
@@ -200,13 +164,14 @@ func (img dmImage) valid(root string) bool {
 	}
 	sort.Strings(names)
 	tree := sha256.New()
+	buf := make([]byte, 64<<10)
 	for _, name := range names {
 		f, err := os.Open(filepath.Join(root, name))
 		if err != nil {
 			return false
 		}
 		hash := sha256.New()
-		_, err = io.Copy(hash, io.LimitReader(f, (160<<20)+1))
+		_, err = io.CopyBuffer(hash, io.LimitReader(f, (160<<20)+1), buf)
 		if f.Close() != nil || err != nil {
 			return false
 		}

@@ -109,7 +109,8 @@ impl Client {
             .db
             .page(None, "", None, String::new())
             .recv_timeout(Duration::from_secs(3))?
-            .ok_or("audit")?;
+            .ok_or("audit")?
+            .0;
         assert!(
             rows.iter().any(|(_, r)| r.target == Some(target)
                 && r.command == Some(command)
@@ -313,7 +314,22 @@ async fn dm_calls(link: &mut crate::catalog::Link, table: &str, p: &Profile) -> 
                 true,
             )
             .await?;
-        assert!(!output.is_empty() && !output.contains(&p.user));
+        // The fixture's authorized schema has the same name as the login.
+        // Check the exact projection, not a substring of an identifier.
+        if command == "databases" {
+            let mut listing = p.clone();
+            listing.database.clear();
+            let db = adapter::sql_link(&listing, &p.password()?).await?;
+            let page = crate::catalog::directory::Cursor::default()
+                .fetch(db)
+                .await?;
+            let expected = page.rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>();
+            assert!(expected.contains(&p.database.as_str()));
+            assert!(output.lines().eq(expected));
+        } else {
+            assert!(!output.is_empty() && !output.contains(&p.user));
+        }
+        assert!(!output.contains(p.password()?.as_str()));
         c.audited(
             &format!("fdshell_sql_inspect({command})"),
             p.id,

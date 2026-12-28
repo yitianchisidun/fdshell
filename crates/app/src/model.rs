@@ -54,6 +54,9 @@ pub(crate) struct Profile {
     pub protect: bool,
     #[serde(default)]
     pub mcp_access: bool,
+    // Additional ceiling for agents. Old profiles keep their existing policy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp_read_only: bool,
     // Accept old vaults, never re-enable or persist local command recording.
     #[serde(default, rename = "audit_commands", skip_serializing)]
     _legacy_audit: bool,
@@ -145,6 +148,7 @@ impl Profile {
             mqtt: (driver == "mqtt").then(Box::default),
             protect: true,
             mcp_access: false,
+            mcp_read_only: false,
             _legacy_audit: false,
             saved_password: None,
         }
@@ -404,6 +408,10 @@ impl Profile {
             .find(|svc| svc.id == self.driver)
             .map_or("?", |s| s.label)
     }
+    pub fn mcp_protected(&self) -> bool {
+        self.protect || self.mcp_read_only
+    }
+
     pub fn queue(&self) -> bool {
         self.category() == Category::Queue
     }
@@ -756,6 +764,7 @@ impl Book {
         }
         let mut copy = self.profiles.iter().find(|p| p.id == id)?.clone();
         copy.mcp_access = false;
+        copy.mcp_read_only = false;
         if let Some(m) = &mut copy.mqtt {
             m.client.clear();
             m.clean = true;

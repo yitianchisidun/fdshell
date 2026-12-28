@@ -155,7 +155,7 @@ impl Action {
         let both = |key| Binding::chord(true, true, key);
         match self {
             Library => ("library", "速查库", Binding::DoubleShift),
-            Connections => ("connections", "搜索连接", ctrl(Key::K)),
+            Connections => ("connections", "搜索连接和对象", ctrl(Key::K)),
             Settings => ("settings", "打开设置", ctrl(Key::Comma)),
             Theme => ("theme", "切换主题", both(Key::D)),
             Find => ("find", "查找", ctrl(Key::F)),

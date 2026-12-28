@@ -467,6 +467,9 @@ pub(crate) enum Request {
     Next,
     Open(usize),
     Turn(bool),
+    Jump(usize),
+    JumpList(usize),
+    Count,
     Resize(usize),
     Sort((usize, Option<bool>)),
 }
@@ -479,6 +482,7 @@ enum Task {
         term: String,
         schema: String,
     },
+    Count(Table),
     Preview(Table, Window),
     Query(Box<Plan>),
 }
@@ -500,6 +504,26 @@ impl Task {
                 let list = link.list_in(index, anchor, reverse, &term, &schema).await?;
                 Ok(Data::Tables(list, schema, names))
             }
+            Self::Count(table) => {
+                let data = link
+                    .execute(Plan::Table(Select {
+                        explain: false,
+                        count: true,
+                        filter: None,
+                        table,
+                        columns: Vec::new(),
+                        order: None,
+                        limit: 1,
+                    }))
+                    .await?;
+                let n = data
+                    .rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .and_then(|n| n.parse().ok())
+                    .ok_or(FAIL)?;
+                Ok(Data::Count(n))
+            }
             Self::Preview(table, w) => link
                 .preview(table, w, None)
                 .await
@@ -510,6 +534,7 @@ impl Task {
     }
 }
 enum Data {
+    Count(u64),
     Tables(List, String, Option<Vec<String>>),
     Values(Box<Preview>),
 }
@@ -561,6 +586,7 @@ pub(crate) struct Browser {
     pub reply: Option<(u64, Result<Preview>)>,
     pub operation: &'static str,
     current_slot: Option<u64>,
+    totals: std::collections::BTreeMap<u64, u64>,
     pub(crate) reload_prompt: Option<u64>,
     created: Instant,
     invalidated: std::collections::BTreeSet<u64>,
@@ -599,6 +625,7 @@ impl Browser {
             reply: None,
             operation: "读取表清单",
             current_slot: None,
+            totals: Default::default(),
             reload_prompt: None,
             created: Instant::now(),
             invalidated: Default::default(),
@@ -767,6 +794,9 @@ impl Browser {
                     })
             })
             .collect();
+        for id in &ids {
+            self.totals.remove(id);
+        }
         self.invalidated.extend(ids);
     }
     pub fn refresh_invalidated(&mut self, rt: &Runtime, ctx: &egui::Context) {
@@ -778,7 +808,19 @@ impl Browser {
             self.browse(&self.target.clone(), Request::Reload, rt, ctx);
         }
     }
+    pub fn total(&self) -> Option<u64> {
+        self.totals.get(&self.current_slot?).copied()
+    }
+    pub fn estimate(&self, table: &Table) -> Option<u64> {
+        let n = self
+            .page
+            .tables
+            .iter()
+            .position(|t| t.name == table.name && t.schema == table.schema)?;
+        self.page.stats.get(n)?.rows
+    }
     pub fn close(&mut self, id: u64) {
+        self.totals.remove(&id);
         self.invalidated.remove(&id);
         if self.current_slot == Some(id) {
             self.focus(None);
@@ -869,6 +911,8 @@ impl Browser {
                 | Request::ConfirmReload(_)
                 | Request::Resize(_)
                 | Request::Turn(_)
+                | Request::Jump(_)
+                | Request::Count
                 | Request::Sort(_)
         ) {
             self.slot()
@@ -889,6 +933,7 @@ impl Browser {
             }
             return;
         }
+        let recount = matches!(req, Request::Reload | Request::ConfirmReload(_));
         let mut query = None;
         let task = match req {
             Request::Query(id, plan) => {
@@ -936,6 +981,33 @@ impl Browser {
                 let order = paging::Order::by(v, col, direction);
                 Task::Preview(v.table.clone(), Window::ordered(v.size, order))
             }
+            Request::Count => {
+                let Some(v) = &self.preview else { return };
+                Task::Count(v.table.clone())
+            }
+            Request::Jump(index) => {
+                let Some(v) = &self.preview else { return };
+                if v.index == index
+                    || v.pk.is_empty()
+                    || index.checked_mul(v.size).is_none()
+                    || index > paging::MAX_INDEX
+                {
+                    return;
+                }
+                let adjacent = index.abs_diff(v.index) == 1;
+                let reverse = index < v.index;
+                let jump = if adjacent {
+                    match &self.bounds {
+                        Some(edges) => edges[usize::from(reverse)].clone(),
+                        None => Window::from_page(v, reverse),
+                    }
+                } else {
+                    None
+                };
+                let mut window = jump.unwrap_or_else(|| Window::ordered(v.size, v.order.clone()));
+                window.index = index;
+                Task::Preview(v.table.clone(), window)
+            }
             Request::Turn(reverse) => {
                 let Some(v) = self.preview.as_ref() else {
                     return;
@@ -967,6 +1039,13 @@ impl Browser {
                     Request::Next if self.page.more && self.current == term => {
                         (self.page.index + 1, self.page.tables.last(), false)
                     }
+                    Request::JumpList(n)
+                        if n != self.page.index
+                            && self.current == term
+                            && n <= paging::MAX_INDEX =>
+                    {
+                        (n, None, false)
+                    }
                     Request::Refresh | Request::Schema(_) => (0, None, false),
                     _ => return,
                 };
@@ -983,9 +1062,14 @@ impl Browser {
                 }
             }
         };
+        if recount && let Some(id) = refreshing {
+            self.totals.remove(&id);
+        }
         let lease = self.lease(false);
         self.operation = if query.is_some() {
             "执行只读查询"
+        } else if matches!(task, Task::Count(_)) {
+            "统计总行数"
         } else if matches!(task, Task::List { .. }) {
             "读取表清单"
         } else {
@@ -1090,7 +1174,7 @@ impl Browser {
                     self.link = Some(link);
                     match out {
                         Ok(Data::Values(v)) => Ok(*v),
-                        Ok(Data::Tables(..)) => Err(FAIL),
+                        Ok(Data::Tables(..) | Data::Count(_)) => Err(FAIL),
                         Err(e) => Err(e),
                     }
                 }
@@ -1105,6 +1189,13 @@ impl Browser {
                 self.link = Some(link);
                 let mut opened = None;
                 match out {
+                    Ok(Data::Count(total)) => {
+                        if let Some(slot) = refreshing
+                            && self.table(slot).is_some()
+                        {
+                            self.totals.insert(slot, total);
+                        }
+                    }
                     Ok(Data::Tables(list, schema, names)) => {
                         if let Some(names) = names {
                             self.tree.schemas = names;
@@ -1121,7 +1212,16 @@ impl Browser {
                     Ok(Data::Values(data)) => {
                         // A tab closed during a refresh must never be resurrected.
                         if refreshing.is_none_or(|id| self.table(id).is_some()) {
+                            let end = (data.index * data.size + data.rows.len()) as u64;
+                            let last = !data.more;
                             self.display(*data);
+                            if let Some(slot) = self.slot() {
+                                if last {
+                                    self.totals.insert(slot, end);
+                                } else if self.total().is_some_and(|n| n <= end) {
+                                    self.totals.remove(&slot);
+                                }
+                            }
                             if append && let Err(msg) = self.append_row(&self.target.clone()) {
                                 self.note = Some(msg);
                             }
@@ -1178,7 +1278,7 @@ macro_rules! pg_list {($direction:literal,$op:literal)=>{concat!(
         AND (t.table_schema::text COLLATE \"C\",t.table_name::text COLLATE \"C\") ",$op," ($1::text,$2::text)
         AND ($4::text='' OR t.table_schema=$4::name)
         AND ($3::text='' OR strpos(lower(t.table_schema||'.'||t.table_name||' '||coalesce(left(d.description,256),'')),lower($3))>0)
-        ORDER BY ns ",$direction,", name ",$direction," LIMIT 101
+        ORDER BY ns ",$direction,", name ",$direction," LIMIT 101 OFFSET $5
      ) p LEFT JOIN pg_catalog.pg_class toast ON toast.oid=p.reltoastrelid
      ORDER BY p.ns ",$direction,",p.name ",$direction
 )}}
@@ -1195,7 +1295,7 @@ macro_rules! my_list {($direction:literal,$op:literal)=>{concat!(
         SELECT TABLE_SCHEMA AS db,TABLE_NAME AS name,COALESCE(LEFT(TABLE_COMMENT,256),'') AS note,TABLE_TYPE AS kind
         FROM information_schema.tables WHERE TABLE_SCHEMA=DATABASE() AND CAST(TABLE_NAME AS BINARY) ",$op," CAST(? AS BINARY)
         AND (?='' OR LOCATE(LOWER(?),LOWER(CONCAT(TABLE_SCHEMA,'.',TABLE_NAME,' ',COALESCE(LEFT(TABLE_COMMENT,256),''))))>0)
-        ORDER BY CAST(TABLE_NAME AS BINARY) ",$direction," LIMIT 101
+        ORDER BY CAST(TABLE_NAME AS BINARY) ",$direction," LIMIT 101 OFFSET ?
      ) p STRAIGHT_JOIN information_schema.tables s
      ON s.TABLE_SCHEMA=p.db AND s.TABLE_NAME=p.name AND CAST(s.TABLE_NAME AS BINARY)=CAST(p.name AS BINARY)
      ORDER BY CAST(p.name AS BINARY) ",$direction
@@ -1283,10 +1383,15 @@ impl Link {
         term: &str,
         scope: &str,
     ) -> Result<List> {
+        let skip = if anchor.is_none() && !reverse {
+            i64::try_from(index.checked_mul(LIMIT).ok_or(FAIL)?).map_err(|_| FAIL)?
+        } else {
+            0
+        };
         let (schema, name) = anchor.unwrap_or_default();
         let pg = matches!(self, Self::Pg(_));
         let rows = match self {
-            Self::Dm(c) => c.tables(name, term, reverse).await?,
+            Self::Dm(c) => c.tables(name, term, reverse, skip).await?,
             Self::Pg(c) => sqlx::query_as::<_, TableMeta>(if reverse {
                 pg_list!("DESC", "<")
             } else {
@@ -1296,6 +1401,7 @@ impl Link {
             .bind(name)
             .bind(term)
             .bind(scope)
+            .bind(skip)
             .fetch_all(c)
             .await
             .map_err(|e| catalog_error(&e))?,
@@ -1307,12 +1413,13 @@ impl Link {
             .bind(name)
             .bind(term)
             .bind(term)
+            .bind(skip)
             .fetch_all(c)
             .await
             .map_err(|e| catalog_error(&e))?,
         };
         if index > 0 && rows.is_empty() {
-            return Err(READ);
+            return Err(if skip > 0 { paging::OUT_OF_RANGE } else { READ });
         }
         metadata(rows, pg, reverse, index)
     }
@@ -1780,6 +1887,41 @@ impl Link {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) async fn verify_paging(p: &Profile) -> Result<()> {
+    let mut link = crate::adapter::sql_link(p, &p.password()?).await?;
+    let page = link.list_in(0, None, false, "visits", "").await?;
+    let table = page
+        .tables
+        .iter()
+        .find(|t| t.name == "visits")
+        .ok_or(FAIL)?
+        .clone();
+    let Data::Count(n) = Task::Count(table.clone()).read(&mut link).await? else {
+        return Err(FAIL);
+    };
+    assert_eq!(n, 2);
+    let mut w = Window::first(1);
+    w.index = 1;
+    let last = link.preview(table.clone(), w.clone(), None).await?;
+    assert_eq!(last.rows[0][0], "2");
+    assert!(!last.more);
+    let previous = Window::from_page(&last, true).ok_or(FAIL)?;
+    let first = link.preview(table.clone(), previous, None).await?;
+    assert_eq!(first.rows[0][0], "1");
+    assert!(first.more);
+    w = Window::ordered(1, paging::Order::by(&first, 0, Some(true)));
+    w.index = 1;
+    let desc = link.preview(table.clone(), w.clone(), None).await?;
+    assert_eq!(desc.rows[0][0], "1");
+    w.index = 2;
+    assert!(matches!(
+        link.preview(table, w, None).await,
+        Err(paging::OUT_OF_RANGE)
+    ));
+    Ok(())
 }
 
 #[cfg(test)]

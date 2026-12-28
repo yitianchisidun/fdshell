@@ -62,7 +62,7 @@ impl Scope {
             Self::QueueBrowse => "浏览队列资源",
             Self::QueueRead => "读取消息",
             Self::Requeue => "取出并重新入队",
-            Self::Snapshot => "桌面摘要",
+            Self::Snapshot => "读取已加载的连接信息",
             Self::Directory => "读取已加载的库名或模式名",
             Self::Inspect => "连接诊断",
             Self::Query => "查询数据",
@@ -128,7 +128,7 @@ pub fn options(p: &crate::Profile) -> Vec<Scope> {
             all.extend(t.presets().map(Scope::Command));
         }
         if let Some(s) = scope(t, "")
-            && (s.read() || !p.protect)
+            && (s.read() || !p.mcp_protected())
             && !all.contains(&s)
         {
             all.push(s);

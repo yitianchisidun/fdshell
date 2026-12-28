@@ -534,7 +534,12 @@ pub(super) fn track_face(ui: &Ui, slot: Rect) -> Rect {
     slot.shrink(track_gap(ui).min(choice_radius(slot) * 0.9))
 }
 
-fn selector_row(ui: &mut Ui, width: f32, count: usize) -> impl Fn(usize) -> (Rect, Response) + '_ {
+fn selector_row(
+    ui: &mut Ui,
+    width: f32,
+    count: usize,
+    enabled: usize,
+) -> impl Fn(usize) -> (Rect, Response) + '_ {
     let (slot, hit) = ui.allocate_exact_size(vec2(width, TRACK_HEIGHT), egui::Sense::hover());
     let track = track_bounds(ui, slot);
     let fill = if glass::enabled(ui.ctx()) {
@@ -553,7 +558,15 @@ fn selector_row(ui: &mut Ui, width: f32, count: usize) -> impl Fn(usize) -> (Rec
         let face = track_face(ui, r);
         (
             face,
-            ui.interact(r, hit.id.with(i), egui::Sense::click_and_drag()),
+            ui.interact(
+                r,
+                hit.id.with(i),
+                if i < enabled {
+                    egui::Sense::click_and_drag()
+                } else {
+                    egui::Sense::hover()
+                },
+            ),
         )
     }
 }
@@ -561,7 +574,14 @@ fn selector_row(ui: &mut Ui, width: f32, count: usize) -> impl Fn(usize) -> (Rec
 /// Preserve a single baseline. When localized titles cannot fit, use a menu
 /// with the same choices instead of wrapping controls or clipping neighbors.
 pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
-    if labels.is_empty() {
+    limited_segments(ui, current, labels, labels.len());
+}
+
+/// Keep unavailable trailing options visible, including in the compact menu.
+/// They never participate in pointer capture, keyboard focus or drag commits.
+pub(super) fn limited_segments(ui: &mut Ui, current: &mut usize, labels: &[&str], enabled: usize) {
+    let enabled = enabled.min(labels.len());
+    if enabled == 0 {
         return;
     }
     let width = ui.available_width();
@@ -588,19 +608,23 @@ pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
                 .selected_text(labels.get(*current).copied().unwrap_or_default())
                 .show_ui(ui, |ui| {
                     for (i, &label) in labels.iter().enumerate() {
-                        choice(ui, current, i, label);
+                        if i < enabled {
+                            choice(ui, current, i, label);
+                        } else {
+                            ui.add_enabled_ui(false, |ui| choice(ui, current, i, label));
+                        }
                     }
                 });
         });
         return;
     }
     let cells: Vec<_> = (0..labels.len())
-        .map(selector_row(ui, width, labels.len()))
+        .map(selector_row(ui, width, labels.len(), enabled))
         .collect();
-    let moving = material::thumb(ui, &cells, current);
+    let moving = material::thumb(ui, &cells[..enabled], current);
     for (i, ((rect, mut hit), &label)) in cells.into_iter().zip(labels).enumerate() {
         let selected = *current == i;
-        if !selected && !moving {
+        if i < enabled && !selected && !moving {
             surface(ui, rect, &hit, None, false, choice_radius(rect));
         } else if hit.has_focus() {
             focus(ui, rect, choice_radius(rect));
@@ -612,7 +636,9 @@ pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
             egui::Align2::CENTER_CENTER,
             label,
             font.clone(),
-            if selected && glass::enabled(ui.ctx()) {
+            if i >= enabled {
+                ui.visuals().weak_text_color()
+            } else if selected && glass::enabled(ui.ctx()) {
                 palette.primary
             } else if selected {
                 palette.heading
@@ -620,7 +646,7 @@ pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
                 palette.segment_label
             },
         );
-        if hit.clicked() && !selected {
+        if i < enabled && hit.clicked() && !selected {
             *current = i;
             hit.mark_changed();
             ui.ctx().request_repaint();
@@ -628,12 +654,14 @@ pub fn segments(ui: &mut Ui, current: &mut usize, labels: &[&str]) {
         hit.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::SelectableLabel,
-                ui.is_enabled(),
+                i < enabled && ui.is_enabled(),
                 *current == i,
                 label,
             )
         });
-        hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if i < enabled {
+            hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
     }
     if moving && glass::enabled(ui.ctx()) {
         glass::segment_end(ui);
@@ -657,7 +685,7 @@ pub fn presets<const N: usize>(
     if N == 0 || width < 8. {
         return None;
     }
-    let cells = std::array::from_fn::<_, N, _>(selector_row(ui, width, N));
+    let cells = std::array::from_fn::<_, N, _>(selector_row(ui, width, N, N));
     let mut value = selected.unwrap_or(usize::MAX);
     let moving = material::thumb(ui, &cells, &mut value);
     let mut committed = (value < N && selected != Some(value)).then_some(value);
@@ -910,6 +938,24 @@ pub fn choice<T: PartialEq>(
     hit
 }
 
+/// Reserve a row before measuring text. Otherwise an early label is centred
+/// in the menu's shorter interaction slot even when a later control is taller.
+pub(crate) fn control_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), CONTROL),
+        egui::Layout::left_to_right(egui::Align::Center),
+        contents,
+    );
+}
+
+/// Command menus can have zero vertical spacing. A form needs a gutter,
+/// including when its trigger happens to live inside a toolbar or menu.
+pub(crate) fn panel_body(ui: &mut Ui, width: f32) {
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing = vec2(GUTTER, GUTTER);
+    ui.spacing_mut().interact_size.y = 24.;
+}
+
 /// Place the padded frame inside the viewport and choose the vertical
 /// side independently. A narrow window must not push it over the trigger.
 pub(crate) fn anchored_panel<'a>(
@@ -919,7 +965,8 @@ pub(crate) fn anchored_panel<'a>(
     width: f32,
 ) -> egui::Popup<'a> {
     let screen = ui.ctx().content_rect();
-    let outer = width + 28.;
+    let frame = popup(ui).inner_margin(14);
+    let outer = width + frame.total_margin().sum().x;
     let left = screen.left() + 10.;
     let x = trigger
         .left()
@@ -931,7 +978,7 @@ pub(crate) fn anchored_panel<'a>(
     .align(egui::RectAlign::BOTTOM_START)
     .align_alternatives(&[egui::RectAlign::TOP_START])
     .layout(egui::Layout::top_down(egui::Align::Min))
-    .frame(popup(ui).inner_margin(14))
+    .frame(frame)
     .gap(6.)
     .width(outer)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

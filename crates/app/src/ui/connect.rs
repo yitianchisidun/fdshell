@@ -173,14 +173,19 @@ pub(super) enum Intent {
 pub(crate) struct Access {
     prompt: Option<(Intent, &'static str)>,
     pending: Option<Intent>,
+    // Only transitions into a database replace the body. Paging the same picker keeps its rows.
+    opening: Option<std::time::Instant>,
+    from_picker: bool,
     workspace: Option<String>,
     pub(crate) cursor: crate::catalog::directory::Cursor,
 }
 
 impl Access {
     pub(crate) fn complete(&mut self, error: Option<&'static str>) {
+        self.opening = None;
         if let Some(action) = self.pending.take()
             && let Some(reason) = error
+            && reason != crate::catalog::paging::OUT_OF_RANGE
         {
             self.prompt = Some((action, reason));
         }
@@ -189,6 +194,7 @@ impl Access {
         self.prompt.is_some()
     }
     pub(super) fn cancelled(&mut self) {
+        self.opening = None;
         self.pending = None;
     }
 }
@@ -246,6 +252,7 @@ impl Desktop {
         }
         self.notice.clear();
         self.check.access.pending = Some(intent);
+        self.check.access.opening = None;
         if p.driver == "redis" && intent == Intent::Browse {
             self.browse_keys(ctx, p, crate::keys::directory::Request::Start);
         } else {
@@ -257,6 +264,7 @@ impl Desktop {
                     return;
                 };
                 p.database = name;
+                self.check.access.opening = Some(std::time::Instant::now());
             }
             self.start(ctx, p, false);
         }
@@ -356,15 +364,54 @@ impl Desktop {
             self.notice = err.into();
             return;
         }
-        if let Some(page) = self.db_lists.get_mut(&p.id) {
-            page.visible = true;
+        // Reuse the metadata the tree has already fetched, with the same target and
+        // saved credentials. Do not replace a one-shot login or a dirty table.
+        let key = (p.id, name.clone());
+        if self.selected == Some(p.id)
+            && self.secret.is_empty()
+            && p.has_password()
+            && self.studio.trees.get(&key).is_some_and(|b| {
+                b.available()
+                    && b.target().same_target(&next)
+                    && b.page.index == 0
+                    && b.current.is_empty()
+                    && !b.has_changes()
+            })
+            && let Some(mut b) = self.studio.trees.remove(&key)
+        {
+            self.remember_tree(p.id);
+            self.detach_database(p.id);
+            b.tree.collapsed = false;
+            self.databases.insert(p.id, b);
+            if let Some(page) = self.db_lists.get_mut(&p.id) {
+                page.visible = false;
+            }
+            ctx.request_repaint();
+            return;
         }
+        self.check.access.from_picker = false;
         self.check.access.workspace = Some(name);
         self.request_access(ctx, p.clone(), Intent::Browse);
     }
     pub(super) fn database_index(&mut self, ui: &mut Ui, p: &Profile) {
         let busy = self.probe.is_some();
-        if busy && !self.db_lists.contains_key(&p.id) {
+        let page = self.db_lists.get(&p.id).map(|p| p.visible);
+        let opening = self.check.access.opening;
+        if busy
+            && self.check.access.from_picker
+            && let Some(since) = opening
+            && page == Some(true)
+            && let Some(wait) = std::time::Duration::from_millis(110).checked_sub(since.elapsed())
+            && let Some(list) = self.db_lists.get_mut(&p.id)
+        {
+            // During the grace interval paint the existing picker without changing toolbar,
+            // focus or scroll position. A completed fast request skips the skeleton entirely.
+            ui.ctx().request_repaint_after(wait);
+            super::hold_content(ui);
+            super::database::directory(ui, p, list, false);
+            return;
+        }
+        if busy && (opening.is_some() || page.is_none()) {
             if super::loading_content(ui, true) {
                 self.probe = None;
                 self.check.access.cancelled();
@@ -382,7 +429,10 @@ impl Desktop {
                     super::database::Browse::Edit => {
                         self.connection_action(ui.ctx(), p.id, tabs::Action::Edit)
                     }
-                    super::database::Browse::Open(name) => self.browse_database(ui.ctx(), p, name),
+                    super::database::Browse::Open(name) => {
+                        self.browse_database(ui.ctx(), p, name);
+                        self.check.access.from_picker = self.check.access.opening.is_some();
+                    }
                     super::database::Browse::Page(cursor) => {
                         self.check.access.cursor = cursor;
                         self.check.access.workspace = None;
@@ -545,7 +595,7 @@ mod tests {
             assert!(
                 locate(
                     &updated,
-                    l("可授权查看已加载的库列表和摘要。远程查询需开启 TLS。")
+                    l("仅可读取已加载的库或模式名和表数量。远程查询需启用 TLS。")
                 )
                 .is_some()
             );

@@ -110,8 +110,20 @@ struct Tree<'a> {
     hashes: &'a BTreeSet<String>,
     active: Option<&'a str>,
     chosen: Option<String>,
+    filter: super::navigation::Filter<'a>,
 }
 impl Tree<'_> {
+    fn matched_count(&self, node: &Node) -> usize {
+        node.leaves
+            .iter()
+            .filter(|(i, _)| self.filter.accepts(&self.names[*i]))
+            .count()
+            + node
+                .groups
+                .values()
+                .map(|sub| self.matched_count(sub))
+                .sum::<usize>()
+    }
     fn render(&mut self, ui: &mut Ui, node: &Node, depth: TreeLevel) {
         for (prefix, child) in &node.groups {
             let prefix = prefix.as_str();
@@ -119,7 +131,16 @@ impl Tree<'_> {
                 .rsplit(':')
                 .next()
                 .unwrap_or_default();
-            let expanded = self.open.contains(prefix);
+            let count = if self.filter.active() {
+                self.matched_count(child)
+            } else {
+                child.count
+            };
+            if count == 0 {
+                continue;
+            }
+            let id = ui.id().with(("search-key-group", prefix));
+            let expanded = self.filter.open(ui, id, self.open.contains(prefix));
             let toggle = ui
                 .horizontal(|ui| {
                     depth.indent(ui);
@@ -127,7 +148,7 @@ impl Tree<'_> {
                         ui,
                         "folder",
                         display(short),
-                        &child.count.to_string(),
+                        &count.to_string(),
                         expanded,
                         false,
                     )
@@ -153,14 +174,21 @@ impl Tree<'_> {
                     toggle
                 })
                 .inner;
-            if toggle && !self.open.remove(prefix) {
-                self.open.insert(prefix.to_owned());
+            if toggle {
+                if self.filter.active() {
+                    self.filter.set(ui, id, !expanded);
+                } else if !self.open.remove(prefix) {
+                    self.open.insert(prefix.to_owned());
+                }
             }
             if expanded {
                 self.render(ui, child, depth.child());
             }
         }
         for &(index, start) in &node.leaves {
+            if !self.filter.accepts(&self.names[index]) {
+                continue;
+            }
             if super::navigation::skip_leaf(ui) {
                 continue;
             }
@@ -188,8 +216,10 @@ pub(super) fn tree(
     active: Option<&str>,
     depth: TreeLevel,
     enabled: bool,
+    filter: super::navigation::Filter<'_>,
 ) -> Option<String> {
     let mut state = Tree {
+        filter,
         names: &page.names,
         open: &mut page.open,
         hashes: &page.hashes,

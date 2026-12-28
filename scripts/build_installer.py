@@ -45,13 +45,23 @@ class Signing:
         subprocess.run([self.tool, "verify", "/pa", "/tw", file], check=True, timeout=90)
 
 
+def verified_runtime():
+    lock = json.loads((ROOT / "queuebridge/dm_runtime.json").read_bytes())
+    runtime = ROOT / "dist" / lock["file"]
+    if not runtime.is_file():
+        raise FileNotFoundError("Run python scripts/dm_bundle.py --runtime before packaging")
+    with runtime.open("rb") as archive:
+        if (runtime.stat().st_size != lock["size"]
+                or hashlib.file_digest(archive, "sha256").hexdigest() != lock["sha256"]):
+            raise ValueError("Unverified DM runtime")
+    return runtime
+
+
 def managed_files(wxs, runtime):
-    """Compile exactly this edition's MSI file names into the rollback helper."""
+    """Compile exactly the MSI file names into the rollback helper."""
     names = []
     for file in ET.parse(wxs).findall(".//{*}File"):
         if file.get("Id") == "DmRuntime":
-            if not runtime:
-                continue
             name = runtime.name
         else:
             name = file.get("Name") or Path(file.attrib["Source"]).name
@@ -63,7 +73,7 @@ def managed_files(wxs, runtime):
     return ";".join(names)
 
 
-def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe", signing=None, test_rollback=False, offline=False):
+def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe", signing=None, test_rollback=False):
     executable = executable.resolve(strict=True)
     bridge = executable.with_name("fdshell-mcp.exe").resolve(strict=True)
     version = subprocess.check_output([wix, "--version"], text=True, timeout=15)
@@ -74,8 +84,8 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
         raise ValueError("Invalid test id")
     name = f"fdshell-test-{test_id}" if test_id else "fdshell"
     source = ROOT / "packaging/windows"
-    variant = "-offline" if offline else ""
-    filename = f"{name}-{VERSION}{variant}-x64.msi"
+    runtime = verified_runtime()
+    filename = f"{name}-{VERSION}-x64.msi"
     with tempfile.TemporaryDirectory(prefix="fdshell-build-") as folder:
         stage = Path(folder)
         icon = stage / "fdshell.ico"
@@ -85,13 +95,6 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
             signing.apply(executable)
             bridge = Path(shutil.copyfile(bridge, stage / bridge.name))
             signing.apply(bridge)
-        runtime = None
-        if offline:
-            lock = json.loads((ROOT / "queuebridge/dm_runtime.json").read_bytes())
-            runtime = ROOT / "dist" / lock["file"]
-            with runtime.open("rb") as archive:
-                if hashlib.file_digest(archive, "sha256").hexdigest() != lock["sha256"]:
-                    raise ValueError("Unverified DM runtime")
         owned = managed_files(source / "fdshell.wxs", runtime)
         upgrade = stage / "upgrade.exe"
         subprocess.run(["rustc", "--edition=2024", "-C", "opt-level=s", "-C", "strip=symbols",
@@ -100,6 +103,8 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
         if signing:
             signing.apply(upgrade)
         definitions = {
+            "Runtime": runtime, "RuntimeName": runtime.name,
+            "RuntimeGuid": f"BD217E9F-7D68-409D-8B08-{family}",
             "UpgradeHelper": upgrade, "McpBridge": bridge,
             "Bin": ROOT / "bin", "Executable": executable, "Icon": icon, "Version": VERSION, "Name": name,
             "UpgradeCode": f"632253EC-4B9D-4AC0-BCE4-{family}",
@@ -107,10 +112,6 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
             "MenuGuid": f"42B847CB-23D9-4E42-9301-{family}",
             "DesktopGuid": f"B8C8A7CE-2620-4E8E-8C9C-{family}",
         }
-        if runtime:
-            definitions["Runtime"] = runtime
-            definitions["RuntimeName"] = runtime.name
-            definitions["RuntimeGuid"] = f"BD217E9F-7D68-409D-8B08-{family}"
         args = [wix, "build", "-nologo", "-arch", "x64", "-wx", "-pdbtype", "none",
                 "-intermediateFolder", stage]
         for key, value in definitions.items():
@@ -140,13 +141,12 @@ if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--wix", default="wix")
     args.add_argument("--exe", type=Path, default=ROOT / "bin/fdshell.exe")
-    args.add_argument("--offline", action="store_true")
     args.add_argument("--sign", nargs=3, metavar=("SIGNTOOL", "THUMBPRINT", "TIMESTAMP_URL"))
     options = args.parse_args()
     signing = Signing(Path(options.sign[0]), *options.sign[1:]) if options.sign else None
     destination = ROOT / "dist"
     if signing:
         destination /= "signed"
-    output = build(options.wix, destination, executable=options.exe, signing=signing, offline=options.offline)
+    output = build(options.wix, destination, executable=options.exe, signing=signing)
     with output.open("rb") as package:
         print(output.name, hashlib.file_digest(package, "sha256").hexdigest())

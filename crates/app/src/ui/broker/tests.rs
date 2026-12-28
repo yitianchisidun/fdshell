@@ -1205,3 +1205,33 @@ impl Workspace {
         w
     }
 }
+
+#[test]
+fn seconds_keep_their_suffix_in_trailing_toolbars() -> Result<(), &'static str> {
+    let ctx = crate::ui::ops_lab::scene();
+    for layout in [
+        egui::Layout::left_to_right(egui::Align::Center),
+        egui::Layout::right_to_left(egui::Align::Center),
+    ] {
+        let out = crate::ui::ops_lab::frame(&ctx, vec![], |ui| {
+            ui.allocate_ui_with_layout(vec2(300., theme::CONTROL), layout, |ui| {
+                options::seconds(ui, &mut 123, 86_400);
+            });
+        });
+        let position = |label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let value = position("123").ok_or("missing value")?;
+        let unit = position("s").ok_or("missing unit")?;
+        assert!(
+            value.x < unit.x && (value.y - unit.y).abs() <= 1.5,
+            "{value:?} {unit:?}"
+        );
+    }
+    Ok(())
+}
