@@ -409,6 +409,9 @@ impl Updates {
             timer.abort();
         }
     }
+    pub(super) fn awaiting_close(&self) -> bool {
+        self.install.armed()
+    }
     pub(super) fn prepared(&mut self) -> bool {
         let waiting = self.install.busy();
         let ready = self.install.poll(&mut self.status);
@@ -584,6 +587,55 @@ mod tests {
             }),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn confirmed_install_survives_native_close_event() -> Result<(), Box<dyn std::error::Error>> {
+        use std::process::{Command, Stdio};
+        for changed in [false, true] {
+            let ctx = egui::Context::default();
+            let rt = tokio::runtime::Builder::new_current_thread().build()?;
+            let mut app = Desktop::from_book(rt, &ctx, None, Default::default(), String::new());
+            app.show_settings();
+            app.mcp.slots[0].attach_fixture("Codex", 42);
+            let mut child = Command::new(std::env::current_exe()?)
+                .arg("--list")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()?;
+            let pipe = child.stdin.take().ok_or("pipe")?;
+            child.wait()?;
+            let mut updates = verified_update()?;
+            updates.confirmation = Some(Gate::Disconnect {
+                clients: vec!["Codex #42".into()],
+                workspace: false,
+            });
+            updates.install = install::Install::ready_for_test(pipe);
+            app.shell.updates = updates;
+            let render = |app: &mut Desktop, input| {
+                let output = ctx.run(input, |ctx| app.window_close(ctx));
+                output.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .clone()
+            };
+            assert!(render(&mut app, Default::default()).contains(&egui::ViewportCommand::Close));
+            assert!(!render(&mut app, Default::default()).contains(&egui::ViewportCommand::Close));
+            if changed {
+                app.mcp.slots[1].attach_fixture("Codex", 43);
+            }
+            let mut event = egui::RawInput::default();
+            event
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(egui::ViewportEvent::Close);
+            let reply = render(&mut app, event);
+            assert_eq!(reply.contains(&egui::ViewportCommand::CancelClose), changed);
+            assert!(app.shell.tabs.pending.is_none());
+            assert_eq!(app.shell.updates.install.busy(), !changed);
+        }
+        Ok(())
     }
 
     #[test]

@@ -19,8 +19,22 @@ pub(super) struct Install {
 }
 
 impl Install {
+    #[cfg(test)]
+    pub(super) fn ready_for_test(pipe: ChildStdin) -> Self {
+        let (tx, rx) = oneshot::channel();
+        assert!(tx.send(Ok(pipe)).is_ok());
+        Self {
+            waiting: Some(rx),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn armed(&self) -> bool {
+        self.armed.is_some()
+    }
+
     pub(super) fn busy(&self) -> bool {
-        self.waiting.is_some() || self.armed.is_some()
+        self.waiting.is_some() || self.armed()
     }
 
     pub(super) fn start(&mut self, rt: &Runtime, ctx: &Context, release: &Release) {
@@ -138,14 +152,8 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()?;
-        let (tx, rx) = oneshot::channel();
-        let mut state = Install {
-            waiting: Some(rx),
-            ..Default::default()
-        };
+        let mut state = Install::ready_for_test(child.stdin.take().ok_or("missing input")?);
         let mut status = "";
-        let pipe = child.stdin.take().ok_or("missing input")?;
-        assert!(tx.send(Ok(pipe)).is_ok());
         assert!(state.poll(&mut status));
         for _ in 0..12 {
             assert!(!state.poll(&mut status));

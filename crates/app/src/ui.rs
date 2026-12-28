@@ -270,13 +270,17 @@ impl Desktop {
 }
 impl Desktop {
     fn window_close(&mut self, ctx: &egui::Context) {
-        let install = self.shell.updates.prepared();
-        if install && (!self.update_allowed() || self.exit_blocked(ctx)) {
-            self.shell.updates.cancel_install();
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        } else if install {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if ctx.input(|i| i.viewport().close_requested()) {
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        // The native backend echoes Close on a later frame. Check the same consent
+        // again there, without treating the echo as a second, manual quit.
+        if self.shell.updates.prepared() || (closing && self.shell.updates.awaiting_close()) {
+            if !self.update_allowed() || self.exit_blocked(ctx) {
+                self.shell.updates.cancel_install();
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else if !closing {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if closing {
             if self.shell.tabs.pending.is_some() || self.exit_blocked(ctx) {
                 self.shell.updates.cancel_install();
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
