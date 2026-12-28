@@ -7,6 +7,7 @@ mod panels;
 #[cfg(test)]
 mod publish_tests;
 mod replay;
+mod watch;
 use crate::queue::{self, Item, Request};
 use tokio::sync::oneshot;
 
@@ -23,9 +24,16 @@ impl Drop for Pending {
 }
 #[derive(Default)]
 pub(crate) struct Workspace {
+    pub(crate) link: crate::storage::topics::Link,
+    opening: bool,
+    inspect_next: Option<u64>,
+    recent: Vec<String>,
+    restore_recent: bool,
+    monitors: watch::Monitors,
     started: bool,
     pending: Option<Pending>,
     error: &'static str,
+    notice: ErrorNotice,
     status: &'static str,
     resources: Vec<Item>,
     partitions: Vec<Item>,
@@ -132,8 +140,21 @@ impl Workspace {
                     .valid_json
                     .get_or_insert_with(|| serde_json::from_str::<serde_json::Value>(text).is_ok()))
     }
+    pub(super) fn open(&mut self, secret: &Zeroizing<String>) {
+        if self.pending.is_none()
+            && self.confirm.is_none()
+            && (!self.started || self.tab == 0 && self.resources.is_empty())
+        {
+            if !secret.is_empty() {
+                self.password.clone_from(secret);
+            }
+            self.opening = true;
+            self.started = false;
+        }
+    }
     pub(crate) fn live(&self) -> bool {
-        self.pending.is_some()
+        !self.monitors.is_empty()
+            || self.pending.is_some()
             || self.confirm.is_some()
             || self.replay.is_some()
             || !self.drafts.is_empty()
@@ -209,10 +230,16 @@ impl Workspace {
     fn dispatch(&mut self, ui: &Ui, p: &Profile, rt: &Runtime, req: Request) {
         self.error = "";
         self.status = "";
+        if req.op == "read" {
+            self.stop_current();
+        }
+        self.pending = Some(self.launch(ui.ctx(), p, rt, req));
+    }
+    fn launch(&self, ctx: &egui::Context, p: &Profile, rt: &Runtime, req: Request) -> Pending {
         let profile = p.clone();
         let password = self.password.clone();
         let r = req.clone();
-        let ctx = ui.ctx().clone();
+        let ctx = ctx.clone();
         let (tx, rx) = oneshot::channel();
         let task = rt.spawn(async move {
             let result = async {
@@ -227,9 +254,9 @@ impl Workspace {
             let _ = tx.send(result);
             ctx.request_repaint();
         });
-        self.pending = Some(Pending { task, rx, req });
+        Pending { task, rx, req }
     }
-    fn poll(&mut self, ui: &Ui) {
+    fn poll(&mut self, ui: &Ui, p: &Profile, rt: &Runtime) {
         let Some(job) = &mut self.pending else { return };
         let result = match job.rx.try_recv() {
             Ok(r) => r,
@@ -241,11 +268,35 @@ impl Workspace {
         };
         let req = job.req.clone();
         self.pending = None;
+        if result.is_ok()
+            && matches!(
+                req.op.as_str(),
+                "detail" | "read" | "requeue" | "ack" | "publish"
+            )
+            && (req.op != "publish" || req.exchange.is_empty())
+        {
+            self.remember(&req.target);
+        }
         match result {
             Err(e) => self.error = e,
             Ok(items) => match req.op.as_str() {
                 "list" | "groups" | "brokers" | "exchanges" | "bindings" => {
                     self.resources = items;
+                    if req.op == "list"
+                        && std::mem::take(&mut self.restore_recent)
+                        && self.request.target.is_empty()
+                        && self.request.payload == TEMPLATE
+                        && self.replay.is_none()
+                        && let Some(name) = self
+                            .recent
+                            .iter()
+                            .find(|n| self.resources.iter().any(|i| i.name == **n))
+                            .cloned()
+                        && self.switch(name)
+                        && !self.rabbit()
+                    {
+                        self.start(ui, p, rt, "detail");
+                    }
                 }
                 "detail" | "lag" => {
                     if req.op == "lag"
@@ -481,7 +532,16 @@ impl Workspace {
         self.status = "";
     }
     pub(crate) fn show(&mut self, ui: &mut Ui, p: &Profile, rt: &Runtime) {
-        self.poll(ui);
+        if let Some(result) = self.link.take() {
+            match result {
+                Ok(s) => {
+                    self.recent = s.recent;
+                    self.restore_recent = true;
+                }
+                Err(e) => self.error = e,
+            }
+        }
+        self.poll(ui, p, rt);
         let narrow = ui.available_width() < 790.;
         if self.request.op.is_empty() {
             self.request = Request {
@@ -497,12 +557,18 @@ impl Workspace {
             self.format = true;
         }
         let need_password = !p.user.is_empty() && !p.has_password() && self.password.is_empty();
+        if need_password {
+            self.opening = false;
+        }
         if !self.started
+            && !self.link.loading()
             && !need_password
-            && (self.password.is_empty()
+            && (self.opening
+                || self.password.is_empty()
                 || self.status == "已完成"
                 || ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
+            self.opening = false;
             self.started = true;
             self.start(ui, p, rt, "list");
         }
@@ -527,6 +593,7 @@ impl Workspace {
                     if self.rabbit() {
                         ui.monospace(&p.database);
                     }
+                    self.monitor_menu(ui, busy);
                     if p.tls {
                         glyph(ui, "permissions", 16.);
                     }
@@ -554,11 +621,10 @@ impl Workspace {
                         }
                     }
                     ui.separator();
-                    if !self.error.is_empty() {
-                        ui.colored_label(theme::colors(ui).danger, l(self.error));
-                    } else if busy {
+                    let showing_error = self.notice.show(ui, &mut self.error);
+                    if !showing_error && busy {
                         ui.caption(l("处理中"));
-                    } else if !self.status.is_empty() {
+                    } else if !showing_error && !self.status.is_empty() {
                         ui.caption(l(self.status));
                     }
                     if !self.request.target.is_empty() {
@@ -745,6 +811,9 @@ impl Workspace {
                 );
             }
         }
+        if self.tab == 0 {
+            self.recent_menu(ui, p, rt);
+        }
         let term = self.filter.to_lowercase();
         let exchanges = tabs[self.tab].1 == "exchanges";
         let filtered = self
@@ -814,6 +883,7 @@ impl Workspace {
                     if !self.switch(name) {
                         return;
                     }
+                    self.remember(&self.request.target.clone());
                     if !rabbit {
                         self.start(ui, p, rt, "detail");
                     }
@@ -858,6 +928,14 @@ impl Workspace {
                                 572.
                             })
                         .clamp(160., 334.)
+                    } else if p.driver == "kafka" {
+                        (ui.available_width()
+                            - if self.request.timestamp > 0 {
+                                530.
+                            } else {
+                                444.
+                            })
+                        .clamp(135., 340.)
                     } else {
                         (ui.available_width() * 0.44).clamp(135., 340.)
                     },
@@ -904,6 +982,7 @@ impl Workspace {
                     },
                 );
                 let ready = !self.request.target.trim().is_empty();
+                self.watch_control(ui, p, ready);
                 let op = if rabbit { "requeue" } else { "read" };
                 if primary_action(ui, label(op), ready && (!rabbit || !p.protect)) {
                     cmd = op;
@@ -982,6 +1061,7 @@ impl Workspace {
                     if let Some(draft) = panels::inspect(
                         ui,
                         r,
+                        self.inspect_next.take() == Some(r.seq),
                         !p.protect && !blocked && self.replay.is_none() && p.driver == "kafka",
                     ) {
                         self.replay = Some(Box::new(draft));
@@ -1160,7 +1240,10 @@ impl Workspace {
             if blocked && self.pending.is_some() && self.history.rows.is_empty() {
                 loading_panel(ui, log, false);
             } else {
-                self.history.list(ui, log.height().max(1.));
+                if self.history.list(ui, log.height().max(1.)) {
+                    self.inspect_next = self.history.selected;
+                    ui.ctx().request_repaint();
+                }
             }
         });
         if !cmd.is_empty() {

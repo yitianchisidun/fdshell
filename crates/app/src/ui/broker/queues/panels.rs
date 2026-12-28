@@ -285,9 +285,17 @@ impl Workspace {
         });
     }
 }
-pub(super) fn inspect(ui: &mut Ui, r: &Record, writable: bool) -> Option<replay::Draft> {
+pub(super) fn inspect(
+    ui: &mut Ui,
+    r: &Record,
+    open: bool,
+    writable: bool,
+) -> Option<replay::Draft> {
     let mut draft = None;
     let anchor = icon_button(ui, "mqtt-details", l("消息详情"), vec2(28., 28.));
+    if open {
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&anchor));
+    }
     panel(
         &anchor,
         ui,

@@ -585,10 +585,14 @@ impl eframe::App for Desktop {
                             });
                         } else if p.queue() {
                             ui.push_id(("queue", p.id), |ui| {
-                                self.queues
-                                    .entry(p.id)
-                                    .or_default()
-                                    .show(ui, &p, &self.runtime)
+                                let workspace = self.queues.entry(p.id).or_default();
+                                workspace.link.attach(
+                                    &mut self.topics,
+                                    self.vault.as_ref(),
+                                    &p,
+                                    ui.ctx(),
+                                );
+                                workspace.show(ui, &p, &self.runtime)
                             });
                         } else if p.driver == "mqtt" {
                             ui.push_id(("broker", p.id), |ui| {
@@ -596,6 +600,12 @@ impl eframe::App for Desktop {
                                     .brokers
                                     .entry(p.id)
                                     .or_insert_with(broker::Workspace::with_publish_template);
+                                workspace.link.attach(
+                                    &mut self.topics,
+                                    self.vault.as_ref(),
+                                    &p,
+                                    ui.ctx(),
+                                );
                                 workspace.show(ui, &p, &self.runtime);
                             });
                         } else if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")

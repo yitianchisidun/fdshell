@@ -221,6 +221,18 @@ fn list_name(p: &Profile) -> &'static str {
 
 impl Desktop {
     pub(crate) fn open_profile(&mut self, ctx: &egui::Context, id: u64) {
+        if self.selected == Some(id)
+            && self.draft.is_none()
+            && let Some(p) = self
+                .book
+                .profiles
+                .iter()
+                .find(|p| p.id == id && (p.driver == "mqtt" || p.queue()))
+                .cloned()
+        {
+            self.open_messages(ctx, &p);
+            return;
+        }
         // Reuse the existing browser, directory or picker. Never start another
         // login merely because a document/tab regained keyboard focus.
         if self.selected != Some(id)
@@ -718,7 +730,9 @@ mod tests {
         p.name = "example".into();
         p.id = 11;
         let mut next = None;
-        let drivers = ["ssh", "mysql", "postgres", "dm", "redis"];
+        let drivers = [
+            "ssh", "mysql", "postgres", "dm", "redis", "mqtt", "kafka", "rocketmq", "rabbitmq",
+        ];
         for (j, driver) in drivers.into_iter().flat_map(|d| [d; 3]).enumerate() {
             let x = [24., 68., 240.][j % 3];
             p.driver = driver.into();
@@ -728,7 +742,11 @@ mod tests {
                 .enumerate()
             {
                 if i == 3 {
-                    assert_eq!(next.take().is_some(), driver != "ssh", "{driver}");
+                    assert_eq!(
+                        next.take().is_some(),
+                        catalog_intent(&p).is_some(),
+                        "{driver}"
+                    );
                 }
                 let mut events = vec![egui::Event::PointerMoved(pos)];
                 if let Some(pressed) = pressed {
@@ -768,7 +786,7 @@ mod tests {
             }
             assert_eq!(
                 matches!(next.take(), Some((11, tabs::Action::Open))),
-                driver == "ssh",
+                catalog_intent(&p).is_none(),
                 "{driver}"
             );
         }

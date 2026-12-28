@@ -389,12 +389,11 @@ impl Record {
         selected: bool,
         metrics: &Metrics,
         find: Option<&find::BodyFind>,
-    ) -> egui::Response {
+    ) -> (egui::Response, Rect) {
         let p = theme::colors(ui);
         let m = &self.msg;
         let stamp = self.stamp();
-        let (id, slot) =
-            ui.allocate_space(vec2(ui.available_width(), self.preview.height(metrics)));
+        let (_, slot) = ui.allocate_space(vec2(ui.available_width(), self.preview.height(metrics)));
         let lane = slot.shrink2(vec2(6., 1.));
         let Metrics {
             size,
@@ -424,10 +423,6 @@ impl Record {
             avatar.shrink(7.),
             p.on_primary,
         );
-        let identity = ui.interact(avatar, id.with("avatar"), egui::Sense::hover());
-        identity
-            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, self.label()));
-        identity.on_hover_text(self.label());
         let mut header = LayoutJob::default();
         let name = &m.topic[..m.topic.floor_char_boundary(512.min(m.topic.len()))];
         let split = name.rfind('/').map_or(0, |n| n + 1);
@@ -512,7 +507,11 @@ impl Record {
             lane.left() + gutter
         };
         let bubble = Rect::from_min_size(pos2(x, lane.top()), vec2(width, lane.height()));
-        let hit = ui.interact(bubble, id, egui::Sense::click());
+        // A row keeps its identity across scrolling, filtering and front eviction.
+        // Only the bubble changes colour. A floating tooltip must never intercept
+        // the pointer over a tall, partially visible record.
+        let id = ui.make_persistent_id(("message-row", self.seq));
+        let hit = ui.interact(slot, id, egui::Sense::click());
         let brush = ui.painter_at(bubble);
         let mut corners = egui::CornerRadius::same(11);
         if self.out {
@@ -565,21 +564,17 @@ impl Record {
             find.paint(ui, &brush, pos, &body, starts, first);
         }
         brush.galley(pos, body, p.ink);
-        let caption = format!(
-            "{} · {} · {} · {} B · {}",
-            self.label(),
-            m.topic,
-            if m.content_type == "fdshell/queue" {
-                String::new()
-            } else {
-                format!("QoS {}", m.qos)
-            },
-            m.body.len(),
-            crate::ui::local_time::format(self.time, true, true)
-        );
-        hit.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &caption));
-        hit.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(caption)
+        hit.widget_info(|| {
+            let caption = format!(
+                "{} · {} · {} B · {}",
+                self.label(),
+                name,
+                m.body.len(),
+                crate::ui::local_time::format(self.time, true, true)
+            );
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, caption)
+        });
+        (hit.on_hover_cursor(egui::CursorIcon::PointingHand), bubble)
     }
 }
 

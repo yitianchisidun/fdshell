@@ -94,8 +94,10 @@ fn matching_messages_keep_opposite_click_targets() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let area = ui.available_rect_before_wrap();
                 let metrics = feed::Metrics::new(ui);
-                let received = h.rows[0].row(ui, false, &metrics, None).rect;
-                let sent = h.rows[1].row(ui, true, &metrics, None).rect;
+                let (hit, received) = h.rows[0].row(ui, false, &metrics, None);
+                assert!(hit.rect.contains_rect(received));
+                let (hit, sent) = h.rows[1].row(ui, true, &metrics, None);
+                assert!(hit.rect.contains_rect(sent));
                 assert!(area.contains_rect(received) && area.contains_rect(sent));
                 assert!(received.bottom() <= sent.top());
                 assert!(received.left() + 20. < sent.left());
@@ -1234,4 +1236,106 @@ fn seconds_keep_their_suffix_in_trailing_toolbars() -> Result<(), &'static str> 
         );
     }
     Ok(())
+}
+
+#[test]
+fn broker_errors_expire_without_clearing_a_new_error() {
+    let mut notice = ErrorNotice::default();
+    let start = Instant::now();
+    let mut e = mqtt::DENIED;
+    assert!(notice.visible(&mut e, start));
+    assert!(notice.visible(&mut e, start + Duration::from_secs(7)));
+    assert!(!notice.visible(&mut e, start + Duration::from_secs(8)));
+    assert!(e.is_empty());
+    e = mqtt::DENIED;
+    assert!(notice.visible(&mut e, start));
+    e = mqtt::LOST;
+    assert!(notice.visible(&mut e, start + Duration::from_secs(8)));
+    assert_eq!(e, mqtt::LOST);
+}
+#[test]
+fn refused_pause_and_failed_resume_keep_prior_intent() {
+    let p = Profile::new("mqtt");
+    let mut w = Workspace::default();
+    let name = "test/+".to_string();
+    w.pending = Some(Action::Subscribe(name.clone(), 2));
+    w.complete(Ok(Receipt::Subscribed(1)));
+    w.pausing = true;
+    w.pending = Some(Action::Unsubscribe(name.clone()));
+    w.complete(Err(mqtt::DENIED));
+    assert!(w.confirmed.contains(&name) && w.paused.is_empty());
+    w.pausing = true;
+    w.pending = Some(Action::Unsubscribe(name.clone()));
+    w.complete(Ok(Receipt::Removed));
+    w.pending = Some(Action::Subscribe(name.clone(), 1));
+    w.complete(Err(mqtt::DENIED));
+    assert!(w.paused.contains(&name) && w.confirmed.is_empty());
+    w.plan_restore(&p);
+    assert!(w.restore.is_empty());
+    w.change_listener(&p, name, true);
+    assert!(w.subs.is_empty() && w.paused.is_empty());
+}
+#[test]
+fn tall_bubble_and_lane_have_stable_click_targets_for_both_directions() {
+    use crate::ui::ops_lab::{frame, scene};
+    use egui::{Event, Modifiers, PointerButton, pos2};
+    for out in [false, true] {
+        let ctx = scene();
+        let mut h = History::default();
+        h.push(
+            Message {
+                topic: "thing/product/device/osd".into(),
+                body: "test record\n".repeat(24).into_bytes(),
+                ..Default::default()
+            },
+            out,
+        );
+        for &(x, y) in &[
+            (25., 25.),
+            (110., 28.),
+            (124., 85.),
+            (340., 280.),
+            (900., 165.),
+            (1210., 400.),
+        ] {
+            h.deselect();
+            let at = pos2(x, y);
+            let mut previous = None;
+            for _ in 0..45 {
+                let result = frame(&ctx, vec![Event::PointerMoved(at)], |ui| {
+                    h.list(ui, 670.);
+                });
+                let bubble = result.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.height() > 450.
+                            && r.rect.height() < 620.
+                            && r.rect.width() > 130. =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                });
+                assert!(bubble.is_some());
+                if let Some(last) = previous {
+                    assert_eq!(bubble, Some(last));
+                }
+                previous = bubble;
+            }
+            for pressed in [true, false] {
+                frame(
+                    &ctx,
+                    vec![Event::PointerButton {
+                        pos: at,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    |ui| {
+                        h.list(ui, 670.);
+                    },
+                );
+            }
+            assert_eq!(h.selected, Some(h.seq), "{out} {at:?}");
+        }
+    }
 }

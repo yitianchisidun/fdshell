@@ -50,14 +50,18 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         certificates(directory)
-        holds = [socket.socket() for _ in range(7)]
+        holds = [socket.socket() for _ in range(8)]
         for hold in holds:
             hold.bind(("127.0.0.1", 0))
         ports = [str(s.getsockname()[1]) for s in holds]
+        (directory / "history.acl").write_text(
+            "topic readwrite sys/#\ntopic readwrite thing/#\n", encoding="ascii")
         config = "per_listener_settings true\n"
         for i, port in enumerate(ports):
             config += f"listener {port} 127.0.0.1\n"
             config += "allow_anonymous false\n" if i == 4 else "allow_anonymous true\n"
+            if i == 7:
+                config += "acl_file history.acl\n"
             if i in (1, 3, 6):
                 config += "protocol websockets\n"
             if i in (2, 3, 5, 6):
@@ -78,11 +82,15 @@ def main():
                             break
                     except OSError:
                         time.sleep(.05)
-                env = dict(os.environ, FDSHELL_MQTT_PORTS=",".join(ports),
+                env = dict(os.environ, FDSHELL_MQTT_PORTS=",".join(ports[:7]),
+                           FDSHELL_MQTT_HISTORY_PORT=ports[7],
                            FDSHELL_TEST_CA=str(directory / "ca.pem"))
+                env.setdefault("FDSHELL_SERVICE_SHOTS", str(directory))
                 subprocess.run(["cargo", "test", "--locked", "-p", "fdshell-app",
                                 "--bin", "fdshell-app", "--", "--ignored", "--nocapture",
-                                "mqtt::tests::local_broker", "messages::tests::local_broker"],
+                                "mqtt::tests::local_broker", "messages::tests::local_broker",
+                                "queues::lab::local_broker_pointer_roundtrip",
+                                "queues::lab::visual::local_broker_history"],
                                env=env, check=True)
             finally:
                 broker.terminate()

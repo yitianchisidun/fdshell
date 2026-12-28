@@ -59,7 +59,7 @@ impl Screen {
             return Ok(());
         }
         let out = self.render(vec![], &mut paint, None)?;
-        let icon = key.strip_prefix('@');
+        let icon = key.trim_start_matches(['<', '^']).strip_prefix('@');
         let symbol = if let Some(name) = icon {
             // Ask the actual icon painter for the texture coordinates of this glyph.
             let reference = frame(&scene(), vec![], |ui| {
@@ -101,7 +101,9 @@ impl Screen {
             };
             s.clip_rect.contains(pos).then_some(pos)
         });
-        let pos = if key.starts_with('<') {
+        let pos = if key.starts_with('^') {
+            matches.min_by(|a, b| a.y.total_cmp(&b.y))
+        } else if key.starts_with('<') {
             matches.min_by(|a, b| a.x.total_cmp(&b.x))
         } else {
             matches.next_back()
@@ -589,6 +591,247 @@ fn queue_service_views() -> TestResult {
             assert!(w.read_key.is_empty() && w.read_tag.is_empty());
         }
         screen.report(driver);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Ephemeral Mosquitto fixture and GPU. Run scripts/test_mqtt.py."]
+fn local_broker_history() -> TestResult {
+    use crate::storage::Vault;
+    use std::sync::Arc;
+    type Mqtt = super::super::super::Workspace;
+    let mut p = fixture("mqtt", env::var("FDSHELL_MQTT_HISTORY_PORT")?.parse()?);
+    p.mqtt.as_mut().ok_or("settings")?.v5 = true;
+    p.id = 71;
+    p.protect = false;
+    let root = env::temp_dir().join(format!("fdshell-topics-{:016x}", getrandom::u64()?));
+    std::fs::create_dir(&root)?;
+    let (vault, mut book) = Vault::test_store(root.clone())?;
+    book.profiles.push(p.clone());
+    let vault = Arc::new(vault);
+    let rt = Runtime::new()?;
+    let mut screen = Screen::new(&rt, false)?;
+    let ctx = screen.ctx.clone();
+    let mut app = Desktop::from_book(rt, &ctx, Some(vault.clone()), book, String::new());
+    app.select(Some(p.id));
+    app.open_profile(&ctx, p.id);
+    let tx = app.brokers[&p.id]
+        .session
+        .as_ref()
+        .ok_or("expected auto connect")?
+        .actions
+        .clone();
+    app.open_profile(&ctx, p.id);
+    assert!(
+        tx.same_channel(
+            &app.brokers[&p.id]
+                .session
+                .as_ref()
+                .ok_or("session")?
+                .actions
+        )
+    );
+    drop(tx);
+    let settle = |w: &mut Mqtt, rt: &Runtime| -> TestResult {
+        let start = Instant::now();
+        loop {
+            w.poll(&ctx, &p, rt);
+            assert_eq!(w.error, "");
+            if w.ready && !w.link.loading() && w.pending.is_none() && w.restore.is_empty() {
+                return Ok(());
+            }
+            if start.elapsed() > Duration::from_secs(6) {
+                return Err("no MQTT receipt".into());
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    };
+    let w = app.brokers.get_mut(&p.id).ok_or("workspace")?;
+    settle(w, &app.runtime)?;
+    for (f, q) in [("sys/product/#", 1), ("thing/product/#", 2)] {
+        w.filter = f.into();
+        w.sub_q = q;
+        screen.step(l("订阅"), |ui| w.show(ui, &p, &app.runtime))?;
+        settle(w, &app.runtime)?;
+    }
+    assert_eq!(w.confirmed.len(), 2);
+    screen.step("<@mqtt-pause", |ui| w.show(ui, &p, &app.runtime))?;
+    settle(w, &app.runtime)?;
+    assert!(w.paused.contains("sys/product/#") && w.confirmed.contains("thing/product/#"));
+    screen.step("#mqtt-listeners", |ui| w.show(ui, &p, &app.runtime))?;
+    for dismiss in [true, false] {
+        w.send(
+            Action::Publish(Message {
+                topic: "blocked/test".into(),
+                qos: 1,
+                body: b"refused".to_vec(),
+                ..Default::default()
+            }),
+            &p,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while w.pending.is_some() && Instant::now() < deadline {
+            w.poll(&ctx, &p, &app.runtime);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(w.error, mqtt::DENIED);
+        screen.step("#mqtt-error", |ui| w.show(ui, &p, &app.runtime))?;
+        assert!(w.notice.0.is_some());
+        if dismiss {
+            screen.step("^@dismiss", |ui| w.show(ui, &p, &app.runtime))?;
+            assert!(w.pending.is_none() && w.notice.0.is_none());
+        } else {
+            let (_, until) = w.notice.0.ok_or("missing deadline")?;
+            std::thread::sleep(until.saturating_duration_since(Instant::now()));
+            screen.step("", |ui| w.show(ui, &p, &app.runtime))?;
+        }
+        assert!(w.error.is_empty() && w.ready);
+        assert_eq!(w.subs.len(), 2);
+        assert!(w.history.rows.is_empty());
+    }
+    app.brokers.remove(&p.id);
+    app.open_profile(&ctx, p.id);
+    let w = app.brokers.get_mut(&p.id).ok_or("reopened")?;
+    settle(w, &app.runtime)?;
+    assert!(w.paused.contains("sys/product/#") && !w.confirmed.contains("sys/product/#"));
+    assert_eq!(w.subs["thing/product/#"], 2);
+    let publish = |w: &mut Mqtt, topic: &str| -> TestResult {
+        w.send(
+            Action::Publish(Message {
+                topic: topic.into(),
+                body: b"synthetic".to_vec(),
+                qos: 1,
+                ..Default::default()
+            }),
+            &p,
+        );
+        settle(w, &app.runtime)
+    };
+    publish(w, "sys/product/1")?;
+    publish(w, "thing/product/2")?;
+    let until = Instant::now() + Duration::from_secs(3);
+    while w.history.counts()[0] < 1 && Instant::now() < until {
+        settle(w, &app.runtime)?;
+        std::thread::sleep(Duration::from_millis(6));
+    }
+    assert_eq!(w.history.counts(), [1, 2]);
+    screen.step("<@mqtt-play", |ui| w.show(ui, &p, &app.runtime))?;
+    settle(w, &app.runtime)?;
+    assert_eq!(w.confirmed.len(), 2);
+    assert_eq!(w.subs["sys/product/#"], 1);
+    publish(w, "sys/product/3")?;
+    let until = Instant::now() + Duration::from_secs(3);
+    while w.history.counts()[0] < 2 && Instant::now() < until {
+        settle(w, &app.runtime)?;
+        std::thread::sleep(Duration::from_millis(6));
+    }
+    assert_eq!(w.history.counts(), [2, 3]);
+    ctx.set_theme(egui::Theme::Dark);
+    screen.step("#mqtt-resumed", |ui| w.show(ui, &p, &app.runtime))?;
+    w.change_listener(&p, "thing/product/#".into(), true);
+    settle(w, &app.runtime)?;
+    drop(app);
+    drop(vault);
+    let raw = std::fs::read(root.join("topics-71.fds"))?;
+    assert!(!String::from_utf8_lossy(&raw).contains("sys/product"));
+    std::fs::remove_file(root.join("topics-71.fds"))?;
+    std::fs::remove_file(root.join("writer.lock"))?;
+    for name in [
+        "mcp-audit.sqlite3",
+        "mcp-session.bin",
+        "mcp-audit.sqlite3-shm",
+        "mcp-audit.sqlite3-wal",
+    ] {
+        let file = root.join(name);
+        if file.exists() {
+            std::fs::remove_file(file)?;
+        }
+    }
+    std::fs::remove_dir(root)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Loopback mq/start.ps1, isolated read-only resources and GPU"]
+fn queue_lab_watches() -> TestResult {
+    let rt = Runtime::new()?;
+    for (driver, port) in [("kafka", 19092), ("rocketmq", 19876), ("rabbitmq", 15673)] {
+        let mut screen = Screen::new(&rt, driver == "rocketmq")?;
+        let mut p = fixture(driver, port);
+        let mut w = Workspace::default();
+        if driver == "rabbitmq" {
+            p.user = "guest".into();
+            p.management = "15674".into();
+            w.open(&Zeroizing::new("guest".into()));
+        }
+        queue_steps(&mut screen, &mut w, &p, &rt, &["", "fdshell-demo"])?;
+        assert_eq!(w.recent.first().map(String::as_str), Some("fdshell-demo"));
+        if driver != "rabbitmq" && w.partitions.len() > 1 {
+            let second = w.partitions[1].name.clone();
+            screen.step(&second, |ui| w.show(ui, &p, &rt))?;
+        }
+        screen.step("@mqtt-play", |ui| w.show(ui, &p, &rt))?;
+        assert!(!w.monitors.is_empty());
+        let start = Instant::now();
+        loop {
+            w.poll_monitors(&screen.ctx, &p, &rt);
+            assert_eq!(w.error, "", "{driver}");
+            if w.monitors.settled() {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err(format!("{driver} monitor timeout").into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if driver == "rabbitmq" {
+            assert!(w.history.rows.is_empty());
+        } else {
+            assert!(!w.history.rows.is_empty(), "{driver}");
+        }
+        screen.step(&format!("#watch-{driver}"), |ui| w.show(ui, &p, &rt))?;
+        if driver != "rabbitmq" {
+            let out = screen.render(vec![], &mut |ui| w.show(ui, &p, &rt), None)?;
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.rect.left() > 365.
+                            && r.rect.width() > 200.
+                            && r.rect.height() > 85.
+                            && r.rect.height() < 180. =>
+                    {
+                        Some(r.rect.right_bottom() - vec2(9., 9.))
+                    }
+                    _ => None,
+                })
+                .ok_or("missing bubble")?;
+            screen.render(
+                vec![egui::Event::PointerMoved(pos)],
+                &mut |ui| w.show(ui, &p, &rt),
+                None,
+            )?;
+            for pressed in [true, false] {
+                screen.render(
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: egui::PointerButton::Primary,
+                        modifiers: Default::default(),
+                    }],
+                    &mut |ui| w.show(ui, &p, &rt),
+                    None,
+                )?;
+            }
+            assert!(w.history.selected.is_some(), "{driver} {pos:?}");
+            screen.step(&format!("#detail-{driver}"), |ui| w.show(ui, &p, &rt))?;
+            assert!(egui::Popup::is_any_open(&screen.ctx));
+            egui::Popup::close_all(&screen.ctx);
+        }
+        screen.step("@mqtt-pause", |ui| w.show(ui, &p, &rt))?;
+        assert!(w.monitors.is_empty());
     }
     Ok(())
 }

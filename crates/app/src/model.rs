@@ -174,6 +174,14 @@ impl Profile {
     pub fn db_index(&self) -> u32 {
         self.database.parse().unwrap_or_default()
     }
+    pub(crate) fn topic_binding(&self) -> String {
+        format!(
+            "fdshell/topics/v1/{:?}/{}",
+            self.mqtt.as_ref().map(|m| &m.client),
+            self.password_binding()
+        )
+    }
+
     fn password_binding(&self) -> String {
         // Keep v1 for 0.1.35 profiles. Moving a configured DM credential
         // to a different trust store or plaintext requires fresh consent.

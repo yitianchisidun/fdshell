@@ -75,6 +75,7 @@ struct Desktop {
     active_console: Option<u64>,
     engines: std::collections::HashMap<u64, ui::engine::Workspace>,
     queues: std::collections::HashMap<u64, ui::broker::queues::Workspace>,
+    topics: storage::topics::Store,
     brokers: std::collections::HashMap<u64, ui::broker::Workspace>,
     redis_key: String,
     expiry_dialog: Option<ui::ExpiryDialog>,
@@ -267,6 +268,7 @@ impl Desktop {
             directory: None,
             engines: Default::default(),
             queues: Default::default(),
+            topics: Default::default(),
             brokers: Default::default(),
             redis_key: String::new(),
             expiry_dialog: None,
@@ -285,6 +287,16 @@ impl Desktop {
     }
     fn replace_book(&mut self, mut book: Book) {
         book.order_connections();
+        for old in &self.book.profiles {
+            if (old.driver == "mqtt" || old.queue())
+                && !book
+                    .profiles
+                    .iter()
+                    .any(|p| p.id == old.id && p.topic_binding() == old.topic_binding())
+            {
+                self.topics.erase(self.vault.as_ref(), old);
+            }
+        }
         self.engines.retain(|id, _| {
             self.book
                 .profiles
@@ -449,6 +461,11 @@ impl Desktop {
         self.probe = Some(Probe { handle, reply });
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        for (id, workspace) in &mut self.queues {
+            if let Some(p) = self.shell.profile(&self.book, *id) {
+                workspace.poll_monitors(ctx, p, &self.runtime);
+            }
+        }
         for (id, workspace) in &mut self.brokers {
             if let Some(p) = self.shell.profile(&self.book, *id) {
                 workspace.poll(ctx, p, &self.runtime);

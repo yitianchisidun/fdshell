@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
 };
 mod portable;
+pub(crate) mod topics;
 pub(crate) use portable::Key;
 use std::sync::Arc;
 pub(crate) const LOCKED: &str = "输入主密码解锁";

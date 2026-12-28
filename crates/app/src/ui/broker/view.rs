@@ -130,9 +130,7 @@ impl Workspace {
                             }
                         }
                     }
-                    if !self.error.is_empty() {
-                        ui.colored_label(theme::colors(ui).danger, l(self.error));
-                    }
+                    self.notice.show(ui, &mut self.error);
                 });
             });
         ui.separator();
@@ -247,6 +245,8 @@ impl Workspace {
                 let enabled = valid
                     && self.ready
                     && self.pending.is_none()
+                    && !self.link.loading()
+                    && self.restore.is_empty()
                     && (self.subs.len() < 256 || self.subs.contains_key(&self.filter));
                 if ui
                     .add_enabled_ui(enabled, |ui| {
@@ -264,49 +264,71 @@ impl Workspace {
                 }
             },
         );
-        let mut remove = None;
+        let mut changed = None;
         let mut choice = None;
+        let available = self.pending.is_none() && self.restore.is_empty();
         ScrollArea::vertical()
             .id_salt("subs")
             .max_height(ui.available_height() * 0.42)
             .show(ui, |ui| {
                 for (f, q) in &self.subs {
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(
-                            vec2((ui.available_width() - 36.).max(80.), 30.),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                if styled_row(
-                                    ui,
-                                    "mqtt-sub",
-                                    f,
-                                    self.history.scope.label() == f,
-                                    30.,
-                                    RowStyle::Label,
-                                    &format!("Q{q}"),
+                    let active = self.confirmed.contains(f);
+                    let local_remove = self.can_forget_locally(p, f);
+                    ui.push_id(f, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 3.;
+                            ui.allocate_ui_with_layout(
+                                vec2((ui.available_width() - 62.).max(60.), 30.),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    if styled_row(
+                                        ui,
+                                        "mqtt-sub",
+                                        f,
+                                        self.history.scope.label() == f,
+                                        30.,
+                                        RowStyle::Label,
+                                        &format!("Q{q}"),
+                                    )
+                                    .on_hover_text(f)
+                                    .clicked()
+                                    {
+                                        choice = Some(Topic::subscription(f));
+                                        self.filter = f.clone();
+                                        self.sub_q = *q;
+                                    }
+                                },
+                            );
+                            let (id, tip) = if active {
+                                ("mqtt-pause", "暂停监听")
+                            } else {
+                                ("mqtt-play", "开启监听")
+                            };
+                            if ui
+                                .add_enabled_ui(
+                                    available
+                                        && self.ready
+                                        && !(p.protect && f.starts_with("$share/")),
+                                    |ui| icon(ui, id, tip),
                                 )
-                                .on_hover_text(f)
-                                .clicked()
-                                {
-                                    choice = Some(Topic::subscription(f));
-                                    self.filter = f.clone();
-                                    self.sub_q = *q;
-                                }
-                            },
-                        );
-                        if ui
-                            .add_enabled_ui(self.ready && self.pending.is_none(), |ui| {
-                                icon(ui, "dismiss", "取消订阅")
-                            })
-                            .inner
-                        {
-                            remove = Some(f.clone())
-                        }
+                                .inner
+                            {
+                                changed = Some((f.clone(), false));
+                            }
+                            if ui
+                                .add_enabled_ui(available && (self.ready || local_remove), |ui| {
+                                    icon(ui, "dismiss", "移除订阅")
+                                })
+                                .inner
+                            {
+                                changed = Some((f.clone(), true));
+                            }
+                        })
                     });
                 }
             });
-        if let Some(f) = remove {
-            self.send(Action::Unsubscribe(f), p);
+        if let Some((f, remove)) = changed {
+            self.change_listener(p, f, remove);
         }
         ui.separator();
         let h = &mut self.history;
@@ -348,9 +370,9 @@ impl Workspace {
                             "mqtt-pause"
                         },
                         if h.paused.is_some() {
-                            "继续"
+                            "恢复消息显示"
                         } else {
-                            "暂停"
+                            "暂停消息显示"
                         },
                     ) {
                         h.paused = if h.paused.is_some() {
@@ -722,7 +744,14 @@ impl History {
             &self.layout,
             bottom,
             std::mem::take(&mut self.reveal_latest),
-            self.paused.is_none() && self.selected.is_none(),
+            self.paused.is_none()
+                && self.selected.is_none()
+                && !ui.input(|i| {
+                    i.pointer.primary_down()
+                        && i.pointer
+                            .interact_pos()
+                            .is_some_and(|pos| ui.clip_rect().contains(pos))
+                }),
         );
         if let Some(find) = &mut self.find
             && let Some((seq, byte)) = find.take_jump()
@@ -752,7 +781,7 @@ impl History {
                     let r = &self.rows[i];
                     let m = &r.msg;
                     let selected = self.selected == Some(r.seq);
-                    let hit = r.row(
+                    let (hit, _) = r.row(
                         ui,
                         selected,
                         &metrics,
@@ -781,6 +810,7 @@ impl History {
             bottom,
         );
         if let Some((seq, mode)) = select {
+            self.find = None;
             self.select(seq, mode);
         }
         select.is_some()

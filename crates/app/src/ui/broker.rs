@@ -6,7 +6,7 @@ use crate::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     time::{Duration, Instant, SystemTime},
 };
 use tokio::runtime::Runtime;
@@ -239,16 +239,59 @@ impl History {
     }
 }
 #[derive(Default)]
+struct ErrorNotice(Option<(&'static str, Instant)>);
+impl ErrorNotice {
+    fn visible(&mut self, error: &mut &'static str, now: Instant) -> bool {
+        if error.is_empty() {
+            self.0 = None;
+            return false;
+        }
+        let (prev, until) = self.0.get_or_insert((*error, now + Duration::from_secs(8)));
+        if prev != error {
+            *prev = *error;
+            *until = now + Duration::from_secs(8);
+        }
+        if now >= *until {
+            *error = "";
+            self.0 = None;
+            return false;
+        }
+        true
+    }
+    fn show(&mut self, ui: &mut Ui, error: &mut &'static str) -> bool {
+        let now = Instant::now();
+        if !self.visible(error, now) {
+            return false;
+        }
+        let Some((_, until)) = self.0 else {
+            return false;
+        };
+        ui.ctx()
+            .request_repaint_after(until.saturating_duration_since(now));
+        ui.colored_label(theme::colors(ui).danger, l(error));
+        if icon_button(ui, "dismiss", l("关闭"), vec2(26., 26.)).clicked() {
+            self.0 = None;
+            *error = "";
+        }
+        true
+    }
+}
+#[derive(Default)]
 pub(crate) struct Workspace {
     file: Option<crate::task::Task<archive::Batch>>,
     session: Option<mqtt::Session>,
     ready: bool,
     pending: Option<Action>,
     error: &'static str,
+    notice: ErrorNotice,
     retries: u32,
     retry: Option<Instant>,
     password: Zeroizing<String>,
+    pub(super) link: crate::storage::topics::Link,
     subs: BTreeMap<String, u8>,
+    paused: BTreeSet<String>,
+    confirmed: BTreeSet<String>,
+    pausing: bool,
     restore: VecDeque<(String, u8)>,
     filter: String,
     sub_q: u8,
@@ -316,12 +359,70 @@ impl Workspace {
             ctx.request_repaint_after(Duration::from_millis(25))
         }));
     }
+    fn plan_restore(&mut self, p: &Profile) {
+        self.restore = self
+            .subs
+            .iter()
+            .filter(|(f, _)| !self.paused.contains(*f) && !(p.protect && f.starts_with("$share/")))
+            .map(|(f, q)| (f.clone(), *q))
+            .collect();
+    }
+    fn save_subscriptions(&self) {
+        self.link.save(crate::storage::topics::Saved {
+            subscriptions: self
+                .subs
+                .iter()
+                .map(|(f, q)| (f.clone(), *q, !self.paused.contains(f)))
+                .collect(),
+            ..Default::default()
+        });
+    }
+    fn forget(&mut self, f: &str) {
+        self.subs.remove(f);
+        self.paused.remove(f);
+        if self.history.scope == Topic::subscription(f) {
+            self.focus_topic(Topic::All);
+        }
+        if self.filter == f {
+            self.filter.clear();
+        }
+        self.save_subscriptions();
+    }
+    fn can_forget_locally(&self, p: &Profile, f: &str) -> bool {
+        self.paused.contains(f)
+            || (self.session.is_none()
+                && self.retry.is_none()
+                && p.mqtt
+                    .as_ref()
+                    .is_some_and(|s| s.clean && (!s.v5 || s.expiry == 0)))
+    }
+    fn change_listener(&mut self, p: &Profile, f: String, remove: bool) {
+        if self.link.loading() || self.pending.is_some() || !self.restore.is_empty() {
+            return;
+        }
+        let Some(q) = self.subs.get(&f).copied() else {
+            return;
+        };
+        if remove && self.can_forget_locally(p, &f) {
+            self.forget(&f);
+        } else if self.ready {
+            if remove || self.confirmed.contains(&f) {
+                self.send(Action::Unsubscribe(f), p);
+                self.pausing = !remove && self.pending.is_some();
+            } else {
+                self.send(Action::Subscribe(f, q), p);
+                self.restoring = self.pending.is_some();
+            }
+        }
+    }
     fn stop(&mut self) {
         self.session = None;
         self.ready = false;
         self.timer = None;
         self.retry = None;
         self.confirm = None;
+        self.confirmed.clear();
+        self.pausing = false;
         self.restore.clear();
         self.restoring = false;
         if self.pending.take().is_some() {
@@ -349,6 +450,10 @@ impl Workspace {
         }
     }
     fn complete(&mut self, result: mqtt::Result<Receipt>) {
+        if result.is_ok() {
+            self.error = "";
+        }
+        let pausing = std::mem::take(&mut self.pausing);
         let restoring = std::mem::take(&mut self.restoring);
         let a = self.pending.take();
         match (a, result) {
@@ -358,12 +463,20 @@ impl Workspace {
                     self.filter.clear();
                     self.sidebar = false;
                 }
-                self.subs.insert(f, q);
+                self.confirmed.insert(f.clone());
+                let resumed = self.paused.remove(&f);
+                if resumed || self.subs.get(&f) != Some(&q) {
+                    self.subs.insert(f, q);
+                    self.save_subscriptions();
+                }
             }
             (Some(Action::Unsubscribe(f)), Ok(Receipt::Removed)) => {
-                self.subs.remove(&f);
-                if self.history.scope == Topic::subscription(&f) {
-                    self.focus_topic(Topic::All);
+                self.confirmed.remove(&f);
+                if pausing {
+                    self.paused.insert(f);
+                    self.save_subscriptions();
+                } else {
+                    self.forget(&f);
                 }
             }
             (Some(Action::Publish(m)), Ok(Receipt::Sent | Receipt::Confirmed)) => {
@@ -377,6 +490,22 @@ impl Workspace {
         }
     }
     pub(crate) fn poll(&mut self, ctx: &egui::Context, p: &Profile, rt: &Runtime) {
+        if let Some(result) = self.link.take() {
+            match result {
+                Ok(saved) => {
+                    for (f, q, on) in saved.subscriptions {
+                        if !on {
+                            self.paused.insert(f.clone());
+                        }
+                        self.subs.insert(f, q);
+                    }
+                    if self.ready {
+                        self.plan_restore(p);
+                    }
+                }
+                Err(e) => self.error = e,
+            }
+        }
         self.poll_file(ctx);
         for _ in 0..128 {
             let Some(session) = &mut self.session else {
@@ -386,7 +515,7 @@ impl Workspace {
                 Ok(Event::Ready) => {
                     self.ready = true;
                     self.retries = 0;
-                    self.restore = self.subs.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                    self.plan_restore(p);
                 }
                 Ok(Event::Message(m)) => {
                     self.history.push(m, false);
@@ -433,6 +562,31 @@ impl Workspace {
                     self.send(Action::Publish(m), p);
                 } else {
                     ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+                }
+            }
+        }
+    }
+}
+
+impl Desktop {
+    pub(super) fn open_messages(&mut self, ctx: &egui::Context, p: &Profile) {
+        if p.queue() {
+            let w = self.queues.entry(p.id).or_default();
+            w.link.attach(&mut self.topics, self.vault.as_ref(), p, ctx);
+            w.open(&self.secret);
+        } else {
+            let w = self
+                .brokers
+                .entry(p.id)
+                .or_insert_with(Workspace::with_publish_template);
+            w.link.attach(&mut self.topics, self.vault.as_ref(), p, ctx);
+            if w.session.is_none() && w.retry.is_none() && !w.use_will && p.mqtt.is_some() {
+                if !self.secret.is_empty() {
+                    w.password.clone_from(&self.secret);
+                }
+                if p.user.is_empty() || p.has_password() || !w.password.is_empty() {
+                    w.retries = 0;
+                    w.connect(ctx, p, &self.runtime);
                 }
             }
         }
