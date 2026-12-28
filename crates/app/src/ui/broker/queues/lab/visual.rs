@@ -378,7 +378,7 @@ fn mqtt_service_views() -> TestResult {
     assert_eq!(mqtt.draft.expiry, 300);
     assert_eq!(mqtt.draft.content_type, "application/json");
     mqtt.draft.body = r#"{"reading":15,"voltage":212}"#.into();
-    steps(&mut mqtt, &[l("发布"), "@mqtt-pause"])?;
+    steps(&mut mqtt, &[l("发布"), l("冻结显示")])?;
     assert_eq!(mqtt.history.paused, Some(2));
     mqtt.draft.body = r#"{"reading":18,"voltage":208}"#.into();
     steps(&mut mqtt, &[l("发布"), "#mqtt-paused"])?;
@@ -386,7 +386,7 @@ fn mqtt_service_views() -> TestResult {
     steps(
         &mut mqtt,
         &[
-            "@mqtt-play",
+            l("恢复显示"),
             &format!("{}  2", l("接收")),
             "?reading\": 18",
             l("格式化"),
@@ -660,6 +660,35 @@ fn local_broker_history() -> TestResult {
     settle(w, &app.runtime)?;
     assert!(w.paused.contains("sys/product/#") && w.confirmed.contains("thing/product/#"));
     screen.step("#mqtt-listeners", |ui| w.show(ui, &p, &app.runtime))?;
+    // A long message extends behind the toolbar when scrolled to the end.
+    for topic in ["sys/product/1", "thing/product/2"] {
+        w.history.push(
+            Message {
+                topic: topic.into(),
+                body: "sensor reading\n".repeat(120).into_bytes(),
+                ..Default::default()
+            },
+            false,
+        );
+    }
+    assert_eq!(w.history.scope.label(), "thing/product/#");
+    screen.step("#mqtt-tall", |ui| w.show(ui, &p, &app.runtime))?;
+    screen.step("^@mqtt-pause", |ui| w.show(ui, &p, &app.runtime))?;
+    settle(w, &app.runtime)?;
+    assert!(
+        w.confirmed.is_empty() && w.paused.len() == 2,
+        "toolbar must pause the selected subscription"
+    );
+    assert!(w.history.paused.is_none());
+    screen.step("#mqtt-stopped", |ui| w.show(ui, &p, &app.runtime))?;
+    screen.step("^@clear", |ui| w.show(ui, &p, &app.runtime))?;
+    assert_eq!(w.history.rows.len(), 1);
+    assert_eq!(w.history.rows[0].msg.topic, "sys/product/1");
+    screen.step("^@mqtt-play", |ui| w.show(ui, &p, &app.runtime))?;
+    settle(w, &app.runtime)?;
+    assert!(w.paused.contains("sys/product/#") && w.confirmed.contains("thing/product/#"));
+    w.focus_topic(Default::default());
+    w.history.clear_visible();
     for dismiss in [true, false] {
         w.send(
             Action::Publish(Message {
@@ -830,8 +859,23 @@ fn queue_lab_watches() -> TestResult {
             assert!(egui::Popup::is_any_open(&screen.ctx));
             egui::Popup::close_all(&screen.ctx);
         }
+        // Pause must stay operable while a separate request is pending.
+        let (tx, rx) = oneshot::channel();
+        w.pending = Some(Pending {
+            task: rt.spawn(std::future::pending()),
+            rx,
+            req: Request::default(),
+        });
         screen.step("@mqtt-pause", |ui| w.show(ui, &p, &rt))?;
-        assert!(w.monitors.is_empty());
+        assert!(w.monitors.is_empty(), "{driver}");
+        assert!(w.pending.is_some());
+        w.pending = None;
+        drop(tx);
+        screen.step("@mqtt-play", |ui| w.show(ui, &p, &rt))?;
+        assert!(!w.monitors.is_empty());
+        screen.step(&format!("{}  1", l("监听中")), |ui| w.show(ui, &p, &rt))?;
+        screen.step("^@mqtt-pause", |ui| w.show(ui, &p, &rt))?;
+        assert!(w.monitors.is_empty(), "{driver} menu");
     }
     Ok(())
 }

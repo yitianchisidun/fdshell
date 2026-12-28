@@ -85,8 +85,7 @@ impl Workspace {
         if self.request.partition != v.partition as u32 || self.request.broker != v.key {
             self.request.partition = v.partition as u32;
             self.request.broker.clone_from(&v.key);
-            self.history = History::default();
-            self.status = "";
+            self.reset_feed();
         }
     }
     pub(super) fn distribution(&mut self, ui: &mut Ui) {

@@ -1339,3 +1339,21 @@ fn tall_bubble_and_lane_have_stable_click_targets_for_both_directions() {
         }
     }
 }
+
+#[test]
+fn toolbar_only_controls_the_selected_saved_subscription() {
+    let mut w = Workspace::default();
+    for f in ["thing/#", "thing/+", "thing/", "$share/g/thing/#"] {
+        w.subs.insert(f.into(), 1);
+        w.focus_topic(Topic::subscription(f));
+        assert_eq!(w.selected_listener(), Some(f));
+    }
+    for scope in [
+        Topic::Prefix("thing/".into()),
+        Topic::Exact("thing/1".into()),
+        Topic::All,
+    ] {
+        w.focus_topic(scope);
+        assert_eq!(w.selected_listener(), None);
+    }
+}

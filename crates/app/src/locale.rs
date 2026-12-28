@@ -359,8 +359,13 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "暂停监听" => ["暫停監聽", "監視を一時停止", "Pause listening"],
         "开启监听" => ["開啟監聽", "監視を開始", "Start listening"],
         "移除订阅" => ["移除訂閱", "購読を削除", "Remove subscription"],
-        "暂停消息显示" => ["暫停訊息顯示", "表示を一時停止", "Pause display"],
-        "恢复消息显示" => ["恢復訊息顯示", "表示を再開", "Resume display"],
+        "冻结显示" => ["凍結顯示", "表示を固定", "Freeze view"],
+        "恢复显示" => ["恢復顯示", "表示を再開", "Resume view"],
+        "仅冻结消息列表，仍会接收消息" => [
+            "僅凍結訊息列表，仍會接收訊息",
+            "表示のみを固定し、受信は継続します",
+            "Freeze the message list while continuing to receive messages",
+        ],
         "最近访问" => ["最近造訪", "最近のアクセス", "Recent destinations"],
         "清空历史" => ["清空歷史", "履歴を消去", "Clear history"],
         "最多同时监听 8 项" => [

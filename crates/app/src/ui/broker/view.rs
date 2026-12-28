@@ -5,6 +5,24 @@ use egui::{Align, Layout, ScrollArea};
 fn icon(ui: &mut Ui, id: &str, label: &str) -> bool {
     icon_button(ui, id, l(label), vec2(28., 28.)).clicked()
 }
+pub(super) fn listener_button(ui: &mut Ui, active: bool, enabled: bool, start_hint: &str) -> bool {
+    let (symbol, tip) = if active {
+        ("mqtt-pause", "暂停监听")
+    } else {
+        ("mqtt-play", start_hint)
+    };
+    ui.allocate_ui_with_layout(
+        crate::ui::TOOL_BUTTON,
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            if !enabled {
+                ui.disable();
+            }
+            icon(ui, symbol, tip)
+        },
+    )
+    .inner
+}
 fn retain(ui: &mut Ui, checked: &mut bool) {
     theme::checkbox(ui, checked, l("保留消息")).on_hover_text(l(
         "新订阅者会立即收到此主题最后一次勾选发送的内容。适合设备状态，不建议用于指令。取消勾选不会清除旧值。",
@@ -184,6 +202,24 @@ impl Workspace {
                 .show(ui, |ui| self.console(ui, p, s.v5, rt));
         }
     }
+    fn listener(&self, ui: &mut Ui, p: &Profile, filter: &str) -> bool {
+        let enabled = self.ready
+            && !self.link.loading()
+            && self.pending.is_none()
+            && self.restore.is_empty()
+            && !(p.protect && filter.starts_with("$share/"));
+        listener_button(ui, self.confirmed.contains(filter), enabled, "开启监听")
+    }
+
+    // A branch or an individual child of a wildcard must never control
+    // other matching subscriptions. Only a saved filter owns a toggle.
+    pub(super) fn selected_listener(&self) -> Option<&str> {
+        match &self.history.scope {
+            Topic::Exact(f) | Topic::Filter(f) if self.subs.contains_key(f) => Some(f),
+            _ => None,
+        }
+    }
+
     fn subscriptions(&mut self, ui: &mut Ui, p: &Profile, narrow: bool) {
         control_row(ui, |ui| {
             ui.label(bold(l("订阅"), theme::BODY));
@@ -266,13 +302,13 @@ impl Workspace {
         );
         let mut changed = None;
         let mut choice = None;
-        let available = self.pending.is_none() && self.restore.is_empty();
+        let available = !self.link.loading() && self.pending.is_none() && self.restore.is_empty();
+        let selected = self.selected_listener();
         ScrollArea::vertical()
             .id_salt("subs")
             .max_height(ui.available_height() * 0.42)
             .show(ui, |ui| {
                 for (f, q) in &self.subs {
-                    let active = self.confirmed.contains(f);
                     let local_remove = self.can_forget_locally(p, f);
                     ui.push_id(f, |ui| {
                         ui.horizontal(|ui| {
@@ -285,7 +321,7 @@ impl Workspace {
                                         ui,
                                         "mqtt-sub",
                                         f,
-                                        self.history.scope.label() == f,
+                                        selected == Some(f.as_str()),
                                         30.,
                                         RowStyle::Label,
                                         &format!("Q{q}"),
@@ -293,26 +329,11 @@ impl Workspace {
                                     .on_hover_text(f)
                                     .clicked()
                                     {
-                                        choice = Some(Topic::subscription(f));
-                                        self.filter = f.clone();
-                                        self.sub_q = *q;
+                                        choice = Some((f.clone(), *q));
                                     }
                                 },
                             );
-                            let (id, tip) = if active {
-                                ("mqtt-pause", "暂停监听")
-                            } else {
-                                ("mqtt-play", "开启监听")
-                            };
-                            if ui
-                                .add_enabled_ui(
-                                    available
-                                        && self.ready
-                                        && !(p.protect && f.starts_with("$share/")),
-                                    |ui| icon(ui, id, tip),
-                                )
-                                .inner
-                            {
+                            if self.listener(ui, p, f) {
                                 changed = Some((f.clone(), false));
                             }
                             if ui
@@ -330,6 +351,11 @@ impl Workspace {
         if let Some((f, remove)) = changed {
             self.change_listener(p, f, remove);
         }
+        let mut choice = choice.map(|(filter, qos)| {
+            self.filter = filter;
+            self.sub_q = qos;
+            Topic::subscription(&self.filter)
+        });
         ui.separator();
         let h = &mut self.history;
         if row(ui, "folder", l("全部主题"), h.scope == Topic::All, 30.).clicked() {
@@ -343,14 +369,28 @@ impl Workspace {
     fn console(&mut self, ui: &mut Ui, p: &Profile, v5: bool, rt: &Runtime) {
         let mut file = None;
         let mut reset = false;
-        let h = &mut self.history;
-        if !h.find_bar(ui) {
+        if !self.history.find_bar(ui) {
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), theme::CONTROL),
                 Layout::left_to_right(Align::Center).with_main_wrap(true),
                 |ui| {
-                    let w = (ui.available_width() - if h.selected.is_some() { 180. } else { 140. })
+                    let frozen = self.history.paused.is_some();
+                    let display = if frozen {
+                        l("恢复显示")
+                    } else {
+                        l("冻结显示")
+                    };
+                    let display_width =
+                        crate::ui::controls::action_width(ui, l("冻结显示"), Role::Secondary).max(
+                            crate::ui::controls::action_width(ui, l("恢复显示"), Role::Secondary),
+                        );
+                    let has_listener = self.selected_listener().is_some();
+                    let reserve = 3
+                        + usize::from(has_listener)
+                        + usize::from(self.history.selected.is_some());
+                    let w = (ui.available_width() - reserve as f32 * 34. - display_width - 12.)
                         .clamp(96., 340.);
+                    let h = &mut self.history;
                     ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
                         if search_box(ui, &mut h.search, l("搜索消息"), "", theme::CONTROL)
                             .changed()
@@ -362,41 +402,42 @@ impl Workspace {
                         }
                     });
                     h.find_button(ui);
-                    if icon(
-                        ui,
-                        if h.paused.is_some() {
-                            "mqtt-play"
-                        } else {
-                            "mqtt-pause"
-                        },
-                        if h.paused.is_some() {
-                            "恢复消息显示"
-                        } else {
-                            "暂停消息显示"
-                        },
-                    ) {
-                        h.paused = if h.paused.is_some() {
-                            None
-                        } else {
-                            Some(h.seq)
-                        };
+                    if let Some(f) = self.selected_listener()
+                        && self.listener(ui, p, f)
+                    {
+                        self.change_listener(p, f.to_owned(), false);
                     }
-                    if icon(ui, "clear", "清空当前列表") {
+                    let h = &mut self.history;
+                    let mut has_rows = if h.layout.matches(h) {
+                        !h.layout.indices.is_empty()
+                    } else {
+                        h.rows.iter().any(|r| h.visible(r))
+                    };
+                    if ui
+                        .add_enabled_ui(has_rows, |ui| icon(ui, "clear", "清空当前列表"))
+                        .inner
+                    {
                         h.clear_visible();
+                        has_rows = false;
                     }
                     ui.add_enabled_ui(self.file.is_none(), |ui| {
                         if icon(ui, "upload", "导入消息") {
                             file = Some(false);
                         }
                         if ui
-                            .add_enabled_ui(h.rows.iter().any(|r| h.visible(r)), |ui| {
-                                icon(ui, "download", "导出消息")
-                            })
+                            .add_enabled_ui(has_rows, |ui| icon(ui, "download", "导出消息"))
                             .inner
                         {
                             file = Some(true);
                         }
                     });
+                    if theme::compact_option(ui, frozen, display, Some([display_width, 28.]), false)
+                        .on_hover_text(l("仅冻结消息列表，仍会接收消息"))
+                        .clicked()
+                    {
+                        h.paused = (!frozen).then_some(h.seq);
+                        h.reveal_latest = frozen;
+                    }
                     if h.scope != Topic::All
                         && theme::compact_option(
                             ui,

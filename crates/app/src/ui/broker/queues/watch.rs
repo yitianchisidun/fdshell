@@ -185,9 +185,7 @@ impl Workspace {
     pub(super) fn watch_control(&mut self, ui: &mut Ui, p: &Profile, ready: bool) {
         let active = self.monitors.index(&self.request).is_some();
         let full = self.monitors.active.len() >= MAX_ROUTES;
-        let tip = if active {
-            "暂停监听"
-        } else if full {
+        let tip = if full {
             "最多同时监听 8 项"
         } else if self.rabbit() {
             "监听队列积压，不取消息"
@@ -198,12 +196,7 @@ impl Workspace {
             || (ready
                 && !full
                 && (p.user.is_empty() || p.has_password() || !self.password.is_empty()));
-        if ui
-            .add_enabled_ui(enabled, |ui| {
-                icon(ui, if active { "mqtt-pause" } else { "mqtt-play" }, tip)
-            })
-            .inner
-        {
+        if view::listener_button(ui, active, enabled, tip) {
             if active {
                 self.stop_current();
             } else {
@@ -252,7 +245,7 @@ impl Workspace {
                                 }
                             },
                         );
-                        if icon(ui, "mqtt-pause", "暂停监听") {
+                        if view::listener_button(ui, true, true, "开启监听") {
                             stop = Some(i);
                             ui.close();
                         }
@@ -262,17 +255,31 @@ impl Workspace {
         if let Some(i) = stop {
             self.monitors.stop(i);
         }
-        if let Some(r) = view
-            && self.switch(r.target.clone())
-        {
-            self.request.partition = r.partition;
-            self.request.broker = r.broker;
-            self.sidebar = false;
-            self.remember(&r.target);
-            self.show_cached();
+        if let Some(route) = view {
+            self.view_watch(route);
         }
     }
-    fn show_cached(&mut self) {
+    fn view_watch(&mut self, route: Route) {
+        if !self.switch(route.target.clone()) {
+            return;
+        }
+        if !route.matches(&self.request) {
+            self.request.partition = route.partition;
+            self.request.broker = route.broker;
+            self.reset_feed();
+        }
+        self.sidebar = false;
+        self.remember(&route.target);
+        self.show_cached();
+    }
+    // The inspector and the cache marker belong to the same route as the rows.
+    pub(super) fn reset_feed(&mut self) {
+        self.history = History::default();
+        self.inspect_next = None;
+        self.monitors.shown = None;
+        self.status = "";
+    }
+    pub(super) fn show_cached(&mut self) {
         if self.rabbit()
             || self
                 .monitors
@@ -292,6 +299,7 @@ impl Workspace {
                 .map(|(item, _)| item.clone())
                 .collect::<Vec<_>>();
             self.history = History::default();
+            self.inspect_next = None;
             for item in batch {
                 self.append(item, false);
             }
@@ -410,6 +418,38 @@ mod tests {
         assert_eq!(w.history.rows.len(), 1);
         assert_eq!(w.request.payload, "a private draft");
         assert_eq!(w.recent.len(), 1);
+    }
+    #[test]
+    fn revisiting_a_watched_route_restores_only_its_own_rows() {
+        let mut w = Workspace::default();
+        w.request.op = "rocketmq".into();
+        w.request.target = "events".into();
+        for broker in ["east", "west"] {
+            w.request.broker = broker.into();
+            w.start_current();
+            w.receive_watch(
+                Route::from(&w.request),
+                Ok(vec![Item {
+                    name: "events".into(),
+                    body: Some(STANDARD.encode(broker)),
+                    ..Default::default()
+                }]),
+            );
+        }
+        let east = w.monitors.active[0].route.clone();
+        w.view_watch(east.clone());
+        assert_eq!(w.history.rows[0].msg.body, b"east");
+        w.inspect_next = Some(1);
+        w.request.partition = 1;
+        w.reset_feed();
+        w.view_watch(east);
+        assert_eq!(w.history.rows.len(), 1);
+        assert!(w.inspect_next.is_none());
+        w.view_watch(w.monitors.active[1].route.clone());
+        assert_eq!(w.history.rows.len(), 1);
+        assert_eq!(w.history.rows[0].msg.body, b"west");
+        w.stop_current();
+        assert_eq!(w.monitors.active[0].route.broker, "east");
     }
     #[test]
     fn rabbit_watch_never_gets_or_acknowledges_deliveries() {

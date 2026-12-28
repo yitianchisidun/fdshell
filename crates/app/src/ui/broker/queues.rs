@@ -316,9 +316,9 @@ impl Workspace {
                         v.key == self.request.broker && v.partition as u32 == self.request.partition
                     }) && let Some(first) = self.partitions.first()
                     {
-                        self.history = History::default();
                         self.request.broker.clone_from(&first.key);
                         self.request.partition = first.partition as u32;
+                        self.reset_feed();
                     }
                 }
                 "create" | "declare" | "bind" | "exchange" => {
@@ -524,12 +524,11 @@ impl Workspace {
         self.request.partition = 0;
         self.request.offset = -1;
         self.request.timestamp = 0;
-        self.history = History::default();
+        self.reset_feed();
         self.partitions.clear();
         self.read_tag.clear();
         self.read_key.clear();
         self.error = "";
-        self.status = "";
     }
     pub(crate) fn show(&mut self, ui: &mut Ui, p: &Profile, rt: &Runtime) {
         if let Some(result) = self.link.take() {
@@ -912,9 +911,9 @@ impl Workspace {
     fn console(&mut self, ui: &mut Ui, p: &Profile, rt: &Runtime, blocked: bool) {
         let rabbit = self.rabbit();
         let mut cmd = "";
-        ui.add_enabled_ui(!blocked, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().interact_size.y = theme::CONTROL;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = theme::CONTROL;
+            ui.add_enabled_ui(!blocked, |ui| {
                 let mut target = self.request.target.clone();
                 if input(
                     ui,
@@ -950,8 +949,7 @@ impl Workspace {
                     }
                     if p.driver == "rocketmq" && input(ui, "Broker", &mut self.request.broker, 124.)
                     {
-                        self.history = History::default();
-                        self.status = "";
+                        self.reset_feed();
                     }
                     ui.label(l(if p.driver == "kafka" {
                         "分区"
@@ -965,7 +963,7 @@ impl Workspace {
                         ))
                         .changed()
                     {
-                        self.history = History::default();
+                        self.reset_feed();
                     }
                     ui.separator();
                     self.seek_panel(ui);
@@ -981,35 +979,36 @@ impl Workspace {
                         ));
                     },
                 );
-                let ready = !self.request.target.trim().is_empty();
-                self.watch_control(ui, p, ready);
-                let op = if rabbit { "requeue" } else { "read" };
-                if primary_action(ui, label(op), ready && (!rabbit || !p.protect)) {
-                    cmd = op;
-                }
-                if rabbit {
-                    ui.allocate_ui_with_layout(
-                        vec2(28., 28.),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            if !ready || p.protect {
-                                ui.disable();
-                            }
-                            let anchor =
-                                icon_button(ui, "more-actions", l("更多操作"), vec2(28., 28.));
-                            egui::Popup::menu(&anchor)
-                                .frame(theme::popup(ui))
-                                .show(|ui| {
-                                    ui.set_width(190.);
-                                    if menu_item(ui, "trash", label("ack")).clicked() {
-                                        cmd = "ack";
-                                        ui.close();
-                                    }
-                                });
-                        },
-                    );
-                }
             });
+            let ready = !blocked && !self.request.target.trim().is_empty();
+            self.watch_control(ui, p, ready);
+            let op = if rabbit { "requeue" } else { "read" };
+            if primary_action(ui, label(op), ready && (!rabbit || !p.protect)) {
+                cmd = op;
+            }
+            if rabbit {
+                ui.allocate_ui_with_layout(
+                    vec2(28., 28.),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if !ready || p.protect {
+                            ui.disable();
+                        }
+                        let anchor = icon_button(ui, "more-actions", l("更多操作"), vec2(28., 28.));
+                        egui::Popup::menu(&anchor)
+                            .frame(theme::popup(ui))
+                            .show(|ui| {
+                                ui.set_width(190.);
+                                if menu_item(ui, "trash", label("ack")).clicked() {
+                                    cmd = "ack";
+                                    ui.close();
+                                }
+                            });
+                    },
+                );
+            }
+        });
+        ui.add_enabled_ui(!blocked, |ui| {
             if rabbit && p.protect {
                 ui.caption(l("取消息会改变投递状态，需要写权限。"));
             }
@@ -1038,6 +1037,7 @@ impl Workspace {
             self.rabbit_snapshot(ui);
         }
         ui.separator();
+        self.show_cached();
         self.history.reconcile();
         if !self.history.find_bar(ui) {
             let kafka_search = p.driver == "kafka";
