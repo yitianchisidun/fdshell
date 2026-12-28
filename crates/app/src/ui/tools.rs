@@ -46,6 +46,39 @@ pub(crate) struct ShellState {
     animation: Option<bool>,
 }
 impl Desktop {
+    pub(super) fn update_allowed(&self) -> bool {
+        self.shell
+            .settings
+            .as_ref()
+            .is_some_and(|d| self.can_install(d))
+    }
+    fn can_install(&self, d: &Settings) -> bool {
+        !(self.shell.tabs.pending.is_some()
+            || self.shell.pending_glass.is_some()
+            || self.draft.is_some()
+            || d.glass_enabled != self.glass_choice()
+            || self.any_session()
+            || self.committing
+            || self.saving.is_some()
+            || self
+                .book
+                .profiles
+                .iter()
+                .any(|p| self.save_blocker(p.id).is_some())
+            || self
+                .studio
+                .structures
+                .values()
+                .any(|s| s.writing() || s.dirty())
+            || d.keys.save() != self.book.shortcuts
+            || d.dark != self.book.dark
+            || d.language != self.language
+            || d.reduce != self.book.reduce_motion
+            || d.hide_latency != self.book.hide_latency
+            || d.ssh_idle_minutes != self.book.ssh_idle_minutes()
+            || d.auto_updates == self.book.disable_updates
+            || d.mono_font != self.book.mono_font)
+    }
     fn glass_choice(&self) -> bool {
         self.shell
             .pending_glass
@@ -185,7 +218,7 @@ impl Desktop {
         ));
         if t < 0.01 {
             if update {
-                update_mark(ui, c + vec2(10., -3.));
+                update_mark(ui, c + vec2(22., 0.));
             }
             return;
         }
@@ -215,9 +248,8 @@ impl Desktop {
                 super::RowStyle::TreeLabel,
                 "",
             );
-            let icon = settings.rect.left_center() + vec2(super::controls::TREE_ARROW + 8., 0.);
             if let Some(version) = self.shell.updates.announcement() {
-                update_mark(ui, icon + vec2(7., -7.));
+                update_mark(ui, settings.rect.right_center() - vec2(18., 0.));
                 let hint = format!("{}  v{version}", l("可用更新"));
                 settings.widget_info(|| {
                     egui::WidgetInfo::labeled(
@@ -231,9 +263,10 @@ impl Desktop {
             if settings.clicked() {
                 self.show_settings();
                 if update
-                    && settings
-                        .interact_pointer_pos()
-                        .is_none_or(|p| p.x <= icon.x + 14.)
+                    && settings.interact_pointer_pos().is_none_or(|p| {
+                        p.x <= settings.rect.left() + super::controls::TREE_ARROW + 22.
+                            || p.x >= settings.rect.right() - 36.
+                    })
                     && let Some(d) = &mut self.shell.settings
                 {
                     d.section = VERSION_SECTION;
@@ -364,15 +397,16 @@ const VERSION_SECTION: usize = 3;
 
 // Paint above the icon without adding a row, a second focus stop or a timer.
 fn update_mark(ui: &Ui, center: egui::Pos2) {
+    use crate::egui::emath::GuiRounding;
     let p = ui.painter();
-    let colors = super::theme::colors(ui);
-    p.circle_filled(center, 7.5, colors.side);
-    p.circle_filled(center, 6.3, colors.danger);
+    let center = center.round_to_pixels(p.pixels_per_point());
+    let danger = super::theme::palette(false).danger;
+    p.circle_filled(center, 9., danger);
     p.text(
         center,
         egui::Align2::CENTER_CENTER,
         "1",
-        egui::FontId::proportional(10.),
+        egui::FontId::proportional(13.),
         egui::Color32::WHITE,
     );
 }
@@ -383,17 +417,17 @@ fn section_menu(ui: &mut Ui, d: &mut Settings, update: bool) {
         let selected = d.query.is_empty() && SECTIONS.get(d.section) == Some(&name);
         super::styled_row(ui, "", l(name), selected, 34., super::RowStyle::Section, "")
     });
-    if update {
-        update_mark(
-            ui,
-            rows[VERSION_SECTION].rect.right_center() - vec2(16., 0.),
-        );
-    }
     let selected = d.query.is_empty().then_some(d.section);
     if let Some(i) = slide.sections(ui, &rows, selected) {
         d.keys.stop();
         d.section = i;
         d.query.clear();
+    }
+    if update {
+        update_mark(
+            ui,
+            rows[VERSION_SECTION].rect.right_center() - vec2(18., 0.),
+        );
     }
 }
 
@@ -527,28 +561,7 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
             || matches("fdshell"))
     {
         found = true;
-        let blocked = app.shell.updates.ready()
-            && (app.any_session()
-                || app.committing
-                || app.saving.is_some()
-                || app
-                    .book
-                    .profiles
-                    .iter()
-                    .any(|p| app.save_blocker(p.id).is_some())
-                || app
-                    .studio
-                    .structures
-                    .values()
-                    .any(|s| s.writing() || s.dirty())
-                || d.keys.save() != app.book.shortcuts
-                || d.dark != app.book.dark
-                || d.language != app.language
-                || d.reduce != app.book.reduce_motion
-                || d.hide_latency != app.book.hide_latency
-                || d.ssh_idle_minutes != app.book.ssh_idle_minutes()
-                || d.auto_updates == app.book.disable_updates
-                || d.mono_font != app.book.mono_font);
+        let blocked = app.shell.updates.ready() && !app.can_install(d);
         app.shell
             .updates
             .show(ui, &app.runtime, &mut d.auto_updates, blocked);

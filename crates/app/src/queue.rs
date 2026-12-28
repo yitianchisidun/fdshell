@@ -108,7 +108,7 @@ pub(crate) struct Reply {
 #[cfg(windows)]
 mod embedded;
 
-pub(crate) fn launch(tty: bool) -> io::Result<tokio::process::Child> {
+pub(crate) fn verified_bridge() -> io::Result<(std::path::PathBuf, fs::File)> {
     use std::io::Read;
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let hash = HASH.get_or_init(|| {
@@ -158,6 +158,11 @@ pub(crate) fn launch(tty: bool) -> io::Result<tokio::process::Child> {
     if hash.finalize()[..] != BRIDGE_HASH[..] {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok((path, file))
+}
+
+pub(crate) fn launch(tty: bool) -> io::Result<tokio::process::Child> {
+    let (path, _guard) = verified_bridge()?;
     let mut cmd = tokio::process::Command::new(path);
     if tty {
         cmd.arg("-tty");

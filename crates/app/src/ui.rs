@@ -270,10 +270,18 @@ impl Desktop {
 }
 impl Desktop {
     fn window_close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) {
+        let install = self.shell.updates.prepared();
+        if install && (!self.update_allowed() || self.exit_blocked(ctx)) {
+            self.shell.updates.cancel_install();
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else if install {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if ctx.input(|i| i.viewport().close_requested()) {
             if self.shell.tabs.pending.is_some() || self.exit_blocked(ctx) {
+                self.shell.updates.cancel_install();
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             } else if self.any_session() {
+                self.shell.updates.cancel_install();
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.shell.tabs.pending = Some(tabs::CloseTarget::Window);
             }

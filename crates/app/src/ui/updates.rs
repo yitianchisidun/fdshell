@@ -1,4 +1,6 @@
 //! Public GitHub Releases only. No profile, shell, private repository or MCP credentials.
+mod install;
+
 use super::{brand, localize as l, option, primary, secondary, theme::Caption as _};
 use crate::egui::{self, Context, Ui, vec2};
 use sha2::{Digest, Sha256};
@@ -14,8 +16,9 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PAGE: &str = "https://github.com/yitianchisidun/fdshell/releases";
 const FAILED: &str = "无法连接 GitHub，请稍后再试";
 const MISMATCH: &str = "安装包校验失败，请重新检查";
-const RETRY: Duration = Duration::from_secs(15 * 60);
-const INTERVAL: Duration = Duration::from_secs(6 * 3600);
+const RETRY: Duration = Duration::from_secs(2 * 60);
+const INTERVAL: Duration = Duration::from_secs(15 * 60);
+const RESUME: Duration = Duration::from_secs(3 * 60);
 
 // Explorer controls the corner and may suppress overlays. Always keep
 // the in-app badge, even when COM or large taskbar icons are unavailable.
@@ -104,11 +107,25 @@ impl Release {
         }))
     }
     // Keep a read-only Windows handle across the review step to block replacement.
-    fn verify(self) -> Answer {
+    fn verify(self, cached: bool) -> Answer {
         let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(MISMATCH)?)
             .join("fdshell")
             .join("updates")
             .join(format!("fdshell-{}-x64.msi", self.version));
+        if cached {
+            if self.digest.is_empty() || !path.is_file() {
+                return Ok(Some(self));
+            }
+            // A stale cache must not hide a newer release or enable installation.
+            let fresh = Self {
+                version: self.version.clone(),
+                tag: self.tag.clone(),
+                digest: self.digest.clone(),
+                size: self.size,
+                installer: None,
+            };
+            return self.verify_file(path).or(Ok(Some(fresh)));
+        }
         self.verify_file(path)
     }
     fn verify_file(mut self, path: PathBuf) -> Answer {
@@ -174,12 +191,15 @@ async fn request(expected: Option<(String, String)>) -> Answer {
         .ok_or(FAILED)?;
     let release = Release::parse(item)?;
     if op == "check" {
-        return Ok(release);
+        let Some(file) = release else { return Ok(None) };
+        return tokio::task::spawn_blocking(move || file.verify(true))
+            .await
+            .map_err(|_| FAILED)?;
     }
     let file = release
         .filter(|f| f.version == version && !digest.is_empty() && f.digest == digest)
         .ok_or(MISMATCH)?;
-    tokio::task::spawn_blocking(move || file.verify())
+    tokio::task::spawn_blocking(move || file.verify(false))
         .await
         .map_err(|_| MISMATCH)?
 }
@@ -218,7 +238,12 @@ pub(crate) struct Updates {
     status: &'static str,
     available: Option<Release>,
     dismissed: String,
-    install: bool,
+    install: install::Install,
+    disabled: bool,
+    focused: bool,
+    last_request: Option<Instant>,
+    checked: Option<String>,
+    wake: Option<(Instant, tokio::task::AbortHandle)>,
     badged: bool,
 }
 impl Updates {
@@ -229,10 +254,10 @@ impl Updates {
     }
 
     pub(crate) fn enable(&mut self) {
-        self.due = Some(Instant::now() + Duration::from_secs(10));
+        self.due = Some(Instant::now() + Duration::from_secs(3));
     }
     fn start(&mut self, rt: &Runtime, ctx: &Context, download: bool) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.install.busy() {
             return;
         }
         let expected = if download {
@@ -252,11 +277,8 @@ impl Updates {
         };
         self.pending = Some(rx);
         self.due = Some(Instant::now() + INTERVAL);
-        // Keep a confirmed release visible during background checks. A fresh
-        // check must release the lock on an installer awaiting review.
-        if let Some(r) = &mut self.available {
-            r.installer = None;
-        }
+        self.last_request = Some(Instant::now());
+        self.stop_timer();
         let paint = ctx.clone();
         rt.spawn(async move {
             let _ = tx.send(request(expected).await);
@@ -264,6 +286,22 @@ impl Updates {
         });
     }
     pub(super) fn poll(&mut self, rt: &Runtime, ctx: &Context, disabled: bool) {
+        let now = Instant::now();
+        let focused = ctx.input(|i| i.focused);
+        if disabled {
+            self.stop_timer();
+        } else if self.due.is_some()
+            && (self.disabled
+                || (focused
+                    && !self.focused
+                    && self
+                        .last_request
+                        .is_some_and(|last| now.duration_since(last) >= RESUME)))
+        {
+            self.due = Some(now);
+        }
+        self.disabled = disabled;
+        self.focused = focused;
         if let Some(rx) = &mut self.pending {
             use oneshot::error::TryRecvError;
             let result = match rx.try_recv() {
@@ -272,10 +310,18 @@ impl Updates {
                 Ok(r) => r,
             };
             self.pending = None;
+            if result.is_ok() {
+                self.checked = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|t| super::local_time::format(t.as_millis() as u64, false, false));
+            }
+            self.due = Some(now + INTERVAL);
             self.status = match result {
                 Err(message) => {
                     // A network timeout is not evidence that an update vanished.
-                    if message == FAILED {
+                    if matches!(message, FAILED | "下载未完成，请检查网络和磁盘空间")
+                    {
                         self.due = Some(Instant::now() + RETRY);
                     } else if matches!(
                         message,
@@ -313,19 +359,33 @@ impl Updates {
             ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(window_icon(badge).into())));
         }
         if !disabled
+            && !self.install.busy()
             && let Some(due) = self.due
-            && !self
-                .available
-                .as_ref()
-                .is_some_and(|r| r.installer.is_some())
         {
-            let until = due.saturating_duration_since(Instant::now());
-            if until.is_zero() {
+            if due <= now {
                 self.start(rt, ctx, false);
-            } else {
-                ctx.request_repaint_after(until);
+            } else if self.wake.as_ref().is_none_or(|(t, _)| *t != due) {
+                // Wake even when the window has no animations, mouse or keyboard input.
+                self.stop_timer();
+                let paint = ctx.clone();
+                let timer = rt.spawn(async move {
+                    tokio::time::sleep_until(due.into()).await;
+                    paint.request_repaint();
+                });
+                self.wake = Some((due, timer.abort_handle()));
             }
         }
+    }
+    fn stop_timer(&mut self) {
+        if let Some((_, timer)) = self.wake.take() {
+            timer.abort();
+        }
+    }
+    pub(super) fn prepared(&mut self) -> bool {
+        self.install.poll(&mut self.status)
+    }
+    pub(super) fn cancel_install(&mut self) {
+        self.install.cancel(&mut self.status);
     }
     pub(super) fn announcement(&self) -> Option<&str> {
         self.available
@@ -351,36 +411,65 @@ impl Updates {
         option(ui, l("自动检查更新"), auto);
         ui.separator();
         ui.add_space(8.);
-        let mut download = false;
-        if let Some(r) = &self.available {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(super::bold(&format!("v{}", r.version), 15.));
-                if r.size > 0 {
-                    ui.caption(format!("{:.1} MiB", r.size as f64 / 1048576.));
+        let busy = self.pending.is_some() || self.install.busy();
+        let ready = self.ready();
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8., 6.);
+            ui.spacing_mut().interact_size.y = 32.;
+            if let Some(r) = &self.available {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(super::bold(
+                        &format!("{}  v{}", l("可用更新"), r.version),
+                        15.,
+                    ));
+                    if r.size > 0 {
+                        ui.caption(format!("{:.1} MiB", r.size as f64 / 1048576.));
+                    }
+                    if secondary(ui, l("查看发布说明")) {
+                        ui.ctx()
+                            .open_url(egui::OpenUrl::new_tab(format!("{PAGE}/tag/{}", r.tag)));
+                    }
+                });
+            }
+            if !self.status.is_empty() && self.status != "发现新版本" {
+                let text = l(self.status);
+                if matches!(self.status, "已是最新正式版本" | "安装包已校验") {
+                    ui.label(text);
+                } else if busy {
+                    ui.caption(text);
+                } else {
+                    ui.colored_label(super::theme::colors(ui).danger, text);
                 }
-                if secondary(ui, l("查看发布说明")) {
-                    ui.ctx()
-                        .open_url(egui::OpenUrl::new_tab(format!("{PAGE}/tag/{}", r.tag)));
-                }
-            });
-        }
-        if !self.status.is_empty() {
-            ui.label(l(self.status));
-        }
-        if self.pending.is_some() {
-            super::inline_loading(ui);
-        } else {
-            ui.add_space(5.);
+            }
+            if busy {
+                super::inline_loading(ui);
+                return;
+            }
+            if ready && self.status != install::MANUAL {
+                ui.caption(l(if blocked {
+                    "请先保存修改并关闭活动会话"
+                } else {
+                    "安装完成后将自动重新打开 fdshell"
+                }));
+            }
             ui.horizontal_wrapped(|ui| {
                 if let Some(r) = &self.available
                     && !r.digest.is_empty()
                 {
-                    if r.installer.is_some() {
-                        self.install = ui
+                    if ready {
+                        if self.status == install::MANUAL {
+                            if primary(ui, l("打开安装包目录")) && !install::open_cache() {
+                                self.status = "无法打开安装包目录";
+                            }
+                        } else if ui
                             .add_enabled_ui(!blocked, |ui| primary(ui, l("退出并安装")))
-                            .inner;
-                    } else {
-                        download = primary(ui, l("下载更新"));
+                            .inner
+                        {
+                            self.status = "正在准备安装…";
+                            self.install.start(rt, ui.ctx(), r);
+                        }
+                    } else if primary(ui, l("下载更新")) {
+                        self.start(rt, ui.ctx(), true);
                     }
                 }
                 if self.announcement().is_some() && secondary(ui, l("稍后")) {
@@ -391,37 +480,13 @@ impl Updates {
                     self.start(rt, ui.ctx(), false);
                 }
             });
-            if blocked
-                && self
-                    .available
-                    .as_ref()
-                    .is_some_and(|r| r.installer.is_some())
-            {
-                ui.caption(l("请先保存修改并关闭活动会话"));
+            if let Some(at) = &self.checked {
+                ui.caption(format!("{}  {at}", l("上次检查")));
             }
-        }
-        if download {
-            self.start(rt, ui.ctx(), true);
-        }
-        if self.install {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+        });
     }
-    pub(super) fn finish(&self) {
-        if self.install
-            && let Some((path, _)) = self.available.as_ref().and_then(|r| r.installer.as_ref())
-            && let Some(root) = std::env::var_os("SystemRoot")
-        {
-            let program = PathBuf::from(root).join("System32").join("msiexec.exe");
-            if std::process::Command::new(program)
-                .arg("/i")
-                .arg(path)
-                .spawn()
-                .is_err()
-            {
-                eprintln!("Windows Installer unavailable");
-            }
-        }
+    pub(super) fn finish(&mut self) {
+        self.install.commit();
     }
 }
 
@@ -510,6 +575,38 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn reenable_and_refocus_trigger_only_one_check() -> std::io::Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let ctx = Context::default();
+        let mut state = Updates::default();
+        state.enable();
+        state.poll(&rt, &ctx, true);
+        assert!(state.wake.is_none());
+        state.poll(&rt, &ctx, false);
+        assert!(state.pending.is_some());
+        let first = state.last_request;
+        state.poll(&rt, &ctx, false);
+        assert_eq!(state.last_request, first);
+        let (tx, rx) = oneshot::channel();
+        state.pending = Some(rx);
+        assert!(tx.send(Ok(None)).is_ok());
+        state.poll(&rt, &ctx, false);
+        assert!(state.pending.is_none() && state.checked.is_some());
+        assert!(state.wake.is_some());
+        state.last_request = Instant::now().checked_sub(RESUME);
+        state.focused = false;
+        let _ = ctx.run(
+            egui::RawInput {
+                focused: true,
+                ..Default::default()
+            },
+            |ctx| state.poll(&rt, ctx, false),
+        );
+        assert!(state.pending.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn scheduled_release_badge_tracks_real_results_and_recovers()
     -> Result<(), Box<dyn std::error::Error>> {
         let ctx = Context::default();
@@ -530,7 +627,7 @@ mod tests {
         assert!(
             updates
                 .due
-                .is_some_and(|t| t > Instant::now() + Duration::from_secs(5 * 3600))
+                .is_some_and(|t| t > Instant::now() + Duration::from_secs(14 * 60))
         );
         let release = |s: &str| {
             Release::parse(crate::queue::Item {
@@ -599,6 +696,7 @@ mod tests {
             let mut height = 0.;
             let _ = ctx.run(
                 egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(226., 240.))),
                     events,
                     ..Default::default()
                 },
@@ -624,6 +722,8 @@ mod tests {
         assert_eq!(before, run(&mut app, None));
         run(&mut app, Some(pos2(30., 79.)));
         assert_eq!(app.shell.settings.take().ok_or("icon")?.section, 3);
+        run(&mut app, Some(pos2(208., 82.)));
+        assert_eq!(app.shell.settings.take().ok_or("badge")?.section, 3);
         run(&mut app, Some(pos2(100., 82.)));
         assert_eq!(app.shell.settings.take().ok_or("label")?.section, 0);
         app.shell.updates.later();

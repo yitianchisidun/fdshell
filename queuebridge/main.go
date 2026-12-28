@@ -216,6 +216,11 @@ func main() {
 	// Keep SDK diagnostics (which may contain endpoint details) off the reply stream.
 	out := os.Stdout
 	os.Stdout = os.Stderr
+	// The updater has its own two-phase pipe. It is never a protocol request.
+	if len(os.Args) == 2 && os.Args[1] == "-install" {
+		installUpdate(os.Stdin, out)
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "-tty" {
 		if err := console(os.Stdin, out); err != nil {
 			os.Exit(1)

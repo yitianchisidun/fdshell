@@ -50,6 +50,10 @@ impl Language {
         }
     }
 
+    pub(crate) fn active() -> Self {
+        ACTIVE.get()
+    }
+
     pub fn activate(self) -> bool {
         let resolved = if self == Self::System {
             Self::from_tag(&sys_locale::get_locale().unwrap_or_default())
@@ -1766,6 +1770,42 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "统计精确总数" => ["統計精確總數", "正確な総数を取得", "Get exact count"],
         "已加载页" => ["已載入頁", "読み込み済みのページ", "Loaded pages"],
+        "正在准备安装…" => [
+            "正在準備安裝…",
+            "インストールを準備中…",
+            "Preparing installation…",
+        ],
+        "无法启动更新程序，请重试或手动安装" => [
+            "無法啟動更新程式，請重試或手動安裝",
+            "更新プログラムを起動できません。再試行するか、手動でインストールしてください。",
+            "Updater unavailable. Retry or install manually.",
+        ],
+        "未找到匹配的安装目录，请手动安装" => [
+            "找不到相符的安裝目錄，請手動安裝",
+            "インストール先が一致しません。手動でインストールしてください。",
+            "Installation not found. Install manually.",
+        ],
+        "安装已取消，请先保存修改并关闭活动会话" => [
+            "已取消安裝，請先儲存修改並關閉活動工作階段",
+            "インストールを中止しました。変更を保存してセッションを終了してください。",
+            "Installation canceled. Save changes and close active sessions first.",
+        ],
+        "安装完成后将自动重新打开 fdshell" => [
+            "安裝完成後將自動重新開啟 fdshell",
+            "インストール後に fdshell を自動的に開きます。",
+            "fdshell will reopen automatically after installation.",
+        ],
+        "打开安装包目录" => [
+            "開啟安裝程式目錄",
+            "インストーラーフォルダを開く",
+            "Open installer folder",
+        ],
+        "无法打开安装包目录" => [
+            "無法開啟安裝程式目錄",
+            "インストーラーフォルダを開けません",
+            "Cannot open installer folder",
+        ],
+        "上次检查" => ["上次檢查", "前回の確認", "Last checked"],
         "自动刷新" => ["自動重新整理", "自動更新", "Auto refresh"],
         "镜像仓库" => ["映像倉庫", "リポジトリ", "Repository"],
         "新名称" => ["新名稱", "新しい名前", "New name"],
