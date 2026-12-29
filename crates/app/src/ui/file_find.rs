@@ -48,6 +48,7 @@ fn replace(f: &mut Find, d: &mut Draft, all: bool, rt: &Handle, ctx: &egui::Cont
 }
 pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
     let loading = v.loading();
+    let logs = v.log.is_some();
     let f = &mut v.find;
     let draft = &mut v.draft;
     if let Some(d) = draft.as_mut() {
@@ -134,7 +135,7 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
                                     ui,
                                     field_id,
                                     &mut f.query,
-                                    l("查找"),
+                                    l(if logs { "在当前页查找" } else { "查找" }),
                                     &count,
                                     28.,
                                     512,

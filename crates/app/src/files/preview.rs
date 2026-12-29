@@ -1,4 +1,5 @@
 //! Checked UTF-8 snapshots with a progressive, read-only prefix during transfer.
+pub(crate) mod log;
 use super::{Channel, Entry, Frame, INVALID, Result, destination, directory::Checkout};
 use crate::{Profile, egui};
 use std::time::Duration;
@@ -383,6 +384,7 @@ impl Drop for Request {
     }
 }
 pub(crate) struct Preview {
+    pub log: Option<Box<log::Log>>,
     pub source: Source,
     pub index: u64,
     pub edit: bool,
@@ -407,8 +409,12 @@ impl Preview {
     pub fn new(mut source: Source, edit: bool) -> Self {
         source.continuous =
             !source.raster() && !source.sysfs() && source.size <= INLINE_BYTES as u64;
-        let edit = edit && !source.sysfs();
+        let log = !source.sysfs()
+            && (log::matches(&source.entry) || (!edit && log::large_text(&source.entry)))
+            && (!edit || source.size > INLINE_BYTES as u64);
+        let edit = edit && !source.sysfs() && !log;
         Self {
+            log: log.then(Box::default),
             source,
             index: 0,
             edit,
@@ -431,6 +437,15 @@ impl Preview {
         p: &Profile,
         browser: &super::Browser,
     ) {
+        if self.log.is_some() {
+            let seek = if log::matches(&self.source.entry) {
+                log::Seek::Tail
+            } else {
+                log::Seek::Head
+            };
+            self.request_log(rt, ctx, p, browser, seek);
+            return;
+        }
         self.load(rt, ctx, p, 0, browser);
     }
     pub fn load(
@@ -445,7 +460,11 @@ impl Preview {
             self.result = Some(Err(UNSUPPORTED));
             return;
         }
-        if self.protected() || self.pending.is_some() || index >= self.source.pages() {
+        if self.log.is_some()
+            || self.protected()
+            || self.pending.is_some()
+            || index >= self.source.pages()
+        {
             return;
         }
         self.draft = None;
@@ -512,6 +531,9 @@ impl Preview {
         });
     }
     pub fn poll(&mut self) -> Option<bool> {
+        if self.log.is_some() {
+            return self.poll_log();
+        }
         if let Some(first) = self.first.as_mut()
             && let Ok(mut page) = first.try_recv()
         {

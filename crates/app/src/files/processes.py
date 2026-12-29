@@ -26,13 +26,33 @@ def stat(pid):
     return (name, int(cols[19])), int(cols[1]), int(cols[11]) + int(cols[12]), int(cols[21])
 
 
-def sample():
-    with os.scandir("/proc") as entries:
-        pids = [int(e.name) for e in itertools.islice(entries, 4096)
-                if e.name.isdecimal() and int(e.name) != os.getpid()]
+def owned(pid):
+    # A direct read never extends to a different account, even as root.
+    uid = os.getuid()
+    if pid <= 1 or uid != os.geteuid() or pid == os.getpid():
+        return False
+    with open("/proc/%d/status" % pid, "rb") as f:
+        for line in f.read(4096).splitlines():
+            if line.startswith(b"Uid:"):
+                return line.split()[1:] == [str(uid).encode()] * 4
+    return False
+
+
+def sample(only=None, counts=None):
+    if only is None:
+        with os.scandir("/proc") as entries:
+            pids = [int(e.name) for e in itertools.islice(entries, 4096)
+                    if e.name.isdecimal() and int(e.name) != os.getpid()]
+            if counts is not None:
+                counts.append(next(entries, None) is not None)
+    else:
+        pids = [only]
+        counts.append(False)
     previous = {}
     for pid in pids:
         try:
+            if only is not None and not owned(pid):
+                continue
             identity, _, ticks, _ = stat(pid)
             previous[pid] = identity, ticks, time.monotonic()
         except (OSError, ValueError):
@@ -44,11 +64,15 @@ def sample():
     for pid, (identity, before, at) in previous.items():
         try:
             current, _, ticks, rss = stat(pid)
+            if only is not None and not owned(pid):
+                continue
         except (OSError, ValueError):
             continue
         if current == identity and ticks >= before and rss >= 0:
             cpu = round((ticks - before) * 1000 / ((time.monotonic() - at) * hz))
             rows[pid] = (identity, cpu, rss * page)
+    if counts is not None:
+        counts.append(len(rows))
     # Interleave both rankings so a local sort always has both sets of leaders.
     cpu_order = sorted(rows, key=lambda p: rows[p][1], reverse=True)
     mem_order = sorted(rows, key=lambda p: rows[p][2], reverse=True)
@@ -143,5 +167,30 @@ def main():
             os.close(fd)
 
 
+def inspect():
+    # Read-only, single reply. No terminal or signal request accepted here.
+    signal.alarm(15)
+    request = sys.stdin.buffer.readline(16)
+    only = None
+    if request != b"SAMPLE\n":
+        if not request.startswith(b"FIND ") or not request.endswith(b"\n"):
+            return
+        text = request[5:-1]
+        if not text.isdigit() or not 2 <= int(text) <= 4194304:
+            return
+        only = int(text)
+    counts, rows = [], []
+    protected = ancestors() if only is None else None
+    for pid, (identity, cpu, rss) in sample(only, counts).items():
+        fd = pin(pid, identity, protected) if protected else None
+        rows.append([pid, identity[0], cpu, rss, fd is not None, identity[1]])
+        if fd is not None:
+            os.close(fd)
+    print(json.dumps([rows, *counts], separators=(",", ":")))
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["mcp"]:
+        inspect()
+    else:
+        main()

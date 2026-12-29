@@ -1,18 +1,22 @@
 //! Exact grammar for the editor. No SQL fragments cross the worker boundary.
+pub(crate) mod diagnostic;
 pub(crate) mod report;
 use super::{BLOCK, Table, quote};
 type Result<T> = std::result::Result<T, &'static str>;
 #[derive(Clone)]
 pub(crate) enum Plan {
     Numbers(Vec<i64>),
+    Diagnostic(diagnostic::Diagnostic),
     Report(Box<report::Report>),
-    Table(Select),
+    Table(Box<Select>),
 }
 #[derive(Clone)]
 pub(crate) struct Filter {
     pub field: String,
     pub op: &'static str,
     pub value: Option<String>,
+    pub lower: bool,
+    pub list: Vec<String>,
 }
 #[derive(Clone)]
 pub(crate) struct Select {
@@ -23,10 +27,106 @@ pub(crate) struct Select {
     pub columns: Vec<String>,
     pub order: Option<(String, bool)>,
     pub limit: usize,
+    pub range: Range,
+}
+
+/// SQL LIMIT caps the complete logical result. Each transport asks for just
+/// one slice of that result plus at most one discarded lookahead row.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Range {
+    pub total: Option<usize>,
+    offset: usize,
+    probe: bool,
+    auto_size: bool,
+}
+impl Range {
+    pub fn fixed(n: usize) -> Self {
+        Self {
+            total: Some(n),
+            ..Self::default()
+        }
+    }
+    /// Only the initial desktop page adapts after live metadata is known.
+    /// Client-specified page sizes must never silently change the next offset.
+    pub fn fit(self, limit: usize, columns: usize) -> (Self, usize) {
+        if self.auto_size {
+            let max = crate::catalog::page_sizes(columns)[2];
+            if limit > max {
+                return (
+                    Self {
+                        probe: true,
+                        ..self
+                    },
+                    max,
+                );
+            }
+        }
+        (self, limit)
+    }
+    fn initial(self) -> usize {
+        self.total.unwrap_or(500).min(1000)
+    }
+    pub fn clause(self, size: usize) -> String {
+        let mut sql = format!(" LIMIT {}", size + usize::from(self.probe));
+        if self.offset != 0 {
+            sql.push_str(&format!(" OFFSET {}", self.offset));
+        }
+        sql
+    }
+    fn display(self) -> String {
+        let mut sql = self
+            .total
+            .map(|n| format!("\nLIMIT {n}"))
+            .unwrap_or_default();
+        if self.offset != 0 {
+            sql.push_str(&format!(" OFFSET {}", self.offset));
+        }
+        sql
+    }
+}
+impl Plan {
+    pub fn editor_page(&self) -> Result<Self> {
+        let mut first = self.page(0, crate::catalog::paging::DEFAULT)?;
+        match &mut first {
+            Self::Table(t) => t.range.auto_size = true,
+            Self::Report(r) => r.range.auto_size = true,
+            _ => {}
+        }
+        Ok(first)
+    }
+    pub fn pageable(&self) -> bool {
+        match self {
+            Self::Table(t) => !t.explain && !t.count,
+            Self::Report(r) => !r.explain,
+            _ => false,
+        }
+    }
+    pub fn page(&self, index: usize, size: usize) -> Result<Self> {
+        if !(1..=1000).contains(&size) || index > crate::catalog::paging::MAX_INDEX {
+            return Err(BLOCK);
+        }
+        let mut page = self.clone();
+        let (range, limit) = match &mut page {
+            Self::Table(t) if !t.count && !t.explain => (&mut t.range, &mut t.limit),
+            Self::Report(r) if !r.explain => (&mut r.range, &mut r.limit),
+            _ if index == 0 => return Ok(page),
+            _ => return Err("该结果只有一页。"),
+        };
+        let skip = index.checked_mul(size).ok_or(BLOCK)?;
+        let left = range.total.unwrap_or(usize::MAX).saturating_sub(skip);
+        if left == 0 {
+            return Err("页码超出 SQL 指定的行数范围。");
+        }
+        range.offset = range.offset.checked_add(skip).ok_or(BLOCK)?;
+        *limit = size.min(left);
+        range.probe = left > size;
+        Ok(page)
+    }
 }
 impl Plan {
     pub fn formatted(&self, pg: bool) -> String {
         match self {
+            Self::Diagnostic(d) => d.formatted(),
             Self::Report(r) => r.formatted(pg),
             Self::Numbers(v) => v
                 .iter()
@@ -59,11 +159,11 @@ impl Plan {
                     )
                 });
                 format!(
-                    "{}SELECT {fields}\nFROM {}.{}{condition}{sort}\nLIMIT {};",
+                    "{}SELECT {fields}\nFROM {}.{}{condition}{sort}{};",
                     if v.explain { "EXPLAIN " } else { "" },
                     quote(&v.table.schema, pg),
                     quote(&v.table.name, pg),
-                    v.limit
+                    v.range.display()
                 )
             }
         }
@@ -119,21 +219,31 @@ impl Input<'_> {
         }
         explain
     }
-    fn limit(&mut self) -> Result<usize> {
+    fn limit(&mut self) -> Result<Range> {
+        let mut range = Range::default();
         if self.keyword("LIMIT") {
-            return usize::try_from(self.number(false)?).map_err(|_| BLOCK);
-        }
-        if !matches!(self.dialect, Dialect::Mysql) && self.keyword("FETCH") {
+            range.total = Some(self.bound()?);
+        } else if !matches!(self.dialect, Dialect::Mysql) && self.keyword("FETCH") {
             if !(self.keyword("FIRST") || self.keyword("NEXT")) {
                 return Err(BLOCK);
             }
-            let size = usize::try_from(self.number(false)?).map_err(|_| BLOCK)?;
+            range.total = Some(self.bound()?);
             if !(self.keyword("ROW") || self.keyword("ROWS")) || !self.keyword("ONLY") {
                 return Err(BLOCK);
             }
-            return Ok(size);
         }
-        Ok(500)
+        if self.keyword("OFFSET") {
+            range.offset = self.bound()?;
+        }
+        if range.total == Some(0) {
+            return Err(BLOCK);
+        }
+        Ok(range)
+    }
+    fn bound(&mut self) -> Result<usize> {
+        u32::try_from(self.number(false)?)
+            .map(|v| v as usize)
+            .map_err(|_| BLOCK)
     }
     fn number(&mut self, signed: bool) -> Result<i64> {
         let start = usize::from(signed && self.rest.starts_with(['-', '+']));
@@ -141,7 +251,7 @@ impl Input<'_> {
             .bytes()
             .take_while(u8::is_ascii_digit)
             .count();
-        if len == 0 || len > if signed { 19 } else { 4 } {
+        if len == 0 || len > if signed { 19 } else { 10 } {
             return Err(BLOCK);
         }
         let (val, tail) = self.rest.split_at(start + len);
@@ -162,6 +272,8 @@ impl Input<'_> {
                 field,
                 op: if neg { "IS NOT NULL" } else { "IS NULL" },
                 value: None,
+                lower: false,
+                list: Vec::new(),
             });
         }
         let op = if self.keyword("LIKE") {
@@ -174,6 +286,15 @@ impl Input<'_> {
             self.rest = self.rest[op.len()..].trim_start();
             op
         };
+        Ok(Filter {
+            field,
+            op,
+            value: Some(self.scalar_value()?),
+            lower: false,
+            list: Vec::new(),
+        })
+    }
+    fn scalar_value(&mut self) -> Result<String> {
         let value = if let Some(mut rest) = self.rest.strip_prefix('\'') {
             let mut value = String::new();
             loop {
@@ -206,11 +327,7 @@ impl Input<'_> {
             self.rest = tail.trim_start();
             val.to_owned()
         };
-        Ok(Filter {
-            field,
-            op,
-            value: Some(value),
-        })
+        Ok(value)
     }
     fn name(&mut self) -> Result<String> {
         let q = if matches!(self.dialect, Dialect::Mysql) {
@@ -297,7 +414,9 @@ pub(crate) fn parse<'a>(
 }
 fn parse_input<'a>(input: Input<'_>, tables: impl Iterator<Item = &'a Table>) -> Result<Plan> {
     let tables = tables.collect::<Vec<_>>();
-    simple(input, tables.iter().copied()).or_else(|_| report::parse(input, &tables))
+    simple(input, tables.iter().copied())
+        .or_else(|_| diagnostic::parse(input, &tables))
+        .or_else(|_| report::parse(input, &tables))
 }
 fn simple<'a>(mut input: Input<'_>, mut tables: impl Iterator<Item = &'a Table>) -> Result<Plan> {
     let explain = input.explain();
@@ -369,20 +488,21 @@ fn simple<'a>(mut input: Input<'_>, mut tables: impl Iterator<Item = &'a Table>)
     } else {
         None
     };
-    let limit = input.limit()?;
+    let range = input.limit()?;
     input.symbol(';');
-    if !(1..=1000).contains(&limit) || !input.rest.is_empty() {
+    if !input.rest.is_empty() {
         return Err(BLOCK);
     }
-    Ok(Plan::Table(Select {
+    Ok(Plan::Table(Box::new(Select {
         explain,
         count,
         filter,
         table,
         columns,
         order,
-        limit,
-    }))
+        limit: range.initial(),
+        range,
+    })))
 }
 
 // Advisory copy only. The parser rejects the full batch independently.
@@ -480,10 +600,77 @@ mod tests {
         assert!(
             matches!(run("SELECT * FROM orders FETCH FIRST 19 ROWS ONLY")?, Plan::Table(t) if t.limit == 19)
         );
-        assert!(run("SELECT * FROM orders FETCH NEXT 1001 ROWS ONLY").is_err());
+        assert!(run("SELECT * FROM orders FETCH NEXT 1001 ROWS ONLY").is_ok());
         assert!(run("SELECT * FROM orders FETCH NEXT 1 ROW WITH TIES").is_err());
         assert!(run("SELECT * FROM `orders`").is_err());
         assert!(run("SELECT * FROM orders; DELETE FROM orders").is_err());
+        Ok(())
+    }
+    #[test]
+    fn wide_result_fits_once_and_keeps_user_offsets() -> Result<()> {
+        let table = Table {
+            schema: "public".into(),
+            name: "orders".into(),
+            base: true,
+            comment: String::new(),
+        };
+        let q = parse(
+            "SELECT * FROM orders LIMIT 211 OFFSET 7",
+            true,
+            [&table].into_iter(),
+        )?;
+        let Plan::Table(t) = q.editor_page()? else {
+            return Err(BLOCK);
+        };
+        let (range, size) = t.range.fit(t.limit, 300);
+        assert_eq!(size, 160);
+        assert_eq!(range.clause(size), " LIMIT 161 OFFSET 7");
+        let Plan::Table(next) = q.page(1, size)? else {
+            return Err(BLOCK);
+        };
+        assert_eq!(next.range.clause(next.limit), " LIMIT 51 OFFSET 167");
+        let Plan::Table(mcp) = q.page(1, 50)? else {
+            return Err(BLOCK);
+        };
+        assert_eq!(mcp.range.fit(50, 2000).1, 50);
+        Ok(())
+    }
+    #[test]
+    fn server_pages_are_bounded_and_obey_the_original_sql_range() -> Result<()> {
+        let table = Table {
+            schema: "public".into(),
+            name: "orders".into(),
+            base: true,
+            comment: String::new(),
+        };
+        for pg in [true, false] {
+            let plan = parse(
+                "SELECT id FROM orders LIMIT 1205 OFFSET 7",
+                pg,
+                [&table].into_iter(),
+            )?;
+            for (index, expected) in [
+                (0, " LIMIT 501 OFFSET 7"),
+                (1, " LIMIT 501 OFFSET 507"),
+                (2, " LIMIT 205 OFFSET 1007"),
+            ] {
+                let Plan::Table(t) = plan.page(index, 500)? else {
+                    return Err(BLOCK);
+                };
+                assert_eq!(t.range.clause(t.limit), expected);
+            }
+            assert!(plan.page(3, 500).is_err());
+            assert!(plan.page(0, 1001).is_err());
+            assert!(plan.page(usize::MAX, 1).is_err());
+            assert!(plan.formatted(pg).ends_with("LIMIT 1205 OFFSET 7;"));
+            for q in [
+                "SELECT * FROM orders OFFSET -1",
+                "SELECT * FROM orders LIMIT 5 OFFSET 0;DELETE FROM orders",
+                "SELECT * FROM orders OFFSET 4294967296",
+            ] {
+                assert!(parse(q, pg, [&table].into_iter()).is_err());
+            }
+        }
         Ok(())
     }
     #[test]
@@ -498,7 +685,7 @@ mod tests {
         let fetch = "SELECT * FROM orders FETCH FIRST 12 ROWS ONLY";
         assert!(matches!(run(fetch,true)?,Plan::Table(t) if t.limit == 12));
         assert!(run(fetch, false).is_err());
-        assert!(run("SELECT * FROM orders FETCH NEXT 1001 ROWS ONLY", true).is_err());
+        assert!(run("SELECT * FROM orders FETCH NEXT 1001 ROWS ONLY", true).is_ok());
         for pg in [true, false] {
             for sql in [
                 "SELECT a.id AS pk, MAX(b.id) AS top_id FROM orders a LEFT JOIN orders b ON a.id=b.id WHERE a.id >= 2 OR b.id IS NULL GROUP BY a.id ORDER BY top_id DESC, pk ASC LIMIT 12",
@@ -518,7 +705,7 @@ mod tests {
             assert!(run(&pretty, !pg).is_err());
             for bad in [
                 "SELECT SUM(id) FROM orders GROUP BY id; DELETE FROM orders",
-                "SELECT a.id FROM orders a JOIN orders b ON a.id=b.id LIMIT 1001",
+                "SELECT a.id FROM orders a JOIN orders b ON a.id=b.id LIMIT 4294967296",
                 "SELECT a.id FROM orders a LEFT JOIN orders b ON a.id=b.id FOR UPDATE",
                 "select id,id from orders limit 2",
                 "select id from orders order by sleep(4) limit 2",

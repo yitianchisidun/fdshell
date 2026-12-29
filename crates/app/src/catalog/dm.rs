@@ -19,9 +19,16 @@ pub(crate) const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::fro
 const TLS_ERROR: &str = "达梦安全连接失败，请检查加密模式、证书、主机名和登录凭据。";
 const DRIVER: &str = "无法释放内置达梦驱动，请检查本机目录权限和磁盘空间。";
 const JVM: &str = "无法启动达梦组件，请修复安装。";
-pub(super) const IO: &str = "达梦连接中断，请刷新核实操作结果。";
+pub(crate) const IO: &str = "达梦连接中断，请刷新核实操作结果。";
+pub(crate) const ACCESS: &str = "达梦账号无权读取此对象。";
+pub(crate) const SYNTAX: &str = "达梦无法解析该语句，请检查版本与语法。";
+pub(crate) const COLUMN: &str = "找不到查询字段，请检查名称或刷新表结构。";
+pub(crate) const CHANGED: &str = "表或字段已变化，请刷新表清单。";
 const DENIED: &str = "达梦操作失败，请检查权限、约束和数据格式。";
 const LARGE: &str = "结果过大，请缩小范围。";
+pub(crate) fn driver_error(e: &str) -> bool {
+    matches!(e, DRIVER | JVM | runtime::LOCAL | runtime::DIGEST)
+}
 pub(crate) type Values = Vec<Option<String>>;
 pub(crate) struct Session {
     _child: Box<Child>,
@@ -230,7 +237,14 @@ impl Session {
         if code != 0 {
             #[cfg(test)]
             eprintln!("DM error {code}");
-            return Err(DENIED);
+            return Err(match code {
+                -5504 => ACCESS,
+                -2103 => super::DATABASE_NOT_FOUND,
+                -2106 => CHANGED,
+                -2111 => COLUMN,
+                -2007 => SYNTAX,
+                _ => DENIED,
+            });
         }
         Ok(())
     }
@@ -331,8 +345,19 @@ impl Session {
             " AND INSTR(LOWER(OWNER),LOWER(?))>0"
         };
         args.extend(edge);
+        // ALL_OBJECTS is a large privilege-filtered view. Read it once. Keep
+        // both visible owners and empty schemas explicitly owned by this user.
         let sql = format!(
-            "SELECT OWNER FROM (SELECT OWNER FROM ALL_OBJECTS UNION SELECT USER FROM DUAL UNION SELECT OBJECT_NAME FROM ALL_OBJECTS WHERE OBJECT_TYPE='SCH' AND OWNER=USER) D WHERE 1=1 {filter} {cond} ORDER BY OWNER {dir} LIMIT 201 OFFSET {skip}"
+            "WITH names AS (
+               SELECT DISTINCT OWNER,CASE WHEN OBJECT_TYPE='SCH' AND OWNER=USER THEN OBJECT_NAME END own_schema
+               FROM ALL_OBJECTS
+             )
+             SELECT OWNER FROM (
+               SELECT CASE WHEN f=0 THEN n.OWNER ELSE n.own_schema END OWNER
+               FROM names n CROSS JOIN (SELECT 0 f FROM DUAL UNION ALL SELECT 1 FROM DUAL) flags
+               WHERE f=0 OR n.own_schema IS NOT NULL
+               UNION SELECT USER FROM DUAL
+             ) D WHERE 1=1 {filter} {cond} ORDER BY OWNER {dir} LIMIT 201 OFFSET {skip}"
         );
         Ok(self
             .rows(&sql, &args)
@@ -346,21 +371,129 @@ impl Session {
 use super::{
     ColumnInfo, KeyKind, Preview, Select, Table, UNSUPPORTED, Window, cell, manage::Field,
 };
-pub(super) async fn columns(c: &mut Session, t: &Table) -> Result<Vec<Values>> {
+// Some DM8 builds key ALL_COL_COMMENTS.OWNER by the owning *user*,
+// even when ALL_TAB_COLS.OWNER is a schema. A direct join duplicates columns
+// and can leak another schema's comments into the preview or exported DDL.
+pub(super) async fn column_notes(
+    c: &mut Session,
+    t: &Table,
+) -> Result<Option<std::collections::BTreeMap<String, String>>> {
+    notes_and_indexes(c, t, None).await
+}
+
+async fn notes_and_indexes(
+    c: &mut Session,
+    t: &Table,
+    indexes: Option<&mut std::collections::HashSet<String>>,
+) -> Result<Option<std::collections::BTreeMap<String, String>>> {
     if t.schema != c.schema {
         return Err(FAIL);
     }
-    let mut rows=c.rows("SELECT a.COLUMN_NAME,a.DATA_TYPE,COALESCE(a.DATA_PRECISION,NULLIF(a.CHAR_LENGTH,0),a.DATA_LENGTH),a.DATA_SCALE,a.NULLABLE,k.POSITION,a.DATA_DEFAULT,cc.COMMENTS,0,a.VIRTUAL_COLUMN,a.CHAR_LENGTH
+    let keys = [t.schema.as_str(), t.name.as_str()];
+    const NOTES:&str="SELECT c.COLNAME,c.COMMENT$ FROM SYS.SYSCOLUMNCOMMENTS c
+        WHERE c.SCHNAME=? AND c.TVNAME=? AND c.COMMENT$ IS NOT NULL
+        AND EXISTS(SELECT 1 FROM ALL_TAB_COLS a WHERE a.OWNER=c.SCHNAME AND a.TABLE_NAME=c.TVNAME AND a.COLUMN_NAME=c.COLNAME AND a.HIDDEN_COLUMN='NO')";
+    // Only previews need secondary index markers. UNION ALL keeps the index
+    // lookup out of the primary-key join, adds no round trip, and never
+    // multiplies comments for columns belonging to more than one index.
+    if let Some(indexes) = indexes {
+        let sql = format!(
+            "{NOTES} UNION ALL SELECT DISTINCT COLUMN_NAME,NULL FROM ALL_IND_COLUMNS WHERE TABLE_OWNER=? AND TABLE_NAME=?"
+        );
+        match c.rows(&sql, &[keys[0], keys[1], keys[0], keys[1]]).await {
+            Ok(mut rows) => {
+                rows.retain_mut(|r| {
+                    if let [name, None] = &mut r[..] {
+                        if let Some(name) = name.take() {
+                            indexes.insert(name);
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
+                return collect_notes(rows);
+            }
+            // Some accounts do not see the index dictionary. Preserve the
+            // existing scoped comments and never retry a communication error.
+            Err(ACCESS | CHANGED) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let result = c.rows(NOTES, &keys).await;
+    let rows = match result {
+        Ok(rows) => rows,
+        Err(ACCESS | CHANGED) => {
+            // Restricted accounts may only see ALL_* views. Keep null entries
+            // until after checking uniqueness: they too identify a collision.
+            let rows = c
+                .rows(
+                    "SELECT COLUMN_NAME,COMMENTS FROM ALL_COL_COMMENTS
+              WHERE OWNER=? AND TABLE_NAME=?",
+                    &keys,
+                )
+                .await?;
+            if rows.is_empty() {
+                return Ok(None);
+            }
+            rows
+        }
+        Err(err) => return Err(err),
+    };
+    collect_notes(rows)
+}
+fn collect_notes(rows: Vec<Values>) -> Result<Option<std::collections::BTreeMap<String, String>>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut notes = std::collections::BTreeMap::new();
+    for row in rows {
+        let [Some(name), note]: [Option<String>; 2] = row.try_into().map_err(|_| FAIL)? else {
+            return Err(FAIL);
+        };
+        if !seen.insert(name.clone()) {
+            return Ok(None);
+        }
+        if let Some(note) = note {
+            notes.insert(name, note);
+        }
+    }
+    Ok(Some(notes))
+}
+pub(super) async fn columns(c: &mut Session, t: &Table) -> Result<Vec<Values>> {
+    catalogue_columns(c, t, true).await
+}
+pub(super) async fn catalogue_columns(
+    c: &mut Session,
+    t: &Table,
+    identity: bool,
+) -> Result<Vec<Values>> {
+    read_columns(c, t, identity, None).await
+}
+async fn read_columns(
+    c: &mut Session,
+    t: &Table,
+    identity: bool,
+    indexes: Option<&mut std::collections::HashSet<String>>,
+) -> Result<Vec<Values>> {
+    if t.schema != c.schema {
+        return Err(FAIL);
+    }
+    let mut rows=c.rows("SELECT a.COLUMN_NAME,a.DATA_TYPE,COALESCE(a.DATA_PRECISION,NULLIF(a.CHAR_LENGTH,0),a.DATA_LENGTH),a.DATA_SCALE,a.NULLABLE,k.POSITION,a.DATA_DEFAULT,NULL,0,a.VIRTUAL_COLUMN,a.CHAR_LENGTH,a.DATA_PRECISION
  FROM ALL_TAB_COLS a
  LEFT JOIN (SELECT i.OWNER,i.TABLE_NAME,i.COLUMN_NAME,i.POSITION FROM ALL_CONSTRAINTS p JOIN ALL_CONS_COLUMNS i ON p.OWNER=i.OWNER AND p.CONSTRAINT_NAME=i.CONSTRAINT_NAME WHERE p.CONSTRAINT_TYPE='P') k ON k.OWNER=a.OWNER AND k.TABLE_NAME=a.TABLE_NAME AND k.COLUMN_NAME=a.COLUMN_NAME
- LEFT JOIN ALL_COL_COMMENTS cc ON cc.OWNER=a.OWNER AND cc.TABLE_NAME=a.TABLE_NAME AND cc.COLUMN_NAME=a.COLUMN_NAME
  WHERE a.OWNER=? AND a.TABLE_NAME=? AND a.HIDDEN_COLUMN='NO' ORDER BY a.COLUMN_ID",&[&t.schema,&t.name]).await?;
     if rows.is_empty() || rows.len() > FIELDS {
         return Err(UNSUPPORTED);
     }
+    let mut notes = notes_and_indexes(c, t, indexes).await?;
+    for row in &mut rows {
+        let key = at(row, 0);
+        let note = notes.as_mut().and_then(|m| m.remove(key));
+        row[7] = note;
+        row.push(notes.as_ref().map(|_| "1".into()));
+    }
     // Ordinary accounts cannot read SYS.SYSCOLUMNS. Ask the driver for
     // identity flags without retrieving any records. Fail closed on DDL drift.
-    if t.base {
+    if t.base && identity {
         let sql = format!(
             "SELECT * FROM {}.{} WHERE 1=0",
             ident(&t.schema, true)?,
@@ -399,7 +532,7 @@ pub(super) fn at(r: &Values, i: usize) -> &str {
 pub(super) fn column_type(row: &Values) -> String {
     at(row, 1).trim().to_ascii_lowercase()
 }
-fn time_precision(ty: &str, scale: &str) -> Option<u8> {
+pub(super) fn time_precision(ty: &str, scale: &str) -> Option<u8> {
     let max = match ty.split_ascii_whitespace().next()? {
         "time" => 6,
         "timestamp" | "datetime" => 9,
@@ -409,7 +542,7 @@ fn time_precision(ty: &str, scale: &str) -> Option<u8> {
     let digits = scale.parse::<u16>().ok()?.to_le_bytes()[0];
     (digits <= max).then_some(digits)
 }
-fn declaration(row: &Values) -> String {
+pub(super) fn declaration(row: &Values) -> String {
     let ty = at(row, 1).trim().to_ascii_uppercase();
     let (length, scale) = (at(row, 2), at(row, 3));
     if let Some(digits) = time_precision(&column_type(row), scale) {
@@ -523,7 +656,8 @@ pub(super) fn transferable(ty: &str) -> bool {
         )
 }
 pub(super) async fn metadata(c: &mut Session, t: &Table) -> Result<Preview> {
-    let rows = columns(c, t).await?;
+    let mut indexes = std::collections::HashSet::new();
+    let rows = read_columns(c, t, true, t.base.then_some(&mut indexes)).await?;
     let cols = rows
         .iter()
         .map(|r| {
@@ -544,7 +678,9 @@ pub(super) async fn metadata(c: &mut Session, t: &Table) -> Result<Preview> {
         }
         let auto = at(r, 8) == "1";
         v.info.push(Some(ColumnInfo {
-            key: key.map(|_| KeyKind::Primary),
+            key: key
+                .map(|_| KeyKind::Primary)
+                .or_else(|| indexes.contains(at(r, 0)).then_some(KeyKind::Index)),
             declaration: declaration(r),
             time_precision: time_precision(&v.columns[i].1, at(r, 3)),
             utc: false,
@@ -675,12 +811,7 @@ pub(super) async fn page(
     sel: Option<&Select>,
 ) -> Result<Preview> {
     let mut v = metadata(c, t).await?;
-    let names = |name: &str| {
-        v.columns
-            .iter()
-            .position(|(n, _)| n == name)
-            .ok_or(UNSUPPORTED)
-    };
+    let names = |name: &str| v.columns.iter().position(|(n, _)| n == name).ok_or(COLUMN);
     let mut tail = String::new();
     let mut args = vec![];
     let mut explain = false;
@@ -711,9 +842,15 @@ pub(super) async fn page(
                 if *desc { "DESC" } else { "ASC" }
             );
         }
+        if !s.count && !s.explain {
+            let keys =
+                v.pk.iter()
+                    .map(|&i| v.columns[i].0.clone())
+                    .collect::<Vec<_>>();
+            super::append_tie_breakers(&mut tail, s, &keys, true)?;
+        }
         v.pk.clear();
-        v.size = s.limit;
-        tail += &format!(" LIMIT {}", s.limit);
+
         if count {
             v.columns = vec![("COUNT(*)".into(), "bigint".into())];
             v.excluded = vec![false];
@@ -730,6 +867,9 @@ pub(super) async fn page(
             v.excluded = ids.iter().map(|&i| v.excluded[i]).collect();
             v.insert_names = s.columns.clone();
         }
+        let (range, limit) = s.range.fit(s.limit, v.columns.len());
+        v.size = limit;
+        tail += &range.clause(limit);
         if v.size * v.columns.len() > super::CELL_BUDGET {
             return Err(LARGE);
         }
@@ -769,4 +909,19 @@ pub(super) async fn page(
     let mut page = fill(c, v, &sql, &args, explain).await?;
     w.finish(&mut page)?;
     Ok(page)
+}
+
+#[test]
+fn owner_level_comments_cannot_override_a_schema() -> Result<()> {
+    let row = |note: Option<&str>| vec![Some("label".to_owned()), note.map(str::to_owned)];
+    assert!(collect_notes(vec![row(Some("other schema")), row(None)])?.is_none());
+    assert!(collect_notes(vec![row(Some("other schema")), row(Some("target"))])?.is_none());
+    assert_eq!(
+        collect_notes(vec![row(Some("ok"))])?
+            .ok_or(FAIL)?
+            .get("label")
+            .map(String::as_str),
+        Some("ok")
+    );
+    Ok(())
 }

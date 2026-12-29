@@ -67,7 +67,9 @@ pub(crate) struct Journal {
 }
 impl Journal {
     pub fn open(path: PathBuf, ctx: Context) -> Option<Self> {
-        let (tx, rx) = mpsc::sync_channel(64);
+        // Allow bounded per-client concurrency, including approval, teardown
+        // and background UI reads. Saturation still fails closed.
+        let (tx, rx) = mpsc::sync_channel(super::transport::SLOTS * 16);
         let revision = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         let seed = Arc::new(std::sync::OnceLock::new());

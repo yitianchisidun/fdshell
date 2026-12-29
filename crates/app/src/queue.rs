@@ -268,19 +268,24 @@ pub async fn run(p: &Profile, password: &str, r: &Request) -> Result<Vec<Item>, 
     let err = if r.write() { UNKNOWN } else { FAILED };
     let reply = tokio::time::timeout(Duration::from_secs(12), exchange(data))
         .await
-        .map_err(|_| err)?
+        .map_err(|_| if r.write() { UNKNOWN } else { READ_TIMEOUT })?
         .map_err(|_| err)?;
     match reply.error.as_str() {
         "" => reply.items.ok_or(err),
-        "unsupported" => Err("此 Proxy 不支持该操作，请改用 Remoting。"),
-        "denied" => Err("请检查凭据、命名空间和资源权限。"),
-        "timeout" if !r.write() => Err("请求超时"),
-        "management" => Err("无法读取管理 API，可直接输入队列名。"),
-        "routing" => Err("未确认路由，请检查交换机和路由键。"),
+        "unsupported" => Err(UNSUPPORTED),
+        "denied" => Err(DENIED),
+        "timeout" if !r.write() => Err(READ_TIMEOUT),
+        "management" => Err(MANAGEMENT),
+        "routing" => Err(ROUTING),
         "size" => Err(TOO_LARGE),
         _ => Err(err),
     }
 }
+pub(crate) const UNSUPPORTED: &str = "此 Proxy 不支持该操作，请改用 Remoting。";
+pub(crate) const DENIED: &str = "请检查凭据、命名空间和资源权限。";
+pub(crate) const READ_TIMEOUT: &str = "请求超时";
+pub(crate) const MANAGEMENT: &str = "无法读取管理 API，可直接输入队列名。";
+pub(crate) const ROUTING: &str = "未确认路由，请检查交换机和路由键。";
 pub(crate) const TOO_LARGE: &str = "结果过大，请减少读取条数。";
 pub async fn probe(p: &Profile, password: &str) -> Result<(), &'static str> {
     run(

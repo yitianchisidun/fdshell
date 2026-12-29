@@ -1,5 +1,6 @@
 //! Text windows owned by the live terminal.
 mod compare;
+mod log;
 mod placement;
 use super::{Profile, localize as l};
 use crate::files::preview::{Page, Preview};
@@ -118,14 +119,23 @@ fn contents(
         );
         return;
     }
+    log::navigation(ui, v, live, rt, p, browser);
     let comparing = compare::panel(ui, p, v, live, rt, browser);
     if !comparing && matches!(v.result, Some(Ok(_))) {
         super::file_find::bar(ui, id_for_search(ui, p, v), v, rt.handle());
     }
     let text = v.result.as_ref().and_then(|r| r.as_ref().ok());
-    let lang = text.map_or("", |text| language(&v.source.entry.name, text.wrapped));
+    let lang = text.map_or("", |text| {
+        if v.log.is_some() && !text.wrapped && crate::files::preview::log::matches(&v.source.entry)
+        {
+            "log"
+        } else {
+            language(&v.source.entry.name, text.wrapped)
+        }
+    });
     let saving = v.draft.as_ref().is_some_and(Draft::saving);
-    let show_status = !saving
+    let show_status = v.log.is_none()
+        && !saving
         && !v.loading()
         && text.is_some()
         && v.draft
@@ -143,6 +153,7 @@ fn contents(
     if !comparing {
         ui.allocate_ui(egui::vec2(ui.available_width(), height), |ui| {
             ui.set_height(height);
+            ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
             egui::Frame::NONE
                 .inner_margin(egui::Margin::ZERO)
                 .show(ui, |ui| {
@@ -219,7 +230,7 @@ fn contents(
                                     super::progress_line(ui, area);
                                 }
                             } else {
-                                render(ui, body, lang, v.index, &mut v.find);
+                                render(ui, body, lang, v.index, &mut v.find, v.log.as_deref_mut());
                             }
                         }
                     }
@@ -486,11 +497,25 @@ fn language(name: &str, plain: bool) -> &'static str {
     }
     super::file_mark::language(name).unwrap_or("纯文本")
 }
-fn render(ui: &mut Ui, body: &Page, lang: &str, index: u64, search: &mut crate::files::find::Find) {
+fn render(
+    ui: &mut Ui,
+    body: &Page,
+    lang: &str,
+    index: u64,
+    search: &mut crate::files::find::Find,
+    mut log: Option<&mut crate::files::preview::log::Log>,
+) {
     ui.spacing_mut().item_spacing.y = 2.;
     let mut scroll = egui::ScrollArea::both()
         .id_salt(("file", index))
         .animated(false);
+    if let Some(tail) = log.as_mut().and_then(|state| state.scroll.take()) {
+        scroll = scroll.vertical_scroll_offset(if tail {
+            (body.len() + 2) as f32 * 22.
+        } else {
+            0.
+        });
+    }
     if search.jump
         && let Some(byte) = search.selected()
     {
@@ -512,6 +537,12 @@ fn render(ui: &mut Ui, body: &Page, lang: &str, index: u64, search: &mut crate::
                     })
                     .show(ui, |ui| {
                         for i in range.take_while(|i| *i < body.len()) {
+                            // When pinned to the log tail, the viewport height
+                            // need not be an integer number of text rows.
+                            if log.is_some() && ui.cursor().min.y < ui.clip_rect().min.y {
+                                ui.allocate_space(egui::vec2(0., 20.));
+                                continue;
+                            }
                             let line = body.line(i);
                             let job = highlight(
                                 line,
@@ -547,6 +578,12 @@ fn render(ui: &mut Ui, body: &Page, lang: &str, index: u64, search: &mut crate::
                         }
                     });
             });
+    if let Some(state) = log
+        && state.following
+        && output.state.offset.y + output.inner_rect.height() + 2. < output.content_size.y
+    {
+        state.stop();
+    }
     super::chrome::protect_scroll(ui.ctx(), &output);
 }
 

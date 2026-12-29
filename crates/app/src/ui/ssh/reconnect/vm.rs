@@ -21,6 +21,9 @@ fn ssh_vm_real() -> Result<(), Box<dyn std::error::Error>> {
     d.book.profiles.push(p.clone());
     d.selected = Some(p.id);
     d.connect_terminal(&ctx, p.clone());
+    // The standard minimal fixture has no Python. The extended fixture also
+    // exercises the Linux process panel before the light/dark captures.
+    let expect_processes = std::env::var_os("FDSHELL_SSH_VM_EXPECT_PROC").is_some();
     let mut sent = false;
     let started = std::time::Instant::now();
     loop {
@@ -62,7 +65,20 @@ fn ssh_vm_real() -> Result<(), Box<dyn std::error::Error>> {
             .screen
             .lock()
             .is_ok_and(|s| s.screen().contents().contains("/home/fixture"));
-        if t.metrics.history.len() >= 2 && !t.browser.entries.is_empty() && shell {
+        if t.metrics.history.len() >= 2
+            && !t.browser.entries.is_empty()
+            && shell
+            && (!expect_processes || !t.metrics.processes.rows.is_empty())
+        {
+            if expect_processes {
+                let visible = &t.metrics.processes.rows;
+                assert!(visible.len() <= crate::files::processes::LIMIT);
+                assert!(visible.iter().all(|row| row.pid != 1 || !row.allowed));
+                eprintln!(
+                    "SSH VM: desktop process panel loaded {} rows",
+                    visible.len()
+                );
+            }
             assert_eq!(t.browser.path, "/home/fixture");
             file_menu(&t.browser.entries)?;
             eprintln!(

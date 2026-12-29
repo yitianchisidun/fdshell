@@ -591,7 +591,7 @@ mod tests {
             let first = render(&mut app, vec![], "tls")?;
             assert!(locate(&first, l("达梦密钥库")).is_some());
             assert!(locate(&first, l("密钥库密码")).is_some());
-            assert!(locate(&first, l("模式名称")).is_none());
+            assert!(locate(&first, l("全部可访问的模式")).is_some());
             assert!(locate(&first, l("MCP 模式（可选）")).is_some());
             let mut stored = app.draft.as_ref().ok_or("draft")?.clone();
             stored.id = 18;
@@ -600,7 +600,7 @@ mod tests {
             app.draft = Some(stored);
             render(&mut app, vec![], "")?;
             let first = render(&mut app, vec![], "")?;
-            assert!(locate(&first, l("未选择模式，仅可查看元数据。")).is_none());
+            assert!(locate(&first, l("全部可访问的模式")).is_none());
             assert_eq!(app.draft.as_ref().ok_or("scope")?.database, "SALES");
             assert!(app.draft.as_ref().is_some_and(|p| p.tls));
             let pos = locate(

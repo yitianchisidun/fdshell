@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 pub(crate) const CONFLICT: &str = "查询已更改或目标不匹配，未覆盖原稿。";
 pub(crate) const INVALID: &str = "请检查查询名称和内容。";
 pub(crate) const FULL: &str = "已达到本机查询容量上限。";
-pub(crate) const BLOCK: &str = "请检查 SELECT 语法和表名。支持已加载的普通表，最多返回 1000 行。";
+pub(crate) const BLOCK: &str =
+    "当前查询未通过本地校验。请检查支持的 SELECT 语法、模式名和已加载的表名。";
 pub(crate) const PROTECTED: &str = "请先保存或关闭该连接的查询草稿。";
 pub(crate) const BOUND: &str = "该连接有已存查询。更换目标请新建连接。";
 
@@ -70,7 +71,7 @@ impl Document {
             revision: 0,
             title: name,
             source: table.map(|t| (t.schema.clone(), t.name.clone())),
-            text: table.map_or_else(String::new, |t| sample(t, p.driver != "mysql", 50)),
+            text: table.map_or_else(String::new, |t| sample(t, p.driver != "mysql")),
         }
     }
     fn check(&self) -> bool {
@@ -249,7 +250,6 @@ impl Results {
         self.selection = Default::default();
         v.order = order;
         self.version = self.version.wrapping_add(1);
-        self.page = 0;
         self.matches = Default::default();
     }
     pub fn filter(&mut self, v: &Preview, term: &str, field: Option<usize>) {
@@ -266,7 +266,14 @@ impl Results {
     }
 }
 pub(crate) mod exchange;
+/// Paging replays the last approved read plan only, never editor text or a write.
+pub(crate) struct ReadPages {
+    pub original: read::Plan,
+    pub request: Option<(usize, usize)>,
+    pub loading: Option<(usize, usize)>,
+}
 pub(crate) struct Draft {
+    pub pages: Option<Box<ReadPages>>,
     pub exchange: Option<exchange::Job>,
     pub switching: Option<crate::task::Task<Box<crate::catalog::Browser>>>,
     pub choose: Option<String>,
@@ -328,6 +335,7 @@ impl Draft {
         self.suggestions.clear();
         self.notice = None;
         self.statement.clear();
+        self.pages = None;
         self.duration = Default::default();
         self.result = None;
         self.view = None;
@@ -412,6 +420,7 @@ impl Workspace {
         self.serial = self.serial.checked_add(1).ok_or(FULL)?;
         let id = self.serial;
         let mut d = Draft {
+            pages: None,
             exchange: None,
             switching: None,
             choose: None,
@@ -459,9 +468,9 @@ pub(crate) fn quote(s: &str, pg: bool) -> String {
     let c = if pg { '"' } else { '\x60' };
     format!("{c}{}{c}", s.replace(c, &format!("{c}{c}")))
 }
-pub(crate) fn sample(t: &Table, pg: bool, n: usize) -> String {
+pub(crate) fn sample(t: &Table, pg: bool) -> String {
     format!(
-        "SELECT *\nFROM {}.{}\nLIMIT {n};",
+        "SELECT *\nFROM {}.{};",
         quote(&t.schema, pg),
         quote(&t.name, pg)
     )
@@ -532,9 +541,9 @@ mod tests {
         let key = q.insert(doc)?;
         let d = q.open.get_mut(&key).ok_or(INVALID)?;
         assert!(parse(d.scope(), true, [&t].into_iter()).is_err());
-        d.range = prefix.len()..prefix.len() + sample(&t, true, 50).len();
+        d.range = prefix.len()..prefix.len() + sample(&t, true).len();
         assert!(
-            matches!(parse(d.scope(), true, [&t].into_iter())?, read::Plan::Table(v) if v.limit==50)
+            matches!(parse(d.scope(), true, [&t].into_iter())?, read::Plan::Table(v) if v.range.total.is_none())
         );
         d.range = 0..d.doc.text.len();
         assert!(parse(d.scope(), true, [&t].into_iter()).is_err());
@@ -553,7 +562,7 @@ mod tests {
         );
         for s in [
             "DELETE FROM public.orders",
-            "SELECT * FROM public.orders LIMIT 1001",
+            "SELECT * FROM public.orders LIMIT 4294967296",
             "SELECT * FROM public.orders LIMIT 50; DROP TABLE x",
             "SELECT * FROM public.orders LIMIT 50 --",
             "SELECT * FROM public.orders LIMIT 50;;",
@@ -564,10 +573,10 @@ mod tests {
         }
         t.name = "Odd\" \x60 Name".into();
         for pg in [true, false] {
-            assert!(parse(&sample(&t, pg, 50), pg, [&t].into_iter()).is_ok());
+            assert!(parse(&sample(&t, pg), pg, [&t].into_iter()).is_ok());
         }
         t.base = false;
-        assert!(parse(&sample(&t, true, 50), true, [&t].into_iter()).is_err());
+        assert!(parse(&sample(&t, true), true, [&t].into_iter()).is_err());
     }
     #[test]
     fn stale_revision_and_target_change_rejected() -> Result<(), &'static str> {

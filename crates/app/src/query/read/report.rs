@@ -40,6 +40,7 @@ pub(crate) struct Report {
     pub group: Vec<Field>,
     pub order: Vec<(Field, bool)>,
     pub limit: usize,
+    pub range: super::Range,
 }
 impl Input<'_> {
     fn field(&mut self) -> Result<Field> {
@@ -114,7 +115,7 @@ pub(super) fn parse(mut p: Input<'_>, tables: &[&Table]) -> Result<Plan> {
     let mut fields = vec![];
     loop {
         let before = p.rest;
-        let aggregate = ["SUM", "COUNT", "AVG", "MIN", "MAX"]
+        let aggregate = ["SUM", "COUNT", "AVG", "MIN", "MAX", "LOWER", "UPPER"]
             .into_iter()
             .find(|word| p.keyword(word));
         let aggregate = if aggregate.is_some() && p.symbol('(') {
@@ -208,13 +209,57 @@ pub(super) fn parse(mut p: Input<'_>, tables: &[&Table]) -> Result<Plan> {
     }
     let mut filters = Vec::new();
     if p.keyword("WHERE") {
+        let mut bindings = 0;
         let mut op = "WHERE";
         loop {
             if filters.len() >= 32 {
                 return Err(BLOCK);
             }
+            let before = p.rest;
+            let lower = p.keyword("LOWER") && p.symbol('(');
+            if !lower {
+                p.rest = before;
+            }
             let field = p.field()?;
-            let filter = p.comparison(field.name.clone())?;
+            if lower && !p.symbol(')') {
+                return Err(BLOCK);
+            }
+            let neg = p.keyword("NOT");
+            let mut filter = if p.keyword("IN") {
+                if !p.symbol('(') {
+                    return Err(BLOCK);
+                }
+                let mut list = Vec::new();
+                loop {
+                    if list.len() >= 64 {
+                        return Err(BLOCK);
+                    }
+                    list.push(p.scalar_value()?);
+                    if !p.symbol(',') {
+                        break;
+                    }
+                }
+                if !p.symbol(')') {
+                    return Err(BLOCK);
+                }
+                Filter {
+                    field: field.name.clone(),
+                    op: if neg { "NOT IN" } else { "IN" },
+                    value: None,
+                    lower,
+                    list,
+                }
+            } else {
+                if neg {
+                    return Err(BLOCK);
+                }
+                p.comparison(field.name.clone())?
+            };
+            filter.lower = lower;
+            bindings += filter.list.len() + usize::from(filter.value.is_some());
+            if bindings > 128 {
+                return Err(BLOCK);
+            }
             filters.push((op, field, filter));
             if p.keyword("AND") {
                 op = "AND"
@@ -254,9 +299,9 @@ pub(super) fn parse(mut p: Input<'_>, tables: &[&Table]) -> Result<Plan> {
             }
         }
     }
-    let limit = p.limit()?;
+    let range = p.limit()?;
     p.symbol(';');
-    if !p.rest.is_empty() || !(1..=1000).contains(&limit) {
+    if !p.rest.is_empty() {
         return Err(BLOCK);
     }
     Ok(Plan::Report(Box::new(Report {
@@ -267,11 +312,19 @@ pub(super) fn parse(mut p: Input<'_>, tables: &[&Table]) -> Result<Plan> {
         filters,
         group,
         order,
-        limit,
+        limit: range.initial(),
+        range,
     })))
 }
 impl Report {
-    pub fn render(&self, pg: bool, projection: &str, values: &[String], execute: bool) -> String {
+    pub fn render(
+        &self,
+        pg: bool,
+        projection: &str,
+        values: &[String],
+        execute: bool,
+        display: bool,
+    ) -> String {
         let mut sql = if !self.explain {
             String::new()
         } else if !pg && execute {
@@ -299,7 +352,11 @@ impl Report {
             }
         }
         for ((op, f, filter), value) in self.filters.iter().zip(values) {
-            sql.push_str(&format!("\n{op} {} {}{value}", f.sql(pg), filter.op));
+            let mut expr = f.sql(pg);
+            if filter.lower {
+                expr = format!("LOWER({expr})");
+            }
+            sql.push_str(&format!("\n{op} {expr} {}{value}", filter.op));
         }
         if !self.group.is_empty() {
             sql.push_str("\nGROUP BY ");
@@ -338,7 +395,12 @@ impl Report {
                     .join(", "),
             );
         }
-        sql.push_str(&format!("\nLIMIT {}", self.limit));
+        let clause = if display {
+            self.range.display()
+        } else {
+            self.range.clause(self.limit)
+        };
+        sql.push_str(&clause);
         sql
     }
     pub fn formatted(&self, pg: bool) -> String {
@@ -361,11 +423,19 @@ impl Report {
             .filters
             .iter()
             .map(|(_, _, f)| {
-                f.value
-                    .as_ref()
-                    .map_or_else(String::new, |v| format!(" '{}'", v.replace('\'', "''")))
+                let quote = |v: &String| format!("'{}'", v.replace('\'', "''"));
+                if f.list.is_empty() {
+                    f.value
+                        .as_ref()
+                        .map_or_else(String::new, |v| format!(" {}", quote(v)))
+                } else {
+                    format!(
+                        " ({})",
+                        f.list.iter().map(quote).collect::<Vec<_>>().join(", ")
+                    )
+                }
             })
             .collect::<Vec<_>>();
-        self.render(pg, &projection, &values, false) + ";"
+        self.render(pg, &projection, &values, false, true) + ";"
     }
 }

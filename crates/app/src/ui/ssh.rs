@@ -938,7 +938,7 @@ impl Desktop {
                                     } else {
                                         menu = remote::Choice::View(
                                             (*e).clone(),
-                                            writable && crate::files::text::eligible(e),
+                                            crate::files::preview::log::default_edit(e, writable),
                                         );
                                     }
                                 }
@@ -2031,6 +2031,37 @@ fn snapshot(s: &vt100::Screen, focused: bool) -> TtySnapshot {
         (0..rows.get()).map(|row| s.row_wrapped(row)).collect(),
     )
 }
+// The second cell of a wide glyph carries no SGR attributes in vt100.
+// Paint consecutive bands behind *all* glyphs so a neighbouring fill
+// cannot erase an overhang or a fractional-pixel edge.
+fn ansi_bands(cells: &VisibleCells, dark: bool, mut emit: impl FnMut(u16, u16, u16, Color32)) {
+    let mut run = None;
+    for &(row, col, ref c) in cells {
+        if c.is_wide_continuation() {
+            continue;
+        }
+        let bg = if c.inverse() {
+            color(c.fgcolor(), Tone::Plain.shell(dark), dark)
+        } else if c.bgcolor() != vt100::Color::Default {
+            color(c.bgcolor(), Color32::TRANSPARENT, dark)
+        } else {
+            continue;
+        };
+        let end = col + 1 + u16::from(c.is_wide());
+        if let Some((y, start, stop, ink)) = run {
+            if y == row && stop == col && ink == bg {
+                run = Some((y, start, end, ink));
+                continue;
+            }
+            emit(y, start, stop, ink);
+        }
+        run = Some((row, col, end, bg));
+    }
+    if let Some((row, start, end, ink)) = run {
+        emit(row, start, end, ink);
+    }
+}
+
 // Keep the disconnect marker separate from server output, selection and search.
 fn offline_notice(ui: &mut Ui, session: u64, idle: bool, enabled: bool, size: f32) -> bool {
     let (font, cell) = terminal_font(ui, size);
@@ -2347,6 +2378,12 @@ pub(super) fn paint(
             }
         }
     }
+    ansi_bands(&cells, dark, |row, start, end, ink| {
+        let band = egui::Rect::from_min_max(pos(row, start), pos(row, end) + vec2(0., line_height));
+        if painter.clip_rect().intersects(band) {
+            painter.rect_filled(band, 0., ink);
+        }
+    });
     for (row, mark_row) in marks.chunks_exact(cols).enumerate() {
         let mut col = 0;
         while col < cols {
@@ -2394,7 +2431,7 @@ pub(super) fn paint(
     let mut previous_ansi = None;
     for (row, col, c) in cells {
         let origin = pos(row, col);
-        if !clip.contains(origin) {
+        if c.is_wide_continuation() || !clip.contains(origin) {
             continue;
         }
         let fallback = if !plain || c.inverse() || c.bgcolor() != vt100::Color::Default {
@@ -2413,8 +2450,6 @@ pub(super) fn paint(
             .unwrap_or(0);
         if mark != 0 {
             fg = console::mark_colors(mark, dark).1;
-        } else if c.inverse() || c.bgcolor() != vt100::Color::Default {
-            painter.rect_filled(egui::Rect::from_min_size(origin, cell), 0., bg);
         }
         if mark == 0
             && (c.fgcolor() != vt100::Color::Default
@@ -2438,7 +2473,7 @@ pub(super) fn paint(
                 .is_some_and(|link| link.contains(&(row as usize * cols + col as usize)))
         {
             painter.hline(
-                origin.x..=origin.x + char_width,
+                origin.x..=pos(row, col + 1 + u16::from(c.is_wide())).x,
                 origin.y + line_height - 3.,
                 egui::Stroke::new(1_f32, fg),
             );
@@ -2631,6 +2666,23 @@ mod tests {
         parser.process(b"\x1b[?1049h\x1b[H\x1b[42m\x1b[K");
         let (cells, ..) = snapshot(parser.screen(), true);
         assert!(cells.iter().any(|(r, c, _)| *r == 0 && *c == 91));
+    }
+    #[test]
+    fn ansi_wide_heading_covers_both_cells_and_stops_at_the_next_style() {
+        let mut p = vt100::Parser::default();
+        for screen in [b"\x1b[H".as_slice(), b"\x1b[?1049h\x1b[H"] {
+            p.process(screen);
+            for _ in 0..3 {
+                p.process("\r\x1b[7m 进程号 USER\x1b[0m \x1b[44;4m中文\x1b[0m!".as_bytes());
+                let (cells, ..) = snapshot(p.screen(), false);
+                let mut bands = vec![];
+                ansi_bands(&cells, false, |row, from, to, _| {
+                    bands.push((row, from, to))
+                });
+                assert_eq!(bands, [(0, 0, 12), (0, 13, 17)]);
+                assert_eq!(p.screen().cell(0, 17).map(vt100::Cell::contents), Some("!"));
+            }
+        }
     }
     #[test]
     fn full_screen_editor_uses_all_rows_and_columns() {
@@ -2846,7 +2898,6 @@ fn terminal_clear_capture() -> Result<(), Box<dyn std::error::Error>> {
     {
         let mut parser = t.screen.lock().map_err(|_| "parser")?;
         parser.set_size(24u16.try_into()?, 80u16.try_into()?);
-        parser.process(b"\x1b[2J\x1b[Huser@demo:~$ ");
     }
     for (mode, dark) in [("light", false), ("dark", true)] {
         let ctx = egui::Context::default();
@@ -2858,6 +2909,10 @@ fn terminal_clear_capture() -> Result<(), Box<dyn std::error::Error>> {
             egui::Theme::Light
         });
         let mut cap = super::test_frame::Capture::new(&rt, &ctx)?;
+        {
+            let mut parser = t.screen.lock().map_err(|_| "parser")?;
+            parser.process(b"\x1b[2J\x1b[Huser@demo:~$ ");
+        }
         for scale in [100, 125, 150, 175, 200] {
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -2887,6 +2942,41 @@ fn terminal_clear_capture() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             assert!(rows.len() >= 6, "{mode} {scale} {rows:?}");
+        }
+        for scale in [100, 125, 150, 175, 200] {
+            let mut parser = t.screen.lock().map_err(|_| "parser")?;
+            parser.process(b"\x1b[2J\x1b[H");
+            parser.process("MiB Swap: 2048.0 total, 0.0 free\r\n\x1b[7m 进程号 USER    PR  NI   VIRT    RES   %CPU  %MEM COMMAND  \x1b[0m\r\n 2526295 demo    20   0  17.4g   2.4g    8.9   3.9 java\r\n\x1b[44;4m中文\x1b[0m 正常  \x1b[7m状态 运行中\x1b[0m".as_bytes());
+            drop(parser);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(560., 120.),
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale as f32 / 100.);
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    paint(ui, &mut t, 101, false, ui.available_size());
+                });
+            });
+            let path = root.join(format!("terminal-wide-{mode}-{scale}.png"));
+            cap.push(&ctx, &out, Some(&path))?;
+            // A vertical gap through the header prevents a single unbroken
+            // run across all three ideographs, even when the text is legible.
+            let img = image::open(path)?.into_rgb8();
+            let px = |n: u32| n * scale / 100;
+            assert!(
+                (px(34)..px(57)).any(|y| (px(25)..px(140)).all(|x| {
+                    let r = img.get_pixel(x, y)[0];
+                    if dark { r > 140 } else { r < 95 }
+                })),
+                "{mode} {scale}"
+            );
         }
     }
     Ok(())

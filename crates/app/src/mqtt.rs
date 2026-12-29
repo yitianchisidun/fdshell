@@ -272,8 +272,10 @@ pub async fn once(
     }
     let mut link = Link::open(p, secret, true, None).await?;
     link.send(&action)?;
+    // A quiet sample is valid only after the broker accepted SUBSCRIBE.
+    // MQTT also permits a PUBLISH before SUBACK: hold it until confirmation.
+    let mut subscribed = false;
     let result = tokio::time::timeout(Duration::from_secs(4), async {
-        let mut subscribed = false;
         let mut early = None;
         let mut id = None;
         loop {
@@ -282,14 +284,14 @@ pub async fn once(
                     return Ok(None);
                 }
                 Packet::Sent(n) => id = Some(n),
-                Packet::Ack(n, result) if Some(n) == id => match result? {
-                    Receipt::Subscribed(_) => {
+                Packet::Ack(n, result) if Some(n) == id => match (&action, result?) {
+                    (Action::Subscribe(..), Receipt::Subscribed(_)) => {
                         subscribed = true;
                         if early.is_some() {
                             return Ok(early);
                         }
                     }
-                    Receipt::Confirmed => return Ok(None),
+                    (Action::Publish(_), Receipt::Confirmed) => return Ok(None),
                     _ => return Err(INVALID),
                 },
                 Packet::Message(m) if !filter.is_empty() && accepts(filter, &m.topic) => {
@@ -303,7 +305,7 @@ pub async fn once(
         }
     })
     .await
-    .unwrap_or(Err(PENDING));
+    .unwrap_or(if subscribed { Ok(None) } else { Err(PENDING) });
     link.close().await;
     result
 }

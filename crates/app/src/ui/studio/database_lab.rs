@@ -89,6 +89,7 @@ fn sql_form_shows_scope_before_data_access() -> Result<(), Box<dyn std::error::E
     for (driver, theme, width) in [
         ("mysql", egui::Theme::Light, 520.),
         ("postgres", egui::Theme::Dark, 480.),
+        ("dm", egui::Theme::Light, 380.),
     ] {
         let ctx = Context::default();
         ctx.set_fonts(crate::desktop_fonts());
@@ -114,12 +115,12 @@ fn sql_form_shows_scope_before_data_access() -> Result<(), Box<dyn std::error::E
                     egui::CentralPanel::default().show(ctx, |ui| app.form(ui));
                 },
             );
-            let hint = l("未选择数据库，仅可查看元数据。");
+            let hint = super::super::check::all_sql_targets(driver == "dm");
             let has = frame
                 .shapes
                 .iter()
                 .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==hint));
-            assert_eq!(has, driver == "mysql" && db.is_empty());
+            assert_eq!(has, db.is_empty(), "{driver}: {db}");
         }
     }
     Ok(())

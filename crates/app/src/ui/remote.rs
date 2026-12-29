@@ -167,12 +167,30 @@ pub(super) fn menu(
         ui.close();
     }
     if let Some(file) = entry.filter(|e| e.kind() == Node::Regular) {
-        let edit = writable && crate::files::text::eligible(file);
+        let log = crate::files::preview::log::matches(file);
+        let edit = writable
+            && crate::files::text::eligible(file)
+            && (!log
+                || file
+                    .size
+                    .is_some_and(|n| n <= crate::files::preview::INLINE_BYTES as u64));
         if edit && menu_item(ui, "rename", l("编辑文件")).clicked() {
             *choice = Choice::View(file.clone(), true);
             ui.close();
         }
-        if menu_item(ui, "file", l(if edit { "只读查看" } else { "查看文件" })).clicked() {
+        if menu_item(
+            ui,
+            "file",
+            l(if log {
+                "查看日志"
+            } else if edit {
+                "只读查看"
+            } else {
+                "查看文件"
+            }),
+        )
+        .clicked()
+        {
             *choice = Choice::View(file.clone(), false);
             ui.close();
         }

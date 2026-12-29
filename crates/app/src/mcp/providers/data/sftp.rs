@@ -30,7 +30,24 @@ pub(super) fn validate(kind: Kind, a: &Value) -> Option<()> {
     let confirmed = || agent::relative(path) && a["confirmPath"] == path;
     match kind {
         Kind::SshMonitor => Some(()),
-        Kind::SshProcesses => (offset()? < 128).then_some(()),
+        Kind::SshProcesses => {
+            let start = offset()?;
+            let limit = a["limit"].as_str()?.parse::<usize>().ok()?;
+            if start >= processes::LIMIT
+                || a["offset"].as_str()? != start.to_string()
+                || !(1..=100).contains(&limit)
+                || a["limit"].as_str()? != limit.to_string()
+            {
+                return None;
+            }
+            if let Some(pid) = a.get("pid") {
+                let n = pid.as_str()?.parse::<u32>().ok()?;
+                if start != 0 || !(2..=4_194_304).contains(&n) || pid.as_str()? != n.to_string() {
+                    return None;
+                }
+            }
+            Some(())
+        }
         Kind::SshStop => {
             let pid = a["pid"].as_str()?.parse::<u32>().ok()?;
             let name = a["process"].as_str()?;
@@ -147,15 +164,31 @@ pub(super) async fn execute(
     let get = |k: &str| a[k].as_str().ok_or(INVALID);
     match kind {
         Kind::SshProcesses => {
-            let rows = processes::agent(p, secret, None)
+            let pid = a
+                .get("pid")
+                .and_then(Value::as_str)
+                .map(str::parse::<u32>)
+                .transpose()
+                .map_err(|_| INVALID)?;
+            let sample = processes::inspect(p, secret, pid)
                 .await
                 .map_err(|_| PROCESS_ERROR)?;
-            return Ok(page(&rows, &a, |r| {
+            let mut result = page(&sample.rows, &a, |r| {
                 json!({"pid":r.pid.to_string(),"process":r.name,
                 "startTicks":r.start_ticks.to_string(),"cpuPercent":r.tenths as f64 / 10.0,
-                "rssBytes":r.rss,"stoppable":r.allowed})
-            })?
-            .to_string());
+                "rssBytes":r.rss,"stoppable":r.allowed && !p.mcp_protected()})
+            })?;
+            result["sample"] = json!({
+                "mode":if pid.is_some() {"ownedPid"}else{"cpuRssLeaders"},
+                "sampleLimit":if pid.is_some(){1}else{processes::LIMIT},
+                "scanLimit":if pid.is_some(){1}else{4096},
+                "scanTruncated":sample.scan_capped,
+                "eligible":sample.eligible,
+                "sampled":sample.rows.len(),
+                "truncated":sample.scan_capped || sample.eligible>sample.rows.len(),
+                "freshPerRequest":true,
+            });
+            return Ok(result.to_string());
         }
         Kind::SshStop => {
             let target = (

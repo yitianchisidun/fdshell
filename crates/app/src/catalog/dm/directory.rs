@@ -64,7 +64,7 @@ impl Session {
         // Joining all four DM dictionary views in one query makes the optimizer
         // expand the entire catalog, even for an empty page. Bind only page names.
         if let Err(e) = self.structure(&schema, &mut page).await {
-            if e != DENIED {
+            if !matches!(e, DENIED | super::ACCESS) {
                 return Err(e);
             }
             // Treat the structure as unknown if a secondary dictionary view
@@ -77,7 +77,7 @@ impl Session {
         // DM can evaluate both branches of CASE before checking TABLE_TYPE.
         // Restrict the storage functions to real tables on this page only.
         if let Err(e) = self.storage(&schema, &mut page).await
-            && e != DENIED
+            && !matches!(e, DENIED | super::ACCESS)
         {
             return Err(e);
         }

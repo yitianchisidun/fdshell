@@ -114,3 +114,13 @@ MCP 客户端在线时，版本页先显示在线数量，选择退出安装后�
 Redis 键名以冒号分隔层级，按原始深度循环使用九种文字色。省略长前缀或折叠目录后仍保持层级颜色，分隔符弱化。协议原色、终端程序指定的颜色和用户图片保留原意。
 
 运行 `python scripts/sync_design.py --check` 检查主题同步、常用文字与背景的对比度（至少 4.5∶1）、玻璃合成的明暗边界和控件对比度（至少 3∶1）。另外检查真实界面的悬停、选中、暗色、窗口缩放与材料开关，确保控件上的文字保持清晰。
+
+## 数据库范围与大文件查看
+
+[弹出选项](https://developer.apple.com/design/human-interface-guidelines/pop-up-buttons)用于保持当前值与候选项的对应。数据库范围输入与展开按钮共用轮廓，弹层贴合整行。勾选标记独占一列，刷新和翻页放在底部，避免把命令误选成库名。候选项多时滚动列表，保留全部范围选项。键入内容不触发远程请求。
+
+[工具栏](https://developer.apple.com/design/human-interface-guidelines/toolbars)按阅读顺序安排定位、跟随和查找。窄窗口优先保留可操作项目。日志内容不叠加透明材质，保持等宽文字清晰。参见[数据库范围](controls/db-scope.png)与[日志窗口](controls/log-window.png)。
+
+## 终端双宽字符
+
+终端以 VT 单元格为准。遇到占两格的汉字时，前一格给出样式，后一格只标记延续。按行合并相邻同色背景，在选区和字形之前绘制，保留单元格对应关系。下划线跟随字符实际宽度。SSH 和容器交互终端使用同一绘制路径。依据 [vt100 0.18.1 单元格语义](https://docs.rs/vt100/0.18.1/vt100/struct.Cell.html#method.is_wide_continuation)，复测见[终端示例](controls/terminal-wide-light.png)。

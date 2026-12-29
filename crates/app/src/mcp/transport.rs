@@ -1,4 +1,7 @@
 //! Desktop-only pipe server, authentication seed owner and request dispatcher.
+mod dispatch;
+#[cfg(test)]
+mod lab;
 #[path = "wire.rs"]
 mod wire;
 use std::{fs::File, io::Write, time::Duration};
@@ -8,8 +11,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 use wire::{
-    BINDING, FILE, HANDSHAKE, MAX_LINE, WRITE, address, authenticate, random, read_line, send_line,
-    strip_line,
+    BINDING, FILE, HANDSHAKE, MAX_LINE, WRITE, address, authenticate, random, send_line, strip_line,
 };
 pub(crate) use wire::{MAX_REPLY, SLOTS, bridge, slot_key};
 use zeroize::Zeroizing;
@@ -48,41 +50,6 @@ pub(super) fn pair_code() -> Option<String> {
     Some(format!("{:032x}", u128::from_be_bytes(random().ok()?)))
 }
 
-// Only a matching, well-formed cancellation can stop a tool request.
-// Never trust the free-form reason or carry it into the audit trail.
-fn tool_id(frame: &[u8]) -> Option<serde_json::Value> {
-    classify(frame).0
-}
-fn classify(frame: &[u8]) -> (Option<serde_json::Value>, bool) {
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(frame) else {
-        return (None, false);
-    };
-    let id = &v["id"];
-    let tool = (v["jsonrpc"] == "2.0"
-        && v["method"] == "tools/call"
-        && (id.is_i64() || id.is_u64() || id.as_str().is_some_and(|s| s.len() <= 128)))
-    .then(|| id.clone());
-    let used = tool.is_some() && v["params"]["name"] != "fdshell_status"
-        || (v["jsonrpc"] == "2.0"
-            && v["method"] == "resources/read"
-            && v["params"]["uri"] == "fdshell://session/summary"
-            && !id.is_null());
-    (tool, used)
-}
-
-fn cancellation(frame: &[u8]) -> Option<serde_json::Value> {
-    let v = serde_json::from_slice::<serde_json::Value>(frame).ok()?;
-    let params = &v["params"];
-    if v["jsonrpc"] != "2.0"
-        || v["method"] != "notifications/cancelled"
-        || v.get("id").is_some()
-        || params.get("reason").is_some_and(|s| !s.is_string())
-    {
-        return None;
-    }
-    params.get("requestId").cloned().filter(|id| !id.is_null())
-}
-
 pub(super) async fn serve<F: std::future::Future<Output = Option<Vec<u8>>> + Send>(
     code: String,
     handler: impl FnMut(Vec<u8>) -> F + Send,
@@ -119,28 +86,38 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
     let mut line = Vec::with_capacity(MAX_LINE + 2);
     let mut window = Instant::now();
     let mut count = 0;
-    let mut queue = std::collections::VecDeque::new();
+    let mut work = dispatch::Dispatch::default();
     let mut expires = Instant::now() + idle;
     loop {
-        if let Some(next) = queue.pop_front() {
-            line = next;
-        } else {
-            match tokio::time::timeout_at(expires, read_line::<MAX_LINE>(&mut pipe, &mut line))
-                .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return,
-                Err(_) => {
-                    let msg = serde_json::json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"SESSION_EXPIRED: idle timeout. Restart fdshell --mcp, initialize a new session and call fdshell_connections. Never replay operations automatically."}});
-                    let _ =
-                        send_line::<MAX_REPLY>(pipe.get_mut(), msg.to_string().into_bytes()).await;
-                    line.clear();
+        work.start(&mut handler);
+        // read_until is cancel safe. A completed reply must not discard a
+        // partially received frame or reset its byte budget.
+        let mut limited = (&mut pipe).take((MAX_LINE + 2 - line.len()) as u64);
+        tokio::select! {
+            biased;
+            reply = work.completed() => {
+                if let Some(bytes) = reply
+                    && (bytes.is_empty() || send_line::<MAX_REPLY>(pipe.get_mut(), bytes).await.is_err())
+                {
+                    return;
+                }
+                continue;
+            }
+            _ = tokio::time::sleep_until(expires) => {
+                let msg = serde_json::json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"SESSION_EXPIRED: idle timeout. Restart fdshell --mcp, initialize a new session and call fdshell_connections. Never replay operations automatically."}});
+                let _ = send_line::<MAX_REPLY>(pipe.get_mut(), msg.to_string().into_bytes()).await;
+                line.clear();
+            }
+            read = limited.read_until(b'\n', &mut line) => {
+                if read.is_err() || strip_line::<MAX_LINE>(&mut line).is_err() {
+                    return;
                 }
             }
         }
-        // A private empty frame means stdin closed. Keep the pipe open until
-        // the bridge has drained every earlier reply or its write timeout fires.
         if line.is_empty() {
+            // A private empty frame signals stdin EOF. Drop all active and
+            // queued requests *before* waiting for the bridge to drain.
+            drop(work);
             if send_line::<MAX_REPLY>(pipe.get_mut(), Vec::new())
                 .await
                 .is_ok()
@@ -157,79 +134,44 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
         if count > RATE * 2 {
             return;
         }
-        if count > RATE {
-            if let Some(error) = limited_reply(&line)
-                && send_line::<MAX_REPLY>(pipe.get_mut(), error).await.is_err()
-            {
-                return;
-            }
+        let frame = dispatch::Frame::parse(&line);
+        if let Some(cancel) = frame.cancel {
+            work.cancel(&cancel);
+            line.clear();
             continue;
         }
-        let (active, used) = classify(&line);
-        if used {
-            expires = Instant::now() + idle;
-        }
-        let response = handler(std::mem::take(&mut line));
-        tokio::pin!(response);
-        // An operation may be in progress. EOF or cancellation must invalidate it.
-        // Preserve pipelined messages, including any partially read frame.
-        let mut next = Vec::new();
-        let reply = loop {
-            let mut limited = (&mut pipe).take((MAX_LINE + 2 - next.len()) as u64);
-            tokio::select! {
-                biased;
-                reply=&mut response=>break reply,
-                read=limited.read_until(b'\n',&mut next)=>{
-                    if read.is_err() || strip_line::<MAX_LINE>(&mut next).is_err() || next.is_empty(){return;}
-                    if let Some(cancel)=cancellation(&next) {
-                        if window.elapsed() >= WINDOW {window=Instant::now();count=0;}
-                        count+=1;
-                        if count>RATE*2{return;}
-                        if active.as_ref()==Some(&cancel){next.clear();break None;}
-                        if let Some(pos)=queue.iter().position(|msg:&Vec<u8>|tool_id(msg).as_ref()==Some(&cancel)){
-                            queue.remove(pos);
-                        }
-                        next.clear();
-                        continue;
-                    }
-                    if queue.len()>=16{return;}
-                    queue.push_back(std::mem::take(&mut next));
-                }
+        let response = if work.duplicate(&frame) {
+            // Never send two replies with the same in-flight id.
+            Some(br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Duplicate in-flight request id."}}"#.to_vec())
+        } else if count > RATE || !work.accepts(&frame) {
+            limited_reply(&line)
+        } else {
+            if frame.used {
+                expires = Instant::now() + idle;
             }
+            work.push(frame, std::mem::take(&mut line), &mut handler);
+            continue;
         };
-        if let Some(reply) = reply
-            && (reply.is_empty() || send_line::<MAX_REPLY>(pipe.get_mut(), reply).await.is_err())
+        if let Some(error) = response
+            && send_line::<MAX_REPLY>(pipe.get_mut(), error).await.is_err()
         {
             return;
         }
-        if !next.is_empty() {
-            if !matches!(
-                tokio::time::timeout_at(
-                    expires,
-                    (&mut pipe)
-                        .take((MAX_LINE + 2 - next.len()) as u64)
-                        .read_until(b'\n', &mut next)
-                )
-                .await,
-                Ok(Ok(_))
-            ) || strip_line::<MAX_LINE>(&mut next).is_err()
-            {
-                return;
-            }
-            queue.push_back(next);
-        }
+        line.clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dispatch::Frame;
     use std::io::{self, ErrorKind};
     use std::sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
     };
     use tokio::{io::AsyncWriteExt, net::windows::named_pipe::ClientOptions};
+    use wire::read_line;
 
     async fn connect(path: &str) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
         timeout(HANDSHAKE, async {
@@ -245,11 +187,11 @@ mod tests {
 
     #[test]
     fn cancellation_only_targets_tool_requests() {
-        let id = tool_id(br#"{"jsonrpc":"2.0","method":"tools/call","id":"one"}"#);
+        let id = Frame::tool_id(br#"{"jsonrpc":"2.0","method":"tools/call","id":"one"}"#);
         assert!(id.is_some());
-        assert_eq!(id,cancellation(br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"one"}}"#));
-        assert!(cancellation(br#"{"jsonrpc":"2.0","method":"notifications/cancelled","id":7,"params":{"requestId":"one"}}"#).is_none());
-        assert!(tool_id(br#"{"jsonrpc":"2.0","method":"initialize","id":"one"}"#).is_none());
+        assert_eq!(id,Frame::cancellation(br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"one"}}"#));
+        assert!(Frame::cancellation(br#"{"jsonrpc":"2.0","method":"notifications/cancelled","id":7,"params":{"requestId":"one"}}"#).is_none());
+        assert!(Frame::tool_id(br#"{"jsonrpc":"2.0","method":"initialize","id":"one"}"#).is_none());
     }
     #[tokio::test]
     async fn burst_limit_does_not_dispatch_or_close_a_valid_session() -> io::Result<()> {
@@ -288,6 +230,65 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), RATE + 1);
         drop(pipe);
         timeout(HANDSHAKE, task).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn partial_requests_id_collisions_and_disconnect_are_isolated() -> io::Result<()> {
+        use serde_json::{Value, json};
+        struct Guard(Arc<AtomicU32>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let code = pair_code().ok_or(ErrorKind::Other)?;
+        let path = address(&code)?;
+        let active = Arc::new(AtomicU32::new(0));
+        let seen = active.clone();
+        let task = tokio::spawn(serve(code.clone(), move |line| {
+            let count = seen.clone();
+            async move {
+                let frame: Value = serde_json::from_slice(&line).ok()?;
+                if frame["method"] == "tools/call" {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _guard = Guard(count);
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                Some(frame["id"].to_string().into_bytes())
+            }
+        }));
+        let mut client = connect(&path).await?;
+        authenticate(&mut client, &code, false).await?;
+        let mut pipe = BufReader::new(client);
+        let mut line = Vec::new();
+        let msg = json!({"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"fdshell_mqtt_shared"}});
+        for id in [json!(1), json!("1"), json!(1)] {
+            let mut f = msg.clone();
+            f["id"] = id;
+            send_line::<MAX_LINE>(pipe.get_mut(), f.to_string().into_bytes()).await?;
+        }
+        timeout(HANDSHAKE, read_line::<MAX_REPLY>(&mut pipe, &mut line)).await??;
+        let err: Value = serde_json::from_slice(&line)?;
+        assert!(err["id"].is_null());
+        assert_eq!(err["error"]["code"], -32600);
+        assert_eq!(active.load(Ordering::SeqCst), 2);
+        let ping = br#"{"jsonrpc":"2.0","method":"ping","id":2}"#;
+        send_line::<MAX_LINE>(pipe.get_mut(), ping.to_vec()).await?;
+        let cancel =
+            br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#;
+        pipe.get_mut().write_all(&cancel[..30]).await?;
+        timeout(HANDSHAKE, read_line::<MAX_REPLY>(&mut pipe, &mut line)).await??;
+        assert_eq!(line, b"2");
+        send_line::<MAX_LINE>(pipe.get_mut(), cancel[30..].to_vec()).await?;
+        send_line::<MAX_LINE>(pipe.get_mut(), ping.to_vec()).await?;
+        timeout(HANDSHAKE, read_line::<MAX_REPLY>(&mut pipe, &mut line)).await??;
+        assert_eq!(line, b"2");
+        assert_eq!(active.load(Ordering::SeqCst), 1);
+        drop(pipe);
+        timeout(HANDSHAKE, task).await??;
+        assert_eq!(active.load(Ordering::SeqCst), 0);
         Ok(())
     }
 

@@ -268,6 +268,25 @@ fn queue_result(items: &[queue::Item], headers: bool) -> Result<String, &'static
     Ok(out)
 }
 
+// Keep explicit broker replies. A transport failure cannot tell us whether
+// the broker applied a mutation, even when a timeout was reported.
+fn queue_error(error: &'static str, write: bool) -> &'static str {
+    match error {
+        queue::TOO_LARGE => LARGE,
+        queue::ROUTING => {
+            "UNROUTABLE: RabbitMQ returned the message. Check exchange bindings and routing key before retrying."
+        }
+        queue::DENIED => "BROKER_DENIED: check credentials, namespace and resource permissions.",
+        queue::UNSUPPORTED => "PROXY_UNSUPPORTED: this operation requires RocketMQ Remoting.",
+        queue::MANAGEMENT => {
+            "MANAGEMENT_UNAVAILABLE: check RabbitMQ management API and permissions, or specify a queue name directly."
+        }
+        _ if write => UNKNOWN,
+        queue::READ_TIMEOUT => "BROKER_TIMEOUT: timed out reading from the broker.",
+        _ => FAILED,
+    }
+}
+
 pub(super) async fn queue_call(
     p: &Profile,
     secret: &str,
@@ -286,11 +305,7 @@ pub(super) async fn queue_call(
     }
     let items = queue::run(p, secret, &r)
         .await
-        .map_err(|error| match error {
-            queue::TOO_LARGE => LARGE,
-            _ if r.write() => UNKNOWN,
-            _ => FAILED,
-        })?;
+        .map_err(|error| queue_error(error, r.write()))?;
     if matches!(op, "probe" | "declare" | "exchange" | "bind" | "create") {
         return Ok(format!("OK {op}"));
     }
@@ -353,11 +368,21 @@ pub(super) async fn broker(
     }
     match mqtt::once(p, secret, action, args["confirmTopic"].as_str()).await {
         Ok(Some(m)) => sample(m, &args),
+        Ok(None) if matches!(kind, Kind::Subscribe | Kind::Shared) => {
+            Err("NO_MESSAGE: subscription accepted, no message arrived within the sample window.")
+        }
         Ok(None) if args["qos"] == "0" => Ok("SENT_NO_ACK".into()),
         Ok(None) => Ok("BROKER_ACK".into()),
         Err(mqtt::DENIED) => Err("BROKER_DENIED"),
-        Err(mqtt::PENDING) if matches!(kind, Kind::Subscribe | Kind::Shared) => {
-            Err("NO_MESSAGE: sample window ended.")
+        Err(mqtt::PENDING) if matches!(kind, Kind::Subscribe | Kind::Shared) => Err(
+            "SUBSCRIBE_TIMEOUT: broker did not acknowledge the subscription. Check broker health and permissions.",
+        ),
+        Err(mqtt::AUTH) => {
+            Err("BROKER_AUTH_FAILED: check the configured credentials and client policy.")
+        }
+        Err(mqtt::TLS) => Err("BROKER_TLS_FAILED: check the server certificate and TLS settings."),
+        Err(mqtt::LOST) if matches!(kind, Kind::Subscribe | Kind::Shared) => {
+            Err("BROKER_CONNECTION_LOST: the MQTT connection failed or closed during sampling.")
         }
         Err(mqtt::INVALID) => Err(INVALID),
         Err(_) if matches!(kind, Kind::Publish | Kind::Retain | Kind::ClearRetained) => {

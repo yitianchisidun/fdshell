@@ -8,8 +8,8 @@ use std::{
 };
 use tokio::process::Command;
 
-const DIGEST: &str = "达梦组件缺失或损坏，请修复安装。";
-const LOCAL: &str = "无法准备达梦运行时，请检查本机目录权限和磁盘空间。";
+pub(super) const DIGEST: &str = "达梦组件缺失或损坏，请修复安装。";
+pub(super) const LOCAL: &str = "无法准备达梦运行时，请检查本机目录权限和磁盘空间。";
 
 pub(super) fn command(java: &Path) -> Command {
     let mut cmd = Command::new(java);

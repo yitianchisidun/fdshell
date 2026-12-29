@@ -90,6 +90,8 @@ fn compile(r: &Report, schemas: &[Preview], pg: bool, dm: bool) -> Result<Compil
                 name = format!("{func}({name})");
                 if func == "COUNT" {
                     ty = "bigint".into()
+                } else if matches!(func, "LOWER" | "UPPER") {
+                    ty = "text".into()
                 } else if matches!(func, "SUM" | "AVG") {
                     ty = "numeric".into()
                 }
@@ -117,9 +119,9 @@ fn compile(r: &Report, schemas: &[Preview], pg: bool, dm: bool) -> Result<Compil
     let mut markers = vec![];
     for (_, f, filter) in &r.filters {
         let ty = resolve(f)?;
-        let arg = if let Some(value) = &filter.value {
-            params.push(value.clone());
-            if dm {
+        let mut bind = |value: &str| -> Result<String> {
+            params.push(value.to_owned());
+            Ok(if dm {
                 " ?".into()
             } else if pg {
                 format!(
@@ -138,7 +140,17 @@ fn compile(r: &Report, schemas: &[Preview], pg: bool, dm: bool) -> Result<Compil
                 " CAST(? AS DECIMAL(20,0))".into()
             } else {
                 " ?".into()
-            }
+            })
+        };
+        let arg = if !filter.list.is_empty() {
+            let markers = filter
+                .list
+                .iter()
+                .map(|v| bind(v))
+                .collect::<Result<Vec<_>>>()?;
+            format!(" ({})", markers.join(", "))
+        } else if let Some(value) = &filter.value {
+            bind(value)?
         } else {
             String::new()
         };
@@ -149,11 +161,11 @@ fn compile(r: &Report, schemas: &[Preview], pg: bool, dm: bool) -> Result<Compil
         return Err(UNSUPPORTED);
     }
     let sql = if dm {
-        r.render(true, &items.join(", "), &markers, false)
+        r.render(true, &items.join(", "), &markers, false, false)
     } else if r.distinct {
         let mut inner = r.clone();
         inner.explain = false;
-        let sub = inner.render(pg, &original.join(", "), &markers, true);
+        let sub = inner.render(pg, &original.join(", "), &markers, true, false);
         let prefix = if !r.explain {
             ""
         } else if pg {
@@ -163,7 +175,7 @@ fn compile(r: &Report, schemas: &[Preview], pg: bool, dm: bool) -> Result<Compil
         };
         format!("{prefix}SELECT {} FROM ({sub}) AS report", items.join(", "))
     } else {
-        r.render(pg, &items.join(", "), &markers, true)
+        r.render(pg, &items.join(", "), &markers, true, false)
     };
     Ok((sql, params, columns, excluded))
 }
@@ -191,8 +203,19 @@ fn insert_origin(data: &mut Preview, report: &Report) {
     }
 }
 
+fn fit_report(r: &mut Report, schemas: &[Preview]) {
+    let n = if r.fields.len() == 1
+        && r.fields[0].field.name == "*"
+        && r.fields[0].aggregate.is_none()
+    {
+        schemas.iter().map(|s| s.columns.len()).sum()
+    } else {
+        r.fields.len()
+    };
+    (r.range, r.limit) = r.range.fit(r.limit, n);
+}
 impl Link {
-    pub(super) async fn report(&mut self, r: Report) -> Result<Preview> {
+    pub(super) async fn report(&mut self, mut r: Report) -> Result<Preview> {
         macro_rules! run {
             ($conn:ident,$read:ident,$pg:literal,$setup:literal) => {{
                 let mut tx = $conn
@@ -222,6 +245,7 @@ impl Link {
                     }
                     schemas.push(data);
                 }
+                fit_report(&mut r, &schemas);
                 let (sql, args, columns, excluded) = compile(&r, &schemas, $pg, false)?;
                 let mut data = schemas.into_iter().next().ok_or(FAIL)?;
                 insert_origin(&mut data, &r);
@@ -240,6 +264,7 @@ impl Link {
                 for s in &r.sources {
                     schemas.push(dm::metadata(c, &s.table).await?);
                 }
+                fit_report(&mut r, &schemas);
                 let (sql, args, columns, excluded) = compile(&r, &schemas, true, true)?;
                 let mut v = schemas.into_iter().next().ok_or(FAIL)?;
                 v.columns = columns;

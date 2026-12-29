@@ -138,6 +138,7 @@ impl Desktop {
         // Only fields scroll. The identity, page switcher and test/save controls
         // stay visible even when the viewport is short or the font is scaled.
         let mut needs_consent = false;
+        let mut scope_request = None;
         let status_height = if self.notice.is_empty() && !self.check.has_message() {
             0.
         } else {
@@ -402,7 +403,15 @@ impl Desktop {
                     let endpoint_changed = original.user != p.user
                         || original.host != p.host
                         || original.port != p.port;
-                    if endpoint_changed && p.sync_workspace(stored.unwrap_or(&original)) {
+                    if endpoint_changed
+                        && (p.sync_workspace(stored.unwrap_or(&original))
+                            || !original.database.is_empty() && p.database.is_empty())
+                    {
+                        // Dropping a scope must not silently grant access to every database.
+                        if p.mcp_access {
+                            p.mcp_access = false;
+                            ui.caption(localize("连接目标已更改，请重新设置 MCP 权限。"));
+                        }
                         ui.caption(localize(if dm {
                             "修改目标后请重新选择模式。"
                         } else {
@@ -544,84 +553,20 @@ impl Desktop {
                         mcp_level(ui, p, &mut self.check.confirm_full);
                         if p.mcp_access {
                             if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
-                                // A saved scope is explicit. Browsing an unrelated tab never changes it.
                                 let page = stored
                                     .filter(|s| {
-                                        s.host == p.host
-                                            && s.port == p.port
-                                            && s.user == p.user
-                                            && s.tls == p.tls
+                                        self.draft_secret.is_empty()
+                                            && s.credential_target() == p.credential_target()
                                     })
-                                    .and_then(|s| self.db_lists.get(&s.id))
-                                    .filter(|page| !page.rows.is_empty());
-                                ui.add_space(4.);
-                                let title = localize(if dm {
-                                    "MCP 模式（可选）"
-                                } else {
-                                    "MCP 数据库（可选）"
-                                });
-                                let mysql = p.driver == "mysql";
-                                let custom = !p.database.is_empty();
-                                let salt = ("mcp-scope", p.id, p.driver.clone());
-                                let mut scope = |ui: &mut egui::Ui| {
-                                    theme::control_row(ui, |ui| {
-                                        let extra = if page.is_some() {
-                                            32. + ui.spacing().item_spacing.x
-                                        } else {
-                                            0.
-                                        };
-                                        let width = (ui.available_width() - extra).max(50.);
-                                        ui.allocate_ui(vec2(width, 32.), |ui| {
-                                            check::input(
-                                                ui,
-                                                &mut p.database,
-                                                localize(if dm {
-                                                    "模式名称"
-                                                } else {
-                                                    "数据库名称"
-                                                }),
-                                                false,
-                                            );
-                                        });
-                                        if let Some(page) = page {
-                                            theme::combo("mcp-workspace")
-                                                .width(32.)
-                                                .selected_text("")
-                                                .show_ui(ui, |ui| {
-                                                    ui.set_max_width(240.);
-                                                    for (name, _, _) in &page.rows {
-                                                        if theme::compact_option(
-                                                            ui,
-                                                            p.database == *name,
-                                                            name,
-                                                            None,
-                                                            true,
-                                                        )
-                                                        .on_hover_text(name)
-                                                        .clicked()
-                                                        {
-                                                            p.database.clone_from(name);
-                                                        }
-                                                    }
-                                                })
-                                                .response
-                                                .on_hover_text(localize(if dm {
-                                                    "模式名称"
-                                                } else {
-                                                    "数据库名称"
-                                                }));
-                                        }
-                                    });
-                                };
-                                if mysql {
-                                    ui.label(title);
-                                    scope(ui);
-                                } else {
-                                    theme::disclosure(title)
-                                        .id_salt(salt)
-                                        .default_open(custom)
-                                        .show(ui, scope);
-                                }
+                                    .and_then(|s| self.db_lists.get(&s.id));
+                                let allowed = !(dm && p.tls && !p.has_dm_store_pass())
+                                    && !self.check.picking()
+                                    && !self.check.destination.pending(
+                                        p,
+                                        saved,
+                                        self.shell.remember,
+                                    );
+                                scope_request = self.check.sql_scope(ui, p, page, allowed);
                             }
                             if p.mcp_unencrypted() {
                                 ui.colored_label(
@@ -646,9 +591,7 @@ impl Desktop {
                                         ),
                                     );
                                 }
-                            } else if p.driver == "mysql" && !p.has_mcp_sql_scope() {
-                                ui.caption(localize("未选择数据库，仅可查看元数据。"));
-                            } else if matches!(p.driver.as_str(), "postgres" | "dm")
+                            } else if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
                                 && p.mcp_protected()
                             {
                                 // Read-only is already explicit in the permission selector.
@@ -723,7 +666,16 @@ impl Desktop {
                         || password_changed
                         || remember != self.shell.remember
                     {
+                        let keep_page = !password_changed
+                            && !port_changed
+                            && remember == self.shell.remember
+                            && p.mcp_access
+                            && original.database != p.database
+                            && original.credential_target() == p.credential_target();
+                        let page_cache = self.check.scope_page.take().filter(|_| keep_page);
                         self.check.invalidate_input();
+                        self.check.scope_page = page_cache;
+                        scope_request = None;
                         if mqtt || queue {
                             self.check.connection_page = page;
                         }
@@ -740,6 +692,20 @@ impl Desktop {
         let mut cancel = false;
         let mut save = false;
         let unavailable = dm && p.tls && !p.has_dm_store_pass();
+        if let Some(cursor) = scope_request
+            && !needs_consent
+            && !unavailable
+            && !self.check.picking()
+        {
+            self.check.load_scope(
+                ui.ctx(),
+                &self.runtime,
+                p,
+                &self.draft_secret,
+                self.shell.remember,
+                cursor,
+            );
+        }
         ui.horizontal(|ui| {
             ui.set_height(32.);
             ui.spacing_mut().item_spacing.x = 8.;

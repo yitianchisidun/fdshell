@@ -3,7 +3,7 @@ use super::{Link, Result};
 mod handoff;
 pub(crate) use handoff::Handoff;
 type Entry = (String, String, String);
-const LIMIT: usize = 200;
+pub(crate) const LIMIT: usize = 200;
 #[derive(Default, Clone)]
 pub(crate) struct Cursor {
     edge: Option<String>,

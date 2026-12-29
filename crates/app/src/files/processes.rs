@@ -16,7 +16,7 @@ const EXPIRED: &str = "操作已过期，正在更新进程列表。";
 const DENIED: &str = "进程已变化或权限不足。";
 const UNCERTAIN: &str = "无法确认信号是否送达。";
 const DEADLINE: Duration = Duration::from_secs(15);
-const LIMIT: usize = 128;
+pub(crate) const LIMIT: usize = 128;
 const BYTES: u64 = 64 * 1024;
 
 pub(crate) struct Row {
@@ -32,8 +32,12 @@ fn decode(line: &[u8]) -> Result<Vec<Row>> {
     if line.len() > BYTES as usize || !line.ends_with(b"\n") {
         return Err(READ_FAILED);
     }
-    let data: Vec<(u32, String, u32, u64, bool, u64)> =
-        serde_json::from_slice(line).map_err(|_| READ_FAILED)?;
+    checked_rows(serde_json::from_slice(line).map_err(|_| READ_FAILED)?)
+}
+
+type Record = (u32, String, u32, u64, bool, u64);
+
+fn checked_rows(data: Vec<Record>) -> Result<Vec<Row>> {
     if data.len() > LIMIT {
         return Err(READ_FAILED);
     }
@@ -90,6 +94,59 @@ fn stop_index(rows: &[Row], (pid, ticks, name): (u32, u64, &str)) -> Result<usiz
     rows.iter()
         .position(|r| r.allowed && r.pid == pid && r.start_ticks == ticks && r.name == name)
         .ok_or(DENIED)
+}
+
+pub(crate) struct Sample {
+    pub rows: Vec<Row>,
+    pub eligible: usize,
+    pub scan_capped: bool,
+}
+
+pub(crate) async fn inspect(p: &Profile, password: &str, pid: Option<u32>) -> Result<Sample> {
+    if !p.mcp_access || p.driver != "ssh" || pid.is_some_and(|n| !(2..=4_194_304).contains(&n)) {
+        return Err(DENIED);
+    }
+    let (mut command, _lease) = adapter::process_channel(p, password).await?;
+    // The remote argument is a fixed literal. PID goes through bounded stdin.
+    command.arg("mcp");
+    let super::Pipes {
+        mut child,
+        rx,
+        mut tx,
+    } = super::Pipes::spawn(command)
+        .await
+        .map_err(|_| READ_FAILED)?;
+    timeout(DEADLINE, async {
+        let line = pid.map_or_else(|| "SAMPLE\n".to_owned(), |id| format!("FIND {id}\n"));
+        tx.write_all(line.as_bytes())
+            .await
+            .map_err(|_| READ_FAILED)?;
+        drop(tx);
+        let mut buf = Vec::new();
+        rx.take(BYTES + 1)
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|_| READ_FAILED)?;
+        if buf.len() > BYTES as usize || !child.wait().await.is_ok_and(|s| s.success()) {
+            return Err(READ_FAILED);
+        }
+        let (data, scan_capped, eligible): (Vec<Record>, bool, usize) =
+            serde_json::from_slice(&buf).map_err(|_| READ_FAILED)?;
+        let rows = checked_rows(data)?;
+        if eligible > 4096
+            || rows.len() != eligible.min(LIMIT)
+            || pid.is_some_and(|id| scan_capped || rows.iter().any(|r| r.pid != id || r.allowed))
+        {
+            return Err(READ_FAILED);
+        }
+        Ok(Sample {
+            rows,
+            eligible,
+            scan_capped,
+        })
+    })
+    .await
+    .map_err(|_| READ_FAILED)?
 }
 
 // This channel never touches a desktop worker. Only the single-use row index

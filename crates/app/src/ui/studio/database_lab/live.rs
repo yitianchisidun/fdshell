@@ -60,11 +60,22 @@ async fn seed(p: &mut Profile) -> Check {
         &p.database
     };
     let target = Object::new(Kind::View, schema, "visits").qualified(p.driver != "mysql")?;
-    for sql in [
-        format!("CREATE TABLE {target} (id INT PRIMARY KEY, title VARCHAR(64))"),
+    let title = if p.driver == "mysql" {
+        "title VARCHAR(64) DEFAULT 'Spring' COMMENT 'Season title'"
+    } else {
+        "title VARCHAR(64) DEFAULT 'Spring'"
+    };
+    let mut statements = vec![
+        format!("CREATE TABLE {target} (id INT PRIMARY KEY, {title})"),
         format!("INSERT INTO {target} VALUES (1,'Autumn'),(2,'Spring')"),
         format!("CREATE INDEX title_idx ON {target} (title)"),
-    ] {
+    ];
+    if p.driver != "mysql" {
+        statements.push(format!(
+            "COMMENT ON COLUMN {target}.title IS 'Season title'"
+        ));
+    }
+    for sql in statements {
         match &mut link {
             Link::My(c) => {
                 sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await?;
@@ -123,13 +134,6 @@ impl Lab {
         else {
             return Err("catalog".into());
         };
-        assert!(b.page.tables.iter().any(|t| t.name == "visits" && t.base));
-        assert!(
-            b.page
-                .tables
-                .iter()
-                .any(|t| t.name == "season_view" && !t.base)
-        );
         let mut app = Desktop::from_book(rt, &ctx, None, Default::default(), String::new());
         app.zh = true;
         app.selected = Some(p.id);
@@ -184,6 +188,7 @@ impl Lab {
                         app.database_page(ui, p);
                     }
                 });
+                app.poll_queries(ctx);
                 app.studio_ui(ctx);
             },
         );
@@ -257,6 +262,8 @@ impl Lab {
                 && match pane {
                     -1 => pos.x < SIDE,
                     1 => pos.x > SIDE,
+                    // The result grid can also contain the current database name.
+                    2 => pos.x > SIDE && pos.y < 45.,
                     _ => true,
                 })
             .then_some(*pos)
@@ -587,7 +594,18 @@ impl Lab {
             .ok_or("preview")?;
         assert_eq!(view.rows.len(), 2);
         assert_eq!(view.pk, [0]);
+        let title = view.info[1].as_ref().ok_or("missing column info")?;
+        assert!(matches!(title.key, Some(crate::catalog::KeyKind::Index)));
+        assert_eq!(title.comment, "Season title");
+        assert!(title.declaration.contains("64"));
+        assert!(
+            title
+                .default
+                .as_deref()
+                .is_some_and(|s| s.contains("Spring"))
+        );
         self.copied_ddl("visits", "复制表结构 SQL", "CREATE TABLE")?;
+        assert!(self.copies[0].contains("Season title"));
         self.export()?;
         self.menu("visits", "查看表结构", -1)?;
         self.wait("title", true)?;
@@ -648,13 +666,27 @@ impl Lab {
 #[test]
 #[ignore = "requires a fresh disposable SQL server and FDSHELL_SQL_UI_DIR"]
 fn live_catalog_workflow() -> Check {
-    let mut p = fixture(&std::env::var("FDSHELL_SQL_FIXTURE")?, "LOOP_PORT")?;
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    let mut p = if std::env::var("FDSHELL_SQL_UI_LOOPBACK").as_deref() == Ok("1") {
+        crate::catalog::loopback_profile(&driver)?
+    } else {
+        fixture(&driver, "LOOP_PORT")?
+    };
     let root =
         PathBuf::from(std::env::var_os("FDSHELL_SQL_UI_DIR").ok_or("output")?).join(&p.driver);
+    std::fs::create_dir_all(&root)?;
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(seed(&mut p))?;
     rt.block_on(crate::catalog::verify_paging(&p))?;
     let mut lab = Lab::new(rt, p, root)?;
+    let b = &lab.app.databases[&lab.p.id];
+    assert!(b.page.tables.iter().any(|t| t.name == "visits" && t.base));
+    assert!(
+        b.page
+            .tables
+            .iter()
+            .any(|t| t.name == "season_view" && !t.base)
+    );
     let name = lab.p.database.clone();
     if lab.p.driver != "mysql" {
         for (label, shot) in [
@@ -850,6 +882,71 @@ fn live_heavy_ui_seek() -> Check {
             lab.wait("/ 333334", true)?;
             eprintln!("UI exact count after {:?}", start.elapsed());
         }
+    }
+    Ok(())
+}
+
+/// Switch with the editor picker, execute a diagnostic after each selection,
+/// and verify the database returned by the server, not just the picker text.
+#[test]
+#[ignore = "requires disposable fd35 loopback servers and FDSHELL_SQL_UI_DIR"]
+fn live_editor_switches() -> Check {
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    let root = PathBuf::from(std::env::var_os("FDSHELL_SQL_UI_DIR").ok_or("output")?).join(&driver);
+    std::fs::create_dir_all(&root)?;
+    let mut p = crate::catalog::loopback_profile(&driver)?;
+    p.protect = true;
+    let rt = tokio::runtime::Runtime::new()?;
+    let mut scope = p.clone();
+    scope.database.clear();
+    let Report::Databases(page) =
+        rt.block_on(adapter::run(&scope, &p.password()?, false, String::new()))?
+    else {
+        return Err("directory".into());
+    };
+    let mut lab = Lab::new(rt, p.clone(), root)?;
+    lab.app.db_lists.insert(p.id, page);
+    lab.app.new_query(p.id, None, true);
+    let key = lab.app.queries.active.ok_or("query")?;
+    let (sql, targets): (&str, &[&str]) = match driver.as_str() {
+        "mysql" => (
+            "SELECT DATABASE() AS db",
+            &["information_schema", &p.database],
+        ),
+        "postgres" => (
+            "SELECT current_database() AS db",
+            &["postgres", &p.database],
+        ),
+        "dm" => (
+            "SELECT SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID()) AS db FROM DUAL",
+            &["CTISYS", "SYS", "CTISYS", &p.database],
+        ),
+        _ => return Err("driver".into()),
+    };
+    lab.app.queries.open.get_mut(&key).ok_or("editor")?.doc.text = sql.into();
+    let mut expected = p.clone();
+    for (i, &target) in targets.iter().enumerate() {
+        lab.click(&expected.database, Primary, 2)?;
+        if i == 0 {
+            lab.snap("switch-picker")?;
+        }
+        let start = Instant::now();
+        lab.click(target, Primary, 1)?;
+        target.clone_into(&mut expected.database);
+        lab.until("switch", |s| {
+            s.app.queries.open[&key].doc.matches(&expected)
+        })?;
+        assert!(lab.app.queries.open[&key].result.is_none());
+        lab.click(&format!("▶  {}", l("执行全部")), Primary, 1)?;
+        lab.until("diagnostic", |s| s.app.queries.open[&key].result.is_some())?;
+        let data = lab.app.queries.open[&key].result.as_ref().ok_or("result")?;
+        assert_eq!(data.rows.len(), 1);
+        assert_eq!(data.rows[0][0], target);
+        eprintln!(
+            "{driver} switch + diagnostic {target} elapsed={:?}",
+            start.elapsed()
+        );
+        lab.snap(&format!("switch-result-{i}"))?;
     }
     Ok(())
 }

@@ -1,9 +1,9 @@
 //! Transactional cell updates with key and old-value guards.
 use super::*;
 use sqlx::AssertSqlSafe;
-const INVALID: &str = "只能修改有主键的普通表中的完整字段。";
-const CONFLICT: &str = "数据或表结构已变化，请刷新后再试。";
-const REJECTED: &str = "保存失败，请检查字段类型、约束和写入权限。";
+pub(crate) const INVALID: &str = "只能修改有主键的普通表中的完整字段。";
+pub(crate) const CONFLICT: &str = "数据或表结构已变化，请刷新后再试。";
+pub(crate) const REJECTED: &str = "保存失败，请检查字段类型、约束和写入权限。";
 pub(crate) const UNKNOWN: &str = "连接中断，保存结果未知。请重新连接并核对数据。";
 
 mod dameng;
@@ -550,7 +550,11 @@ pub(crate) async fn update_one(
     } else if key.1.parse::<i64>().is_err() && key.1.parse::<u64>().is_err() {
         return Err(INVALID);
     }
-    let col = v.columns.iter().position(|c| c.0 == field).ok_or(INVALID)?;
+    let col = v
+        .columns
+        .iter()
+        .position(|c| c.0 == field)
+        .ok_or(dm::COLUMN)?;
     if v.excluded[col] {
         return Err(INVALID);
     }

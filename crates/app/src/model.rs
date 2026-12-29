@@ -437,14 +437,11 @@ impl Profile {
         self.protect || self.mcp_read_only
     }
 
-    /// MySQL has no implicit catalogue. PostgreSQL uses the adapter's
-    /// maintenance database and DM resolves the login schema after approval.
+    /// Blank permits per-call selection. An invalid stored name must never
+    /// become an unrestricted profile after trimming.
     pub(crate) fn has_mcp_sql_scope(&self) -> bool {
-        match self.driver.as_str() {
-            "postgres" | "dm" if self.database.is_empty() => true,
-            "mysql" | "postgres" | "dm" => !self.database.trim().is_empty(),
-            _ => false,
-        }
+        matches!(self.driver.as_str(), "mysql" | "postgres" | "dm")
+            && self.database.trim() == self.database
     }
 
     pub fn queue(&self) -> bool {

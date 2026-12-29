@@ -1,10 +1,13 @@
 //! One draft owns one cancellable test. A field change drops both task and result.
 use super::{Profile, egui, localize as l};
+use crate::catalog::directory::{Cursor, Page};
 use egui::{Ui, vec2};
 use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
 
 mod destination;
+#[cfg(test)]
+mod scope_tests;
 type Outcome = Result<u128, &'static str>;
 type Pending = crate::task::Task<(u128, Option<String>)>;
 #[derive(Default)]
@@ -13,6 +16,8 @@ pub(crate) struct Check {
     pub(super) connection_page: usize,
     pub(super) confirm_full: bool,
     pending: Option<Pending>,
+    directory: Option<crate::task::Task<Page>>,
+    pub(super) scope_page: Option<Page>,
     warm: Option<crate::catalog::dm::Warm>,
     dm_picker: Option<crate::files::picker::Selection>,
     dm_preview: Option<Zeroizing<String>>,
@@ -186,12 +191,19 @@ impl Check {
         .0
     }
     pub(super) fn running(&self) -> bool {
-        self.pending.is_some() || self.pem.is_some()
+        self.pending.is_some() || self.pem.is_some() || self.directory.is_some()
     }
     pub(super) fn picking(&self) -> bool {
         self.pem.is_some() || self.dm_picker.is_some()
     }
     pub(crate) fn poll(&mut self) -> Option<bool> {
+        if let Some(result) = self.directory.as_mut().and_then(crate::task::Task::poll) {
+            self.directory = None;
+            match result {
+                Ok(page) => self.scope_page = Some(page),
+                Err(err) => self.result = Some(Err(err)),
+            }
+        }
         let result = self.pending.as_mut()?.poll()?;
         self.pending = None;
         match result {
@@ -206,6 +218,209 @@ impl Check {
             }
         }
     }
+    // Only an explicit list or page command can start a network request. Opening
+    // the menu and typing a scope are local, including with a saved password.
+    pub(super) fn sql_scope(
+        &mut self,
+        ui: &mut Ui,
+        p: &mut Profile,
+        cached: Option<&Page>,
+        allowed: bool,
+    ) -> Option<Cursor> {
+        use super::theme::{self, Caption as _};
+        let dm = p.driver == "dm";
+        let page = self.scope_page.as_ref().or(cached);
+        let all = all_sql_targets(dm);
+        let fetch = l(if dm {
+            "获取模式列表"
+        } else {
+            "获取库列表"
+        });
+        let loading = self.directory.is_some();
+        let mut request = None;
+        ui.add_space(4.);
+        ui.label(l(if dm {
+            "MCP 模式（可选）"
+        } else {
+            "MCP 数据库（可选）"
+        }));
+        let (rect, inner, button) = field_rects(ui, true);
+        let id = ui.id().with("mcp-workspace");
+        let popup = id.with("popup");
+        let open = egui::Popup::is_id_open(ui.ctx(), popup);
+        let hit = ui
+            .interact(button, id.with("show"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        theme::picker_face(ui, rect, &hit, open);
+        let edit = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    field_editor(ui, &mut p.database, id, inner, all)
+                        .char_limit(256)
+                        .show(ui)
+                        .response
+                },
+            )
+            .inner;
+        if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+            egui::Popup::open_id(ui.ctx(), popup);
+        }
+        let frame = theme::popup(ui).inner_margin(6);
+        let width = rect.width() - frame.total_margin().sum().x;
+        let viewport = ui.ctx().content_rect();
+        let room = (rect.top() - viewport.top()).max(viewport.bottom() - rect.bottom());
+        let height = (room - 116.).clamp(60., 210.);
+        egui::Popup::from_toggle_button_response(&hit)
+            .anchor(rect)
+            .id(popup)
+            .width(width)
+            .gap(4.)
+            .frame(frame)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 2.;
+                let option = |ui: &mut Ui, selected: bool, name: &str| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                        theme::compact_option(ui, selected, name, None, true)
+                    })
+                    .inner
+                };
+                if option(ui, p.database.is_empty(), all).clicked() {
+                    p.database.clear();
+                    ui.close();
+                }
+                if let Some(page) = page {
+                    ui.separator();
+                    if page.rows.is_empty() {
+                        ui.caption(l("没有可用目标，可手动填写。"));
+                    }
+                    let row = |ui: &mut Ui, name: &str| {
+                        if option(ui, p.database == name, name)
+                            .on_hover_text(name)
+                            .clicked()
+                        {
+                            p.database = name.to_owned();
+                            ui.close();
+                        }
+                    };
+                    let mut row = row;
+                    if page.rows.len() <= 5 && page.rows.len() as f32 * 35. <= height {
+                        for (name, _, _) in &page.rows {
+                            row(ui, name);
+                        }
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("db-scope", page.index))
+                            .max_height(height)
+                            .auto_shrink([false, true])
+                            .show_rows(ui, 32., page.rows.len(), |ui, range| {
+                                for (name, _, _) in &page.rows[range] {
+                                    row(ui, name);
+                                }
+                            });
+                    }
+                }
+                ui.separator();
+                theme::control_row(ui, |ui| {
+                    ui.add_space(8.);
+                    if loading {
+                        super::inline_loading(ui);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.link(l("取消")).clicked() {
+                                self.directory = None;
+                            }
+                        });
+                    } else {
+                        ui.add_enabled_ui(allowed && self.pending.is_none(), |ui| {
+                            let refresh = if page.is_some() { l("刷新") } else { fetch };
+                            if ui.link(refresh).clicked() {
+                                request = Some(Cursor::default());
+                            }
+                            if let Some(page) = page
+                                && (page.index != 0 || page.more)
+                            {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if super::database::turn(ui, false, page.more) {
+                                            request = page.step(false);
+                                        }
+                                        ui.caption((page.index + 1).to_string());
+                                        if super::database::turn(ui, true, page.index > 0) {
+                                            request = page.step(true);
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    }
+                });
+            });
+        hit.on_hover_text(fetch);
+        ui.add_space(4.);
+        ui.scope(|ui| {
+            if egui::Popup::is_id_open(ui.ctx(), popup) {
+                ui.set_invisible();
+            }
+            ui.caption(l(if dm {
+                "留空允许访问全部有权限的模式，填写后仅限该模式。"
+            } else {
+                "留空允许访问全部有权限的数据库，填写后仅限该库。"
+            }));
+        });
+        request
+    }
+
+    pub(super) fn load_scope(
+        &mut self,
+        ctx: &egui::Context,
+        runtime: &Runtime,
+        p: &Profile,
+        input: &str,
+        remember: bool,
+        cursor: Cursor,
+    ) {
+        if self.running()
+            || !p.mcp_access
+            || !matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
+        {
+            return;
+        }
+        let mut profile = p.clone();
+        if profile.name.trim().is_empty() {
+            profile.name = profile.host.clone();
+        }
+        profile.database.clear();
+        if let Some(error) = profile.validation_error() {
+            self.result = Some(Err(error));
+            return;
+        }
+        self.result = None;
+        let saved = remember && input.is_empty() && profile.has_password();
+        let secret = Zeroizing::new(input.to_owned());
+        self.directory = Some(crate::task::Task::start(
+            runtime,
+            ctx,
+            "测试中断，请重试。",
+            async move {
+                let password = if saved { profile.password()? } else { secret };
+                let crate::adapter::Report::Databases(mut page) =
+                    crate::adapter::list_databases(&profile, &password, cursor).await?
+                else {
+                    return Err("无法获取库列表。请检查权限或手动填写库名。");
+                };
+                // The chooser never takes ownership of a login or open session.
+                page.login = None;
+                page.handoff = None;
+                Ok(page)
+            },
+        ));
+    }
+
     pub(super) fn success(&self, ui: &mut Ui) {
         if let Some(Ok(ms)) = self.result {
             let label = format!("{} · {ms} ms", l("连接成功"));
@@ -242,7 +457,9 @@ impl Check {
         runtime: &Runtime,
     ) {
         let stop = self.running();
-        let label = l(if stop {
+        let label = l(if self.directory.is_some() {
+            "停止获取"
+        } else if stop {
             "停止测试"
         } else if self.fingerprint.is_some() {
             "信任并测试"
@@ -286,6 +503,7 @@ impl Check {
         }
         self.result = None;
         if stop {
+            self.directory = None;
             self.pending = None;
             return;
         }
@@ -322,6 +540,14 @@ impl Check {
         });
         self.pending = Some(task);
     }
+}
+
+pub(super) fn all_sql_targets(dm: bool) -> &'static str {
+    l(if dm {
+        "全部可访问的模式"
+    } else {
+        "全部可访问的数据库"
+    })
 }
 
 pub(super) fn password(ui: &mut Ui, value: &mut String, hint: &str) -> bool {

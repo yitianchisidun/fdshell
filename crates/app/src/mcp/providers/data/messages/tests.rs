@@ -339,3 +339,78 @@ async fn exercise_broker(tls: bool) -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn sampling_requires_matching_suback_and_keeps_early_publish() -> TestResult {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    // Deliberately limited to short, local MQTT 5 packets.
+    async fn exercise(
+        ack: Option<u8>,
+    ) -> Result<Result<String, &'static str>, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let mut p = Profile::new("mqtt");
+        p.name = "sample".into();
+        p.host = "127.0.0.1".into();
+        p.port = listener.local_addr()?.port();
+        p.tls = false;
+        p.mcp_access = true;
+        p.protect = false;
+        let broker = async move {
+            let (mut stream, _) = listener.accept().await?;
+            assert_eq!(stream.read_u8().await?, 0x10);
+            let n = stream.read_u8().await?;
+            assert!(n < 128);
+            let mut body = vec![0; n as usize];
+            stream.read_exact(&mut body).await?;
+            stream.write_all(&[0x20, 3, 0, 0, 0]).await?;
+            assert_eq!(stream.read_u8().await?, 0x82);
+            let n = stream.read_u8().await?;
+            assert!((4..128).contains(&n));
+            let mut body = vec![0; n as usize];
+            stream.read_exact(&mut body).await?;
+            stream.write_all(&[0x30, 5, 0, 1, b'a', 0, b'x']).await?;
+            if let Some(code) = ack {
+                stream
+                    .write_all(&[0x90, 4, body[0], body[1], 0, code])
+                    .await?;
+            }
+            let _ = stream.read_u8().await;
+            Ok::<(), std::io::Error>(())
+        };
+        let tool = Kind::Subscribe.tool();
+        let (server, reply) = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            tokio::join!(broker, tool.execute(p, r#"{"filter":"a","qos":"0"}"#))
+        })
+        .await?;
+        server?;
+        Ok(reply)
+    }
+    assert_eq!(
+        serde_json::from_str::<Value>(&exercise(Some(0)).await??)?["payload"],
+        "x"
+    );
+    assert_eq!(exercise(Some(0x87)).await?, Err("BROKER_DENIED"));
+    assert!(
+        exercise(None)
+            .await?
+            .is_err_and(|e| e.starts_with("SUBSCRIBE_TIMEOUT:"))
+    );
+    Ok(())
+}
+
+#[test]
+fn queue_diagnostics_preserve_confirmed_replies_and_uncertain_writes() {
+    for (error, write, code) in [
+        (queue::ROUTING, true, "UNROUTABLE:"),
+        (queue::DENIED, true, "BROKER_DENIED:"),
+        (queue::UNSUPPORTED, false, "PROXY_UNSUPPORTED:"),
+        (queue::MANAGEMENT, false, "MANAGEMENT_UNAVAILABLE:"),
+        (queue::READ_TIMEOUT, false, "BROKER_TIMEOUT:"),
+    ] {
+        assert!(queue_error(error, write).starts_with(code));
+    }
+    assert_eq!(queue_error(queue::READ_TIMEOUT, true), UNKNOWN);
+    assert_eq!(queue_error("sensitive internal error", true), UNKNOWN);
+    assert_eq!(queue_error("sensitive internal error", false), FAILED);
+}

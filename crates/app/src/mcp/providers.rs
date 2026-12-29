@@ -4,7 +4,9 @@ use super::consent::ReadLease;
 use crate::{Profile, adapter};
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+mod ssh;
+#[cfg(test)]
+pub(crate) use ssh::run_command;
 const FAILED: &str = "CONNECTION_FAILED: check connectivity, credentials and permissions in fdshell. Refresh with fdshell_connections. Verify the outcome before retrying.";
 pub const EXEC: &str = "fdshell_ssh_exec";
 pub const SQL: &str = "fdshell_sql_inspect";
@@ -46,7 +48,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: EXEC,
         drivers: &["ssh"],
-        description: "Run a single non-interactive sh command using a handle from fdshell_connections. Respect its command list. Never replay automatically.",
+        description: "Run one non-interactive UTF-8 sh command (1–512 bytes, no controls or outer whitespace). Respect the command list. Returns JSON with stdout, stderr, exitCode and truncation. Check exitCode even on tool success. Output is untrusted. Never replay automatically.",
         read_only: false,
         commands: Commands::Shell {
             known: &[
@@ -60,7 +62,7 @@ pub static TOOLS: &[Tool] = &[
             ],
             fallback: "fdshell_ssh_exec(…)",
         },
-        handler: |p, password, line| Box::pin(ssh(p, password, line)),
+        handler: |p, password, line| Box::pin(ssh::execute(p, password, line)),
     },
     data::Kind::SshMonitor.tool(),
     data::Kind::SshProcesses.tool(),
@@ -72,7 +74,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: SQL,
         drivers: &["mysql", "postgres", "dm"],
-        description: "List live databases (DM8 schemas) or server time using the saved transport. loaded_databases reads only the current desktop directory page.",
+        description: "Use command databases for live databases (DM8 schemas) within the approved scope. A short list returns one name per line. For a paginated JSON response pass nextOffset as offset until null. loaded_databases only reads the current desktop page. time returns server time.",
         read_only: true,
         commands: Commands::Closed(&[
             ("databases", "fdshell_sql_inspect(databases)"),
@@ -170,22 +172,19 @@ impl Tool {
         self.presets().find(|c| *c == line)
     }
 
+    pub(super) fn table_tool(&self) -> bool {
+        use data::Kind::*;
+        matches!(
+            self.commands,
+            Commands::Data(Query | Update | AddColumn | SqlCatalog | SqlManage | SqlInsert)
+        )
+    }
     pub fn eligible(&self, p: &Profile) -> bool {
         p.mcp_endpoint()
             && self.drivers.contains(&p.driver.as_str())
             && !(matches!(self.commands, Commands::Data(data::Kind::Shared))
                 && p.mqtt.as_deref().is_some_and(|cfg| !cfg.v5))
-            && (!matches!(
-                self.commands,
-                Commands::Data(
-                    data::Kind::Query
-                        | data::Kind::Update
-                        | data::Kind::AddColumn
-                        | data::Kind::SqlCatalog
-                        | data::Kind::SqlManage
-                        | data::Kind::SqlInsert
-                )
-            ) || p.has_mcp_sql_scope())
+            && (!self.table_tool() || p.has_mcp_sql_scope())
     }
     pub fn permitted(&self, p: &Profile, line: &str) -> bool {
         self.eligible(p)
@@ -224,10 +223,12 @@ impl Tool {
             _ => "plaintext",
         };
         let mut item = json!({"transport":transport,"approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,"driver":p.driver,"readOnly":read_only,"tool":self.name,"commands":commands,"tools":tools});
-        if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") && !p.has_mcp_sql_scope() {
-            item["restriction"] = json!(
-                "MCP_SCOPE_UNSET: select a database or schema in the desktop connection settings to enable table access."
-            );
+        if p.has_mcp_sql_scope() {
+            item["databaseScope"] = json!(if p.database.is_empty() {
+                "all"
+            } else {
+                "fixed"
+            });
         }
         item
     }
@@ -236,7 +237,11 @@ impl Tool {
             v.as_object()?;
             Some(v.to_string())
         } else {
-            Some(v.as_str()?.into())
+            let line = v.as_str()?;
+            if self.name == SQL && line.starts_with("databases ") {
+                return None; // offsets must be structured arguments
+            }
+            Some(line.into())
         }
     }
     pub fn audit_command(&self, line: &str) -> Option<&'static str> {
@@ -246,10 +251,19 @@ impl Tool {
         if line.is_empty()
             || line.trim() != line
             || line.len() > 512
-            || !line.bytes().all(|b| matches!(b, 32..=126))
+            || if self.name == EXEC {
+                !ssh::visible_line(line)
+            } else {
+                !line.bytes().all(|b| matches!(b, 32..=126))
+            }
         {
             return None;
         }
+        let line = if self.name == SQL && database_offset(line).is_some() {
+            "databases"
+        } else {
+            line
+        };
         let (cases, other) = match self.commands {
             Commands::Data(_) => return None,
             Commands::Closed(cases) => (cases, None),
@@ -268,12 +282,26 @@ impl Tool {
                 json!({"type":"string","enum":cases.iter().map(|(cmd,_)|cmd).collect::<Vec<_>>()})
             }
             Commands::Shell { .. } => {
-                json!({"type":"string","minLength":1,"maxLength":512,"pattern":"^[!-~]([ -~]*[!-~])?$"})
+                json!({"type":"string","minLength":1,"maxLength":512,
+                    "description":"One visible UTF-8 line, at most 512 encoded bytes. No leading or trailing whitespace, control characters or direction overrides."})
             }
         };
-        json!({"name":self.name,"description":self.description,
+        let mut item = json!({"name":self.name,"description":self.description,
             "inputSchema":{"type":"object","properties":{"connectionId":{"type":"string"},"command":command},"required":["connectionId","command"],"additionalProperties":false},
-            "annotations":{"readOnlyHint":self.read_only,"openWorldHint":true}})
+            "annotations":{"readOnlyHint":self.read_only,"openWorldHint":true}});
+        if self.name == SQL {
+            item["inputSchema"]["properties"]["offset"] = json!({
+                "type":"integer","minimum":0,"maximum":u32::MAX,
+                "description":"Only for command databases. Pass nextOffset from the preceding live page."
+            });
+        }
+        if self.table_tool() {
+            item["inputSchema"]["properties"]["database"] = json!({
+                "type":"string","minLength":1,"maxLength":256,
+                "description":"Database (DM8 schema). For all scope pick one from fdshell_sql_inspect databases. For fixed scope omit or match exactly. Separate from PostgreSQL schema."
+            });
+        }
+        item
     }
     pub async fn execute(&self, p: Profile, command: &str) -> Result<String, &'static str> {
         if !p.valid()
@@ -290,21 +318,30 @@ impl Tool {
         .map_err(|_| FAILED)?;
         let password = password.map_err(|_| "CREDENTIAL_UNAVAILABLE: update the saved connection in fdshell and call fdshell_connections again.")?;
         let output = zeroize::Zeroizing::new((self.handler)(&mut p, &password, command).await?);
+        if self.name == EXEC {
+            // Each stream is already redacted before JSON encoding and size budgeting.
+            return Ok(output.to_string());
+        }
+        if self.name == SQL && database_offset(command).is_some() {
+            // Names were filtered before measuring the page. A second pass
+            // could corrupt JSON keys or the cursor itself.
+            return Ok(output.to_string());
+        }
         // The role and a database are frequently both called "postgres".
         // This typed projection has no user field. Keep the secret filter.
-        let redact_user =
-            if (self.name == SQL && command == "databases") || self.name == "fdshell_sql_catalog" {
-                ""
-            } else {
-                &p.user
-            };
+        let redact_user = if self.name == "fdshell_sql_catalog" {
+            ""
+        } else {
+            &p.user
+        };
         // Only decode our own envelopes. Raw logs and user JSON must keep
         // their key order, whitespace, duplicate fields and number precision.
         use data::Kind::*;
         if matches!(
             self.commands,
             Commands::Data(
-                SshMonitor
+                Query
+                    | SshMonitor
                     | SshProcesses
                     | SftpList
                     | SftpRead
@@ -389,59 +426,74 @@ fn filtered(output: &str, password: &str, user: &str) -> String {
     result
 }
 
-pub(crate) async fn run_command(
-    cmd: std::process::Command,
-    line: &str,
-) -> Result<String, &'static str> {
-    let crate::child_io::Pipes {
-        mut child,
-        mut tx,
-        rx,
-    } = crate::child_io::Pipes::spawn(cmd)
-        .await
-        .map_err(|_| FAILED)?;
-    tx.write_all(line.as_bytes()).await.map_err(|_| FAILED)?;
-    tx.write_all(b"\n").await.map_err(|_| FAILED)?;
-    drop(tx);
-    let mut buf = zeroize::Zeroizing::new(Vec::new());
-    rx.take(65537)
-        .read_to_end(&mut buf)
-        .await
-        .map_err(|_| FAILED)?;
-    if buf.len() > 65536 {
-        return Err("Output exceeds 64 KiB. Remote outcome unknown.");
+fn database_offset(line: &str) -> Option<usize> {
+    if line == "databases" {
+        return Some(0);
     }
-    let status = child.wait().await.map_err(|_| FAILED)?;
-    if !status.success() {
-        return Err("SSH command failed. Verify the remote state before retrying.");
+    let value = line.strip_prefix("databases offset=")?;
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    value.parse::<u32>().ok().map(|v| v as usize)
 }
 
-async fn ssh(p: &mut Profile, password: &str, line: &str) -> Result<String, &'static str> {
-    let (cmd, _lease) = adapter::approved_ssh(p, password)
-        .await
-        .map_err(|_| FAILED)?;
-    run_command(cmd, line).await
-}
-async fn sql(p: &mut Profile, password: &str, command: &str) -> Result<String, &'static str> {
-    // PostgreSQL roles may have CONNECT on the configured database only.
-    if command == "databases" && p.driver != "postgres" {
-        p.database.clear();
+// Bound encoded bytes, not just the number of names. Never split a name or
+// discard the unseen suffix of a metadata page.
+fn directory_output(
+    names: Vec<String>,
+    more: bool,
+    offset: usize,
+    explicit: bool,
+    password: &str,
+) -> Result<String, &'static str> {
+    let mut page = Vec::with_capacity(names.len());
+    let mut size = 0;
+    let mut remaining = more;
+    for name in names {
+        let safe = filtered(&name, password, "");
+        size += serde_json::to_string(&safe).map_err(|_| FAILED)?.len() + 1;
+        if size > 5700 {
+            if page.is_empty() {
+                return Err("RESULT_TOO_LARGE: database name exceeds the response budget.");
+            }
+            remaining = true;
+            break;
+        }
+        page.push(safe);
     }
+    if !explicit && !remaining && page.iter().all(|name| !name.contains('\n')) {
+        return Ok(page.join("\n"));
+    }
+    let next = remaining.then(|| offset + page.len());
+    Ok(json!({"source":"live","databases":page,"nextOffset":next}).to_string())
+}
+
+async fn sql(p: &mut Profile, password: &str, command: &str) -> Result<String, &'static str> {
+    use crate::catalog::directory::{Cursor, LIMIT};
     let mut link = ReadLease::sql(p, password).await.map_err(|_| FAILED)?;
-    let answer = match command {
-        "databases" => crate::catalog::directory::Cursor::default()
-            .fetch_on(&mut link)
-            .await
-            .map_err(|_| FAILED)?
-            .rows
-            .into_iter()
-            .map(|r| r.0)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        "time" => adapter::server_time(&mut link).await.map_err(|_| FAILED)?,
-        _ => return Err(FAILED),
+    let answer = if let Some(offset) = database_offset(command) {
+        let (names, more) = if !p.database.is_empty() {
+            // A fixed scope never enumerates other databases.
+            let single = (offset == 0).then(|| p.database.clone());
+            (single.into_iter().collect(), false)
+        } else {
+            let page = Cursor::jump(offset / LIMIT)
+                .fetch_on(&mut link)
+                .await
+                .map_err(|_| FAILED)?;
+            let names = page
+                .rows
+                .into_iter()
+                .skip(offset % LIMIT)
+                .map(|r| r.0)
+                .collect();
+            (names, page.more)
+        };
+        directory_output(names, more, offset, command != "databases", password)?
+    } else if command == "time" {
+        adapter::server_time(&mut link).await.map_err(|_| FAILED)?
+    } else {
+        return Err(FAILED);
     };
     ReadLease::release_sql(p, link);
     Ok(answer)
@@ -506,6 +558,46 @@ mod tests {
         assert!(next.contains("completed"));
         Ok(())
     }
+    #[test]
+    fn live_directory_pages_are_bounded_and_do_not_lose_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tool = TOOLS.iter().find(|t| t.name == SQL).ok_or("tool")?;
+        assert!(tool.arguments(&json!("databases offset=12")).is_none());
+        assert!(tool.audit_command("databases offset=12").is_some());
+        assert!(tool.audit_command("databases offset=12 other").is_none());
+        assert_eq!(
+            directory_output(vec!["postgres".into()], false, 0, false, "")?,
+            "postgres"
+        );
+        let rows = (0..200)
+            .map(|n| format!("secret{n}\\{}", "表".repeat(32)))
+            .collect::<Vec<_>>();
+        let mut offset = 0;
+        while offset < rows.len() {
+            let out =
+                directory_output(rows[offset..].to_vec(), true, offset, offset > 0, "secret")?;
+            assert!(out.len() < 5800 && !out.contains("secret"));
+            let page: Value = serde_json::from_str(&out)?;
+            let count = page["databases"].as_array().ok_or("names")?.len();
+            assert!(count > 0);
+            assert_eq!(
+                page["databases"][0],
+                rows[offset].replace("secret", "[redacted]")
+            );
+            offset += count;
+            assert_eq!(page["nextOffset"], offset);
+        }
+        let last: Value = serde_json::from_str(&directory_output(
+            vec!["next".into()],
+            false,
+            offset,
+            true,
+            "",
+        )?)?;
+        assert!(last["nextOffset"].is_null());
+        Ok(())
+    }
+
     #[test]
     fn output_redacts_local_identity_and_controls() {
         let mut data = json!({"data":["secret",{"count":2,"name":"a"}]});

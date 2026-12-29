@@ -91,7 +91,9 @@ pub(super) async fn execute(
     line: &str,
 ) -> Result<String, &'static str> {
     let a = Kind::AddColumn.parse(line).ok_or(INVALID)?;
-    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
+    let mut link = ReadLease::table_sql(p, secret)
+        .await
+        .map_err(sql_ops::sql_open_error)?;
     let plan = plan(p, &a)?;
     let preview = a["confirmTable"] == "";
     manage::add_column(&mut link, p, plan, preview)

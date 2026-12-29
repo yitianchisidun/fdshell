@@ -77,6 +77,7 @@ async fn postgres(p: &Profile, secret: &str) -> Result<sqlx::PgConnection, &'sta
 pub(crate) const TLS_FAILED: &str = "TLS 握手失败。请检查主机名、证书信任和加密端口。";
 pub(crate) const UNREACHABLE: &str = "无法建立 TCP 连接，请检查地址和端口。";
 const CREDENTIALS: &str = "身份验证失败。请重新输入密码或检查账号权限。";
+pub(crate) const PG_DATABASE_DENIED: &str = "当前账号无权访问此数据库，请检查 CONNECT 权限。";
 const DATABASE: &str = "无法打开数据库。请检查库名和账号权限。";
 
 fn sql_error(err: &sqlx::Error) -> &'static str {
@@ -85,7 +86,8 @@ fn sql_error(err: &sqlx::Error) -> &'static str {
         sqlx::Error::Io(_) => UNREACHABLE,
         sqlx::Error::Tls(_) => TLS_FAILED,
         sqlx::Error::Database(db) => match db.code().as_deref() {
-            Some("3D000" | "42501") => DATABASE,
+            Some("3D000") => crate::catalog::DATABASE_NOT_FOUND,
+            Some("42501") => PG_DATABASE_DENIED,
             Some("28P01" | "28000") => CREDENTIALS,
             _ => AUTH,
         },
@@ -665,7 +667,7 @@ async fn ssh_command(
         command.arg("sftp");
     } else if mode == Mode::Approved {
         // The approved program is written on stdin, never interpolated into local arguments.
-        command.arg("sh -s 2>&1");
+        command.arg("sh -s");
     } else if mode == Mode::Processes {
         // Single-quoted literal only, never interpolate a name, PID or profile.
         let source = include_str!("files/processes.py");

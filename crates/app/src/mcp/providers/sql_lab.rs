@@ -97,6 +97,12 @@ impl Client {
         assert_eq!(envelope["id"], self.id);
         let result = &envelope["result"];
         assert_eq!(result["isError"], !ok, "{name}");
+        if ok && name == SUMMARY {
+            let cache = &result["_meta"]["fdshell/cache"];
+            assert_eq!(cache["source"], "desktop");
+            assert_eq!(cache["maxAgeMs"], 5000);
+            assert!(cache["publishedAgoMs"].is_u64());
+        }
         Ok(result["content"][0]["text"].as_str().ok_or("text")?.into())
     }
     async fn discover(&mut self) -> Check<Value> {
@@ -318,15 +324,7 @@ async fn dm_calls(link: &mut crate::catalog::Link, table: &str, p: &Profile) -> 
         // The fixture's authorized schema has the same name as the login.
         // Check the exact projection, not a substring of an identifier.
         if command == "databases" {
-            let mut listing = p.clone();
-            listing.database.clear();
-            let db = adapter::sql_link(&listing, &p.password()?).await?;
-            let page = crate::catalog::directory::Cursor::default()
-                .fetch(db)
-                .await?;
-            let expected = page.rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>();
-            assert!(expected.contains(&p.database.as_str()));
-            assert!(output.lines().eq(expected));
+            assert_eq!(output, p.database);
         } else {
             assert!(!output.is_empty() && !output.contains(&p.user));
         }
@@ -418,6 +416,7 @@ async fn local_broker_plain_rpc() -> Check {
 async fn approved_local_directory_never_executes_sql() -> Check {
     let mut c = Client::open()?;
     let mut p = profile("postgres", 19);
+    p.database.clear();
     p.tls = false;
     let profiles = [p];
     c.access.refresh_desktop(
@@ -560,20 +559,15 @@ async fn timed_reads(p: &Profile, password: &str) -> Check {
             samples[15], samples[30]
         );
     }
-    // MySQL just listed databases on an unbound connection. It cannot be
-    // returned for a bound query. PostgreSQL stayed in the configured DB.
+    // A fixed database stays bound even when listing the authorized directory.
     let query = args("SELECT label FROM demo WHERE id=1 LIMIT 1");
     let answer = adapter::SQL_LAB_CA
         .scope(
             (0, PathBuf::new()),
-            client.call(name, query.clone(), None, driver == "postgres"),
+            client.call(name, query.clone(), None, true),
         )
         .await?;
-    if driver == "mysql" {
-        assert!(answer.starts_with("CONNECTION_FAILED"));
-    } else {
-        assert_eq!(answer, "label\nsample");
-    }
+    assert_eq!(answer, "label\nsample");
     assert_eq!(client.call(name, query, None, true).await?, "label\nsample");
     let session = client.peer.consent.clone();
     let grant = session.live().into_iter().next().ok_or("grant")?;
@@ -638,6 +632,14 @@ async fn dm_designer_ops() -> Check {
     .await
 }
 
+async fn apply_ddl(client: &mut Client, command: Value) -> Check {
+    let mut preview = command.clone();
+    preview["command"]["confirmTarget"] = json!("");
+    let op = "fdshell_sql_manage";
+    assert!(!client.call(op, preview, None, true).await?.is_empty());
+    client.call(op, command, None, true).await?;
+    Ok(())
+}
 async fn ddl_rpc(p: &Profile) -> Check {
     let pg = p.driver == "postgres";
     let dm = p.driver == "dm";
@@ -736,23 +738,21 @@ async fn ddl_rpc(p: &Profile) -> Check {
     let mut rename = ddl("renameColumn", &table);
     rename["command"]["field"] = json!("note");
     rename["command"]["newName"] = json!("title");
-    client.call(op, rename, None, true).await?;
+    apply_ddl(&mut client, rename).await?;
     let copied = format!("{table}_1");
     let renamed = format!("{table}_2");
     let mut copy = ddl("copyTable", &table);
     copy["command"]["newName"] = json!(copied);
-    client.call(op, copy, None, true).await?;
+    apply_ddl(&mut client, copy).await?;
     let mut change = ddl("renameTable", &copied);
     change["command"]["table"] = json!(copied);
     change["command"]["newName"] = json!(renamed);
-    client.call(op, change, None, true).await?;
+    apply_ddl(&mut client, change).await?;
     let mut cleanup = ddl("dropTable", &renamed);
     cleanup["command"]["table"] = json!(renamed);
-    client.call(op, cleanup, None, true).await?;
-    client.call(op, ddl("truncate", &table), None, true).await?;
-    client
-        .call(op, ddl("dropTable", &table), None, true)
-        .await?;
+    apply_ddl(&mut client, cleanup).await?;
+    apply_ddl(&mut client, ddl("truncate", &table)).await?;
+    apply_ddl(&mut client, ddl("dropTable", &table)).await?;
     Ok(())
 }
 
@@ -919,7 +919,13 @@ async fn plain_grants(p: &Profile, table: &str, scope: &str) -> Check {
         ] {
             assert!(tools.contains(&json!(tool)), "{tool}");
         }
-        let args = |command: Value| json!({"connectionId":item["connectionId"], "command":command});
+        let args = |command: Value| {
+            let mut arg = json!({"connectionId":item["connectionId"], "command":command});
+            if arg["command"].is_object() && p.database.is_empty() {
+                arg["database"] = json!(scope);
+            }
+            arg
+        };
         let mut scopes = crate::mcp::consent::options(p);
         if !write {
             scopes.retain(|s| s.read());
@@ -957,7 +963,7 @@ async fn plain_grants(p: &Profile, table: &str, scope: &str) -> Check {
             assert!(
                 c.call(READ, outside, None, false)
                     .await?
-                    .starts_with("INVALID_ARGUMENTS:")
+                    .starts_with("INVALID_ARGUMENTS: DATABASE_MISMATCH:")
             );
         }
         let output = c.call(WRITE, update, None, write).await?;
@@ -991,4 +997,347 @@ async fn plain_grants(p: &Profile, table: &str, scope: &str) -> Check {
     let tools = items[0]["tools"].as_array().ok_or("tools")?;
     assert!(tools.contains(&json!(READ)) && !tools.contains(&json!(WRITE)));
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated loopback PG with data73 and postgres business.tasks"]
+async fn sql_database_scope_pages() -> Check {
+    use crate::{adapter, query::read};
+    let mut p = profile("postgres", 77);
+    p.protect = false;
+    p.mcp_read_only = false;
+    p.tls = false;
+    p.port = std::env::var("LOOP_PORT")?.parse()?;
+    p.database.clear();
+    let pass = zeroize::Zeroizing::new(fs::read_to_string(
+        std::env::var_os("LOOP_PASS_FILE").ok_or("fixture")?,
+    )?);
+    p.set_password(pass.trim())?;
+    let mut c = Client::open()?;
+    c.access.refresh(std::slice::from_ref(&p), |_| None);
+    let item = c.discover().await?[0].clone();
+    assert_eq!(item["databaseScope"], "all");
+    let query = "fdshell_sql_query";
+    let run = |db: &str, command: Value| json!({"connectionId":item["connectionId"],"database":db,"command":command});
+    let inspect = json!({"connectionId":item["connectionId"],"command":"databases"});
+    let list = c
+        .call(
+            SQL,
+            inspect,
+            Some(vec![
+                Scope::Inspect,
+                Scope::Query,
+                Scope::Directory,
+                Scope::SqlManage,
+            ]),
+            true,
+        )
+        .await?;
+    assert!(list.lines().any(|s| s == "data73"));
+    let op = "fdshell_sql_manage";
+    let create = |db: &str, confirm: &str, field: &str| {
+        run(
+            db,
+            json!({"action":"createTable","schema":"business","table":"receipt_lab","columns":json!([{"field":field,"dataType":"INTEGER","primary":true}]).to_string(),"newName":"","field":"","confirmTarget":confirm}),
+        )
+    };
+    assert!(
+        c.call(op, create("data73", "", "id"), None, true)
+            .await?
+            .contains("CREATE TABLE")
+    );
+    for (db, field) in [("postgres", "id"), ("data73", "other")] {
+        assert!(
+            c.call(op, create(db, "receipt_lab", field), None, false)
+                .await?
+                .starts_with("PREVIEW_REQUIRED:")
+        );
+    }
+    assert_eq!(
+        c.call(op, create("data73", "receipt_lab", "id"), None, true)
+            .await?,
+        "APPLIED 1"
+    );
+    assert!(
+        c.call(op, create("data73", "receipt_lab", "id"), None, false)
+            .await?
+            .starts_with("PREVIEW_REQUIRED:")
+    );
+    let stmt = "SELECT id FROM business.tasks ORDER BY id";
+    let bare = json!({"connectionId":item["connectionId"],"command":{"sql":stmt}});
+    assert!(
+        c.call(query, bare, None, false)
+            .await?
+            .starts_with("DATABASE_REQUIRED:")
+    );
+    let bare = json!({"connectionId":item["connectionId"],"command":{"sql":"SELECT version()"}});
+    assert!(
+        c.call(query, bare, None, true)
+            .await?
+            .contains("PostgreSQL")
+    );
+    let probe = "SELECT current_database() AS db, split_part(version(), ' ', 2) AS pg_version, EXISTS (SELECT 1 FROM business.tasks LIMIT 1) AS task_exists, has_table_privilege('business.tasks', 'SELECT') AS can_select";
+    let output = c
+        .call(
+            query,
+            run(
+                "data73",
+                json!({"sql":probe,"schema":"business","table":"tasks"}),
+            ),
+            None,
+            true,
+        )
+        .await?;
+    assert!(
+        output.contains("\ndata73\t") && output.ends_with("\ttrue\ttrue"),
+        "{output}"
+    );
+    for (sql, expected) in [
+        ("SELECT 1 AS n, 'O''Neil' AS txt", "n\ttxt\n1\tO'Neil"),
+        (
+            "SELECT LOWER(label) AS val FROM business.tasks WHERE id IN (1,3) AND LOWER(label) IN ('label1','label3') ORDER BY id",
+            "val\nlabel1\nlabel3",
+        ),
+        (
+            "SELECT id FROM business.tasks WHERE id NOT IN (2,4) ORDER BY id LIMIT 2 OFFSET 1",
+            "id\n3\n5",
+        ),
+    ] {
+        assert_eq!(
+            c.call(query, run("data73", json!({"sql":sql})), None, true)
+                .await?,
+            expected
+        );
+    }
+    let mut ids = Vec::<usize>::new();
+    for page in 1..=25 {
+        let ask = run(
+            "data73",
+            json!({"sql":stmt,"schema":"business","table":"tasks","page":page,"pageSize":50}),
+        );
+        let answer: Value = serde_json::from_str(&c.call(query, ask, None, true).await?)?;
+        assert_eq!(
+            answer["next"],
+            if page == 25 {
+                Value::Null
+            } else {
+                json!(page + 1)
+            }
+        );
+        for line in answer["tsv"].as_str().ok_or("tsv")?.lines().skip(1) {
+            ids.push(line.parse()?);
+        }
+    }
+    assert!(ids.into_iter().eq(1..=1205));
+    for (database, expected) in [("postgres", "9001"), ("data73", "1"), ("postgres", "9001")] {
+        let answer = c
+            .call(
+                query,
+                run(database, json!({"sql":format!("{stmt} LIMIT 1")})),
+                None,
+                true,
+            )
+            .await?;
+        assert_eq!(answer, format!("id\n{expected}"));
+    }
+    let ask = run(
+        "data73",
+        json!({"sql":format!("{stmt} LIMIT 53 OFFSET 5"),"page":2,"pageSize":50}),
+    );
+    let answer: Value = serde_json::from_str(&c.call(query, ask, None, true).await?)?;
+    assert_eq!(answer["tsv"], "id\n56\n57\n58");
+    assert!(answer["next"].is_null());
+    let ask = run(
+        "data73",
+        json!({"sql":"SELECT missing FROM business.tasks"}),
+    );
+    assert!(
+        c.call(query, ask, None, false)
+            .await?
+            .starts_with("COLUMN_NOT_FOUND:")
+    );
+    let ask = run("absent_db", json!({"sql":"SELECT current_database()"}));
+    assert!(
+        c.call(query, ask, None, false)
+            .await?
+            .starts_with("DATABASE_NOT_FOUND:")
+    );
+    let ask = run(
+        "data73",
+        json!({"sql":stmt,"schema":"business","table":"missing"}),
+    );
+    let error = c.call(query, ask, None, false).await?;
+    assert!(error.starts_with("TABLE_NOT_FOUND"), "{error}");
+    p.database = "data73".into();
+    c.access.refresh(std::slice::from_ref(&p), |_| None);
+    let old = run("postgres", json!({"sql":"SELECT 1"}));
+    assert!(
+        c.call(query, old, None, false)
+            .await?
+            .starts_with("CONNECTION_EXPIRED:")
+    );
+    let fixed = c.discover().await?[0].clone();
+    assert_eq!(fixed["databaseScope"], "fixed");
+    let denied =
+        json!({"connectionId":fixed["connectionId"],"database":"postgres","command":{"sql":stmt}});
+    assert!(
+        c.call(query, denied, None, false)
+            .await?
+            .starts_with("DATABASE_OUT_OF_SCOPE:")
+    );
+    let inspect = json!({"connectionId":fixed["connectionId"],"command":"databases"});
+    assert_eq!(
+        c.call(SQL, inspect, Some(vec![Scope::Inspect, Scope::Query]), true)
+            .await?,
+        "data73"
+    );
+    let ask = json!({"connectionId":fixed["connectionId"],"command":{"sql":"SELECT current_database() AS db"}});
+    assert_eq!(c.call(query, ask, None, true).await?, "db\ndata73");
+    let mut link = adapter::sql_link(&p, pass.trim()).await?;
+    let tables = link.query_tables().await?;
+    for (sql, count) in [
+        (stmt, 1205),
+        ("SELECT id FROM business.tasks LIMIT 1001", 1001),
+        (
+            "SELECT t.id FROM business.tasks t ORDER BY t.id LIMIT 1150",
+            1150,
+        ),
+    ] {
+        let plan = read::parse_for(sql, &p, tables.iter())?;
+        for size in [300, 500, 1000] {
+            let mut index = 0;
+            let mut ids = vec![];
+            loop {
+                let v = link.execute(plan.page(index, size)?).await?;
+                assert!(v.rows.len() <= size);
+                for row in &v.rows {
+                    ids.push(row[0].parse::<usize>()?);
+                }
+                if !v.more {
+                    break;
+                }
+                index += 1;
+                assert!(index < 5);
+            }
+            assert!(ids.into_iter().eq(1..=count));
+        }
+    }
+    Ok(())
+}
+
+mod metadata_pages {
+    use super::*;
+    use crate::catalog::{self, Link};
+    async fn exec(link: &mut Link, sql: String) -> Check {
+        match link {
+            Link::Dm(c) => {
+                c.exec(&sql, &[]).await?;
+            }
+            Link::My(c) => {
+                sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await?;
+            }
+            Link::Pg(c) => {
+                sqlx::query(sqlx::AssertSqlSafe(sql)).execute(c).await?;
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "isolated MySQL, PG or DM8, FDSHELL_SQL_FIXTURE"]
+    async fn quoted_names_fields_and_offsets() -> Check {
+        let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+        let mut p = if driver == "postgres" {
+            let mut p = profile("postgres", 78);
+            p.tls = false;
+            p.database = "data73".into();
+            p.port = std::env::var("LOOP_PORT")?.parse()?;
+            let pass = zeroize::Zeroizing::new(fs::read_to_string(
+                std::env::var_os("LOOP_PASS_FILE").ok_or("fixture")?,
+            )?);
+            p.set_password(pass.trim())?;
+            p
+        } else {
+            catalog::loopback_profile(&driver)?
+        };
+        p.protect = true;
+        p.mcp_access = true;
+        let mut link = adapter::sql_link(&p, &p.password()?).await?;
+        let mysql = driver == "mysql";
+        let dm = driver == "dm";
+        let q = |s: &str| crate::query::quote(s, !mysql);
+        let tag = format!("m{:08x}", getrandom::u32().map_err(|_| "rand")?);
+        let name = format!("t_{tag}");
+        let schema = if driver == "postgres" {
+            "public".to_owned()
+        } else {
+            p.database.clone()
+        };
+        let table = format!("{}.{}", q(&schema), q(&name));
+        let twin = format!("{}.{}", q(&tag), q(&name));
+        let (id, label, fee) = (q("id"), q("label"), q("fee"));
+        let note = if mysql {
+            " COMMENT 'label comment'"
+        } else {
+            ""
+        };
+        let cmd = format!(
+            "CREATE TABLE {table} ({id} INT PRIMARY KEY,{label} VARCHAR(64) DEFAULT 'demo'{note}, {fee} DECIMAL(10,2))"
+        );
+        exec(&mut link, cmd).await?;
+        let result:Check=async{
+            if !mysql{exec(&mut link,format!("COMMENT ON COLUMN {table}.{label} IS 'label comment'")).await?}
+            if dm{
+                exec(&mut link,format!("CREATE SCHEMA {} AUTHORIZATION SYSDBA",q(&tag))).await?;
+                exec(&mut link,format!("CREATE TABLE {twin} ({id} INT PRIMARY KEY,{label} VARCHAR(32))")).await?;
+                exec(&mut link,format!("COMMENT ON COLUMN {twin}.{label} IS 'twin note'")).await?;
+                exec(&mut link,format!("INSERT INTO {twin} ({id}) VALUES (9001)")).await?;
+                exec(&mut link,format!("INSERT INTO {table} ({id}) SELECT LEVEL FROM DUAL CONNECT BY LEVEL<=1205")).await?;
+            } else {
+                let rows=(1..=1205).map(|v|format!("({v})")).collect::<Vec<_>>().join(",");
+                exec(&mut link,format!("INSERT INTO {table} ({id}) VALUES {rows}")).await?;
+            }
+            let db=std::mem::take(&mut p.database);
+            let mut client=Client::open()?;
+            client.access.refresh(std::slice::from_ref(&p),|_|None);
+            let key=client.discover().await?[0]["connectionId"].clone();
+            let call=|db:&str,cmd:Value|json!({"connectionId":key,"database":db,"command":cmd});
+            let query="fdshell_sql_query";
+            let mut grants=crate::mcp::consent::options(&p);grants.retain(|s|s.read());
+            client.call(query,call(&db,json!({"sql":"SELECT 1"})),Some(grants),true).await?;
+            for action in ["fields","objects","ddl"]{
+                let arg=call(&db,json!({"action":action,"schema":schema,"table":name,"page":"1"}));
+                let output=client.call("fdshell_sql_catalog",arg,None,true).await?;
+                assert!(!output.contains("twin note"),"{action}");
+                assert!(output.contains("label comment"),"{action}");
+                if action=="fields" {
+                    let data:Value=serde_json::from_str(&output)?;
+                    let fields=data["rows"].as_array().ok_or("metadata")?;
+                    assert_eq!(fields.len(),3);assert_eq!(fields[1]["length"],64);assert_eq!(fields[2]["precision"],10);
+                    assert_eq!(fields[2]["scale"],2);
+                    assert!(fields[1]["default"].as_str().is_some_and(|s|s.contains("demo")));
+                }
+            }
+            let sql=format!("SELECT {id} FROM {table} ORDER BY {id} LIMIT 1003 OFFSET 5");
+            for (page,start,end) in [(1,6,55),(20,956,1005),(21,1006,1008)]{
+                let out=client.call(query,call(&db,json!({"sql":sql,"schema":schema,"table":name,"page":page,"pageSize":50})),None,true).await?;
+                let out:Value=serde_json::from_str(&out)?;
+                let ids=out["tsv"].as_str().ok_or("tsv")?.lines().skip(1).map(str::parse::<i32>).collect::<Result<Vec<_>,_>>()?;
+                assert!(ids.into_iter().eq(start..=end));
+                assert_eq!(out["next"].is_null(),page==21);
+            }
+            if dm{
+                let out=client.call(query,call(&tag,json!({"sql":format!("SELECT {id} FROM {twin} LIMIT 1"),"table":name,"schema":tag})),None,true).await?;
+                assert_eq!(out,"id\n9001");
+                let out=client.call("fdshell_sql_catalog",call(&tag,json!({"action":"fields","schema":tag,"table":name,"page":"1"})),None,true).await?;
+                assert!(out.contains("twin note")&&!out.contains("label comment"));
+            }
+            Ok(())
+        }.await;
+        if dm {
+            exec(&mut link, format!("DROP SCHEMA {} CASCADE", q(&tag))).await?;
+        }
+        exec(&mut link, format!("DROP TABLE {table}")).await?;
+        result
+    }
 }

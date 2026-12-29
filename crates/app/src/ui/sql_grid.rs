@@ -225,6 +225,12 @@ fn column_tip(ui: &mut Ui, v: &Preview, j: usize) {
 }
 // The chooser also has a metadata scope. Its hits never represent row offsets.
 const COLUMN_NAMES: Option<usize> = Some(usize::MAX);
+// Only integer batches produce several anonymous statement rows.
+// A scalar SELECT has a single row of named, searchable fields.
+fn statement_batch(v: &Preview) -> bool {
+    !v.table.base && v.table.name.is_empty() && v.rows.len() > 1 && v.columns.len() == 1
+}
+
 fn locate(v: &Preview, term: &str, field: Option<usize>, hits: &mut Vec<usize>) {
     if term.is_empty() {
         return;
@@ -326,7 +332,7 @@ pub(super) fn find<'a>(
                                 .show_ui(ui, |ui| {
                                     if !filtering {
                                         crate::ui::theme::choice(ui, field, None, l("全部字段"));
-                                        if v.table.base || !v.table.name.is_empty() {
+                                        if !statement_batch(v) {
                                             theme::choice(ui, field, COLUMN_NAMES, l("查找列名"));
                                         }
                                         ui.separator();
@@ -463,6 +469,7 @@ pub(super) fn find<'a>(
 
 const ROW: f32 = 32.;
 const HEADER: f32 = 44.;
+#[cfg(test)]
 impl Grid<'_> {
     pub fn seek_row(&mut self, cols: usize) -> Option<usize> {
         let row = self.current?.checked_div(cols)?;
@@ -559,9 +566,7 @@ pub(super) fn draw(
     offset: usize,
     grid: &mut Grid<'_>,
 ) -> Rect {
-    // Anonymous integer batches label statements. Named views have real
-    // column metadata even though they cannot be sorted or edited here.
-    let statements = !v.table.base && v.table.name.is_empty();
+    let statements = statement_batch(v);
     let id = grid.id.unwrap_or_else(|| ui.id()).with(&v.columns);
     let header = if statements { ROW } else { HEADER };
     let (mut widths, numbers, manual) = column_metrics(ui, id, v);

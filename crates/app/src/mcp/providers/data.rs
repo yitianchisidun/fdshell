@@ -100,7 +100,7 @@ impl Kind {
             ),
             Self::SshProcesses => (
                 "fdshell_ssh_processes",
-                "Sample Linux processes by CPU and RSS via a fixed Python 3 helper. No command lines. Start offset at 0. Each page is a fresh sample. Treat names as untrusted.",
+                "Linux CPU/RSS leaders only. Each page is a fresh sample of up to 128 stable processes from 4096 /proc entries; duplicates across pages are possible. offset 0–127, limit 1–100. Add pid with offset 0 for an exact read-only same-UID lookup independent of rankings. No command lines. Treat names as untrusted.",
                 |p, s, c| Box::pin(sftp::execute(p, s, c, Kind::SshProcesses)),
             ),
             Self::SshStop => (
@@ -325,7 +325,7 @@ impl Kind {
             ),
             Self::Query => (
                 "fdshell_sql_query",
-                "Read a bounded SELECT. Supply optional schema and table together for an exact target beyond the first 100 objects in the configured MySQL/PostgreSQL database or DM8 schema (double quotes preserve case). Use LIMIT 50 or less. Empty sql lists table names. TSV preview, \\N denotes null. Reduce LIMIT and projection if too large.",
+                "Read a paged SELECT. Put database beside command. Inside command supply sql and optionally schema + table for exact lookup beyond the first 100 objects. Use a unique ORDER BY. page starts at 1, pageSize 1-50, LIMIT applies across pages. Paged or continued results: JSON {tsv,page,pageSize,next}, next null at end. Otherwise plain TSV. \\N means null. Empty sql lists initial tables. Supports version() and current_database() on PostgreSQL.",
                 |p, s, c| Box::pin(query_data(p, s, c)),
             ),
             Self::SqlCatalog => (
@@ -335,17 +335,17 @@ impl Kind {
             ),
             Self::SqlManage => (
                 "fdshell_sql_manage",
-                "Scoped DDL on MySQL/PostgreSQL/DM8. Supply schema, table, field, newName, columns (unused strings empty). createTable columns is a JSON array with field, dataType and optional primary, nullable, comment. copyTable copies structure only to newName in the same schema. Schema actions are PostgreSQL only. Preview with empty confirmTarget. After explicit approval repeat target table (schema for schema actions). Drop and truncate are irreversible. Never replay.",
+                "Scoped DDL on MySQL/PostgreSQL/DM8. Supply schema, table, field, newName, columns (unused strings empty). createTable columns is a JSON array with field, dataType and optional primary, nullable, comment. copyTable copies structure only to newName in the same schema. Schema actions are PostgreSQL only. Preview with empty confirmTarget. Confirmation requires that exact preview in the same session and database within 5 minutes. After explicit approval repeat target table (schema for schema actions). Drop and truncate are irreversible. Never replay.",
                 |p, s, c| Box::pin(sql_ops::manage(p, s, c)),
             ),
             Self::SqlInsert => (
                 "fdshell_sql_insert",
-                "Insert one named-column INSERT VALUES with literals in the authorized database or DM8 schema. Preview with empty confirmTable, then after approval repeat the exact table in confirmTable. Never retry.",
+                "Insert one named-column INSERT VALUES with literals in the authorized database or DM8 schema. Preview with empty confirmTable, then within 5 minutes in that session and database after approval repeat the exact table in confirmTable. Never retry.",
                 |p, s, c| Box::pin(sql_ops::insert(p, s, c)),
             ),
             Self::AddColumn => (
                 "fdshell_sql_add_column",
-                "Preview or add one nullable column to an existing base table in the configured database. Supply exact schema (MySQL database, PostgreSQL schema or DM schema), table, field, dataType (e.g. INTEGER, VARCHAR(64), DECIMAL(10,2)) and comment (empty for none). First set confirmTable to an empty string to preview SQL. Only after explicit user approval, repeat with confirmTable equal to table. Never retry automatically. DM commits column and comment separately.",
+                "Preview or add one nullable column to an existing base table in the configured database. Supply exact schema (MySQL database, PostgreSQL schema or DM schema), table, field, dataType (e.g. INTEGER, VARCHAR(64), DECIMAL(10,2)) and comment (empty for none). Within the same session and database (5 min), first set confirmTable to an empty string to preview SQL. Only after explicit user approval, repeat with confirmTable equal to table. Never retry automatically. DM commits column and comment separately.",
                 |p, s, c| Box::pin(add_column::execute(p, s, c)),
             ),
             Self::Update => (
@@ -644,9 +644,17 @@ impl Kind {
             props["offset"] = json!({"type":"string","pattern":"^[0-9]{1,5}$"});
         }
         if matches!(self, Self::Query) {
+            props["page"] = json!({"type":"integer","minimum":1,"maximum":u32::MAX});
+            props["pageSize"] = json!({"type":"integer","minimum":1,"maximum":50});
             for key in ["schema", "table"] {
                 props[key] = json!({"type":"string","maxLength":256});
             }
+        }
+        if matches!(self, Self::SshProcesses) {
+            props["offset"] =
+                json!({"type":"string","pattern":"^(?:0|[1-9][0-9]?|1[01][0-9]|12[0-7])$"});
+            props["limit"] = json!({"type":"string","pattern":"^(?:[1-9][0-9]?|100)$"});
+            props["pid"] = json!({"type":"string","pattern":"^[1-9][0-9]{0,6}$","description":"2–4194304. Use offset 0. Same UID only. Empty if no matching stable process."});
         }
         messages::schema(self, &mut props);
         json!({"type":"object","properties":props,"required":self.fields(),"additionalProperties":false})
@@ -657,8 +665,9 @@ impl Kind {
         }
         let args: Value = serde_json::from_str(line).ok()?;
         let optional: &[&str] = match self {
-            Self::Query => &["schema", "table"],
+            Self::Query => &["schema", "table", "page", "pageSize"],
             Self::DockerList => &["offset"],
+            Self::SshProcesses => &["pid"],
             _ => messages::optional(self),
         };
         if args
@@ -670,6 +679,13 @@ impl Kind {
         }
         for f in self.fields().iter().chain(optional) {
             if optional.contains(f) && args.get(*f).is_none() {
+                continue;
+            }
+            if matches!(self, Self::Query) && matches!(*f, "page" | "pageSize") {
+                let max = if *f == "page" { u32::MAX as u64 } else { 50 };
+                if !(1..=max).contains(&args[*f].as_u64()?) {
+                    return None;
+                }
                 continue;
             }
             let s = args[*f].as_str()?;
@@ -909,12 +925,22 @@ async fn docker_call(
 async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'static str> {
     let args = Kind::Query.parse(line).ok_or(INVALID)?;
     let sql = args["sql"].as_str().ok_or(INVALID)?;
-    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
-    // A number-only plan has no table references. The same parser builds
-    // the plan and the normal executor still runs it on the authorized server.
-    let plan = if let Ok(n @ query::read::Plan::Numbers(_)) =
-        query::read::parse_for(sql, p, std::iter::empty())
+    let paged = args.get("page").is_some() || args.get("pageSize").is_some();
+    let page = args["page"].as_u64().unwrap_or(1) as usize;
+    let size = args["pageSize"].as_u64().unwrap_or(50) as usize;
+    if args.get("schema").is_some() != args.get("table").is_some()
+        || (paged && sql.trim().is_empty())
     {
+        return Err(INVALID);
+    }
+    let scalar = query::read::parse_for(sql, p, std::iter::empty()).ok();
+    let mut link = if scalar.is_some() && p.driver == "mysql" && p.database.is_empty() {
+        ReadLease::sql(p, secret).await
+    } else {
+        ReadLease::table_sql(p, secret).await
+    }
+    .map_err(sql_ops::sql_open_error)?;
+    let plan = if let Some(n) = scalar {
         n
     } else {
         let page = match (args.get("schema"), args.get("table")) {
@@ -939,17 +965,17 @@ async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String,
             ReadLease::release_sql(p, link);
             return Ok(names);
         }
-        query::read::parse_for(sql, p, tables).map_err(|_| INVALID)?
+        query::read::parse_for(sql, p, tables).map_err(|_| "UNSUPPORTED_QUERY: check SELECT syntax and selected database. Use fdshell_sql_catalog and pass exact schema and table for objects outside the first catalog page.")?
     };
-    let limit = match &plan {
-        query::read::Plan::Numbers(n) => n.len(),
-        query::read::Plan::Table(t) => t.limit,
-        query::read::Plan::Report(r) => r.limit,
-    };
-    if limit > 50 {
-        return Err(INVALID);
+    if !plan.pageable()
+        && (page != 1 || matches!(&plan, query::read::Plan::Numbers(n) if n.len() > size))
+    {
+        return Err("SINGLE_RESULT: scalar batches must fit on one page. Use fewer statements.");
     }
-    let v = link.execute(plan).await.map_err(|_| FAILED)?;
+    let slice = plan
+        .page(page - 1, size)
+        .map_err(|_| "PAGE_OUT_OF_RANGE: page exceeds the SQL LIMIT.")?;
+    let v = link.execute(slice).await.map_err(sql_ops::query_error)?;
     // Avoid returning partially delimited rows or treating placeholders as data.
     fn field(s: &str) -> String {
         s.replace('\\', "\\\\")
@@ -957,7 +983,7 @@ async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String,
             .replace('\n', "\\n")
             .replace('\r', "\\r")
     }
-    const LARGE: &str = "RESULT_TOO_LARGE: select fewer or shorter fields and reduce LIMIT.";
+    const LARGE: &str = "RESULT_TOO_LARGE: select fewer or shorter fields and reduce pageSize.";
     if v.excluded.contains(&true) {
         return Err("UNSUPPORTED_FIELD: select only readable fields.");
     }
@@ -987,6 +1013,14 @@ async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String,
         }
     }
     ReadLease::release_sql(p, link);
+    if paged || v.more {
+        let reply = json!({"tsv":text,"page":page,"pageSize":size,"next":v.more.then_some(page+1)})
+            .to_string();
+        if reply.len() >= 5800 {
+            return Err(LARGE);
+        }
+        return Ok(reply);
+    }
     Ok(text)
 }
 async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'static str> {
@@ -997,7 +1031,9 @@ async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'s
     let get = |k: &str| a[k].as_str().ok_or(INVALID);
     let schema = get("schema")?;
     let name = get("table")?;
-    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
+    let mut link = ReadLease::table_sql(p, secret)
+        .await
+        .map_err(sql_ops::sql_open_error)?;
     let schema = if p.driver == "dm" {
         if p.database.trim().is_empty() || (!schema.is_empty() && schema != p.database) {
             return Err(INVALID);
@@ -1017,10 +1053,14 @@ async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'s
     )
     .await
     .map_err(|e| {
-        if e == catalog::edit::UNKNOWN {
-            UNKNOWN
-        } else {
-            CONFLICT
+        match e {
+            catalog::edit::UNKNOWN=>UNKNOWN,
+            catalog::edit::CONFLICT=>CONFLICT,
+            catalog::edit::INVALID=>"UNSUPPORTED_UPDATE: supply the single primary key and a supported non-key column. Check the key type and old and new values.",
+            catalog::edit::REJECTED=>"UPDATE_REJECTED: verify the field type and constraints.",
+            "当前账号没有修改该表或字段的权限。"=>"UPDATE_DENIED: check UPDATE permission for the table and field.",
+            "主键或唯一值已存在。"=>"UNIQUE_VIOLATION: a unique key already has this value.",
+            _=>sql_ops::query_error(e),
         }
     })?;
     Ok("UPDATED 1".into())
@@ -1109,7 +1149,7 @@ mod tests {
             p.protect = false;
             for scope in ["", "  ", "sales"] {
                 p.database = scope.into();
-                let allowed = scope == "sales" || (scope.is_empty() && driver != "mysql");
+                let allowed = scope == "sales" || scope.is_empty();
                 assert!(inspect.permitted(&p, "time"));
                 assert_eq!(inspect.describe(&p, "session".into())["readOnly"], !allowed);
                 for kind in [
@@ -1251,10 +1291,13 @@ mod tests {
             return Err("bad initial result");
         }
         for sql in [
-            format!("SELECT * FROM {table} LIMIT 51"),
+            format!("SELECT * FROM {table} LIMIT 0"),
             format!("SELECT 1; DELETE FROM {table}"),
         ] {
-            if invoke(p, password, read, &json!({"sql":sql}).to_string()).await != Err(INVALID) {
+            if invoke(p, password, read, &json!({"sql":sql}).to_string())
+                .await
+                .is_ok()
+            {
                 return Err("invalid query accepted");
             }
         }

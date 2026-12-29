@@ -332,14 +332,32 @@ impl Desktop {
                 d.focus = w.active == Some(key);
                 match result {
                     Ok(v) => {
-                        d.view = Some(query::Results::new(&v));
+                        let mut view = query::Results::new(&v);
+                        view.size = view
+                            .size
+                            .min(crate::catalog::page_sizes(v.columns.len())[2]);
+                        if let Some((page, size)) = d.pages.as_mut().and_then(|p| p.loading.take())
+                        {
+                            view.page = page;
+                            view.size = size;
+                        }
+                        d.view = Some(view);
                         d.result = Some(v);
                         if w.active != Some(key) {
                             d.park_result(&mut Default::default());
                         }
                         d.error = None;
                     }
+                    Err(e)
+                        if d.pages.as_mut().and_then(|p| p.loading.take()).is_some()
+                            && d.view.is_some() =>
+                    {
+                        // Keep the previous page, row selection and page number on failure.
+                        d.notice = Some(e);
+                        d.pane = 1;
+                    }
                     Err(e) => {
+                        d.pages = None;
                         d.result = None;
                         d.view = None;
                         d.error = Some(e);
@@ -543,6 +561,36 @@ impl Desktop {
             b.reply = Some((key, Err("查询已取消。")));
             return;
         }
+        if let Some(pages) = d.pages.as_mut()
+            && let Some((index, size)) = pages.request.take()
+            && !run
+            && !format
+            && !d.busy
+            && ready
+            && d.exchange.is_none()
+            && let Some(browser) = b.as_deref_mut()
+        {
+            match pages.original.page(index, size) {
+                Ok(plan) => {
+                    browser.begin(
+                        p,
+                        Request::Query(key, Box::new(plan)),
+                        &self.runtime,
+                        ui.ctx(),
+                    );
+                    if browser.loading() {
+                        pages.loading = Some((index, size));
+                        d.busy = true;
+                        d.started = Some(std::time::Instant::now());
+                        ui.ctx().request_repaint();
+                    } else {
+                        d.notice = Some("请重新执行查询以刷新结果。");
+                    }
+                }
+                Err(e) => d.notice = Some(e),
+            }
+            return;
+        }
         if (format || run) && !d.busy {
             let ansi_quotes = p.driver != "mysql";
             d.suggestions.clear();
@@ -565,6 +613,7 @@ impl Desktop {
             }
             if run {
                 d.affected = None;
+                d.pages = None;
                 d.statement = d.scope().to_owned();
                 d.pane = usize::from(d.result.is_some());
                 d.duration = std::time::Duration::ZERO;
@@ -610,6 +659,20 @@ impl Desktop {
                     });
                 match parsed {
                     Ok(plan) => {
+                        let plan = if plan.pageable() {
+                            let Ok(slice) = plan.editor_page() else {
+                                d.notice = Some(query::BLOCK);
+                                return;
+                            };
+                            d.pages = Some(Box::new(query::ReadPages {
+                                original: plan,
+                                request: None,
+                                loading: None,
+                            }));
+                            slice
+                        } else {
+                            plan
+                        };
                         d.selected = !d.range.is_empty() && d.range.len() != d.doc.text.len();
                         b.begin(
                             p,
@@ -963,6 +1026,60 @@ fn database_picker(
     }
 }
 
+fn result_pager(
+    ui: &mut Ui,
+    page: usize,
+    size: usize,
+    count: usize,
+    more: bool,
+    width: usize,
+) -> Option<(usize, usize)> {
+    let mut chosen = page;
+    let mut rows = size;
+    ui.horizontal(|ui| {
+        ui.set_height(32.);
+        if ui.available_width() >= 450. {
+            let start = page * size;
+            let label = if count == 0 {
+                format!("0 {}", l("行"))
+            } else {
+                format!("{}–{} {}", start + 1, start + count, l("行"))
+            };
+            ui.caption(label);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if super::database::turn(ui, false, more && page < crate::catalog::paging::MAX_INDEX) {
+                chosen += 1;
+            }
+            let total = super::pager::Total::remote_page(page, more, count == 0);
+            if let Some(to) = super::pager::jump(ui, page, total, false).page {
+                chosen = to;
+            }
+            if super::database::turn(ui, true, page > 0) {
+                chosen = page - 1;
+            }
+            crate::ui::theme::combo("result-size")
+                .width(105.)
+                .selected_text(format!("{} {}", size, l("行 / 页")))
+                .show_ui(ui, |ui| {
+                    for n in crate::catalog::page_sizes(width) {
+                        crate::ui::theme::choice(
+                            ui,
+                            &mut rows,
+                            n,
+                            format!("{} {}", n, l("行 / 页")),
+                        );
+                    }
+                });
+        });
+    });
+    if size != rows {
+        Some((0, rows))
+    } else {
+        (page != chosen).then_some((chosen, size))
+    }
+}
+
 fn editor(
     ui: &mut Ui,
     d: &mut Draft,
@@ -1251,27 +1368,20 @@ fn editor(
         }
         view.filter(v, "", None);
         let count = view.rows.len();
-        let size = if v.table.base { view.size } else { 100 };
-        let pages = count.div_ceil(size).max(1);
-        let previous = view.page;
+        let size = view.size;
+        let start = view.page * size;
         let id = ui.id().with(("query-grid", d.doc.owner, d.doc.id));
         let mut find =
             super::sql_grid::find(ui, id, v, &mut d.search, &mut d.field, &mut view.matches);
-        if let Some(index) = find.seek_row(v.columns.len()) {
-            view.page = index / size;
-        }
-        view.page = view.page.min(pages - 1);
-        let start = view.page * size;
         find.ansi_quotes = p.driver != "mysql";
-        find.search_offset = start;
+        find.search_offset = 0;
         find.actions = Some(&mut view.selection);
-        let end = (start + size).min(count);
-        let height = (ui.available_height() - if v.table.base { 42. } else { 0. }).max(24.);
+        let height = (ui.available_height() - if d.pages.is_some() { 42. } else { 0. }).max(24.);
         let scroll = egui::ScrollArea::both()
             .id_salt(("results", view.page, size, view.version))
             .max_height(height)
             .auto_shrink([false, false]);
-        let rect = super::sql_grid::draw(ui, scroll, v, &view.rows[start..end], start, &mut find);
+        let rect = super::sql_grid::draw(ui, scroll, v, &view.rows, start, &mut find);
         if let Some((r, c)) = find.detail.or(find.edit) {
             super::studio::inspect_result(ui, v, r, c, find.anchor);
         }
@@ -1279,57 +1389,18 @@ fn editor(
             view.sort(v, j);
             ui.ctx().request_repaint();
         }
-        if v.table.base {
+        if let Some(pages) = &mut d.pages {
             super::cells::line(ui, rect);
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(13, 4))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_height(32.);
-                        ui.caption(format!(
-                            "{}–{} / {}",
-                            start + usize::from(count > 0),
-                            end,
-                            count
-                        ));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if super::database::turn(ui, false, view.page + 1 < pages) {
-                                view.page += 1;
-                            }
-                            if let Some(to) = super::pager::jump(
-                                ui,
-                                view.page,
-                                super::pager::Total::known(pages),
-                                false,
-                            )
-                            .page
-                            {
-                                view.page = to;
-                            }
-                            if super::database::turn(ui, true, view.page > 0) {
-                                view.page -= 1;
-                            }
-                            crate::ui::theme::combo("result-size")
-                                .width(105.)
-                                .selected_text(format!("{} {}", size, l("行 / 页")))
-                                .show_ui(ui, |ui| {
-                                    for n in crate::catalog::paging::SIZES {
-                                        crate::ui::theme::choice(
-                                            ui,
-                                            &mut view.size,
-                                            n,
-                                            format!("{} {}", n, l("行 / 页")),
-                                        );
-                                    }
-                                });
-                            if size != view.size {
-                                view.page = 0;
-                            }
-                            if size != view.size || previous != view.page {
-                                view.selection = Default::default();
-                            }
-                        });
-                    });
+                    ui.add_enabled_ui(
+                        ready && !d.busy && d.exchange.is_none() && d.switching.is_none(),
+                        |ui| {
+                            pages.request =
+                                result_pager(ui, view.page, size, count, v.more, v.columns.len());
+                        },
+                    );
                 });
         }
     }
@@ -1529,6 +1600,65 @@ pub(super) mod tests {
             view.sort(&mut v, (0, next));
         }
         assert_eq!((v.rows, v.nulls), before);
+    }
+    #[test]
+    fn query_pager_frame() -> crate::ui::ops_lab::TestResult {
+        use crate::ui::{ops_lab::scene, test_frame::Capture, theme};
+        let mut ws = Workspace::default();
+        let mut p = Profile::new("postgres");
+        p.database = "analytics".into();
+        let mut v = crate::catalog::Preview::fixture();
+        v.rows = v.rows.into_iter().cycle().take(300).collect();
+        v.nulls = v.nulls.into_iter().cycle().take(300).collect();
+        v.more = true;
+        let id = ws.insert(Document::new(&p, Some(&v.table), "orders".into()))?;
+        let d = ws.open.get_mut(&id).ok_or("document")?;
+        d.pages = Some(Box::new(query::ReadPages {
+            original: query::read::parse_for(&d.doc.text, &p, [&v.table].into_iter())?,
+            loading: None,
+            request: None,
+        }));
+        d.view = Some(query::Results::new(&v));
+        d.result = Some(v);
+        d.statement = d.doc.text.clone();
+        d.pane = 1;
+        let dir = std::env::var_os("FDSHELL_DM_FORM_SHOTS").map(std::path::PathBuf::from);
+        let rt = tokio::runtime::Runtime::new()?;
+        for width in [500., 960.] {
+            let ctx = scene();
+            theme::reduce_motion(&ctx, true);
+            let mut capture = dir.as_ref().map(|_| Capture::new(&rt, &ctx)).transpose()?;
+            let mut found = false;
+            for frame in 0..5 {
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(width, 518.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            editor(ui, d, &p, true, None, None, None);
+                        });
+                    },
+                );
+                for shape in &out.shapes {
+                    if let egui::Shape::Text(t) = &shape.shape
+                        && t.galley.text().contains("300")
+                    {
+                        found |= t.pos.y < 518. && t.pos.x > 0.;
+                    }
+                }
+                if let (Some(dir), Some(c)) = (&dir, &mut capture) {
+                    let path = dir.join(format!("query-{width}.png"));
+                    c.push(&ctx, &out, (frame == 4).then_some(path.as_path()))?;
+                }
+            }
+            assert!(found, "missing page control at {width}");
+        }
+        Ok(())
     }
     #[test]
     fn query_frames() -> Result<(), &'static str> {

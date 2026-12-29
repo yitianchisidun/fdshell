@@ -36,13 +36,30 @@ fn operation_name(target: &Profile, scope: Scope) -> &'static str {
     })
 }
 
+fn scope_target(p: &Profile) -> String {
+    match p.driver.as_str() {
+        "redis" => format!("DB {}", p.db_index()),
+        "mysql" | "postgres" | "dm" if p.database.is_empty() => {
+            super::check::all_sql_targets(p.driver == "dm").to_owned()
+        }
+        "mysql" | "postgres" | "dm" => format!(
+            "{} · {}",
+            l(if p.driver == "dm" {
+                "仅限此模式"
+            } else {
+                "仅限此数据库"
+            }),
+            p.database
+        ),
+        _ => p.database.clone(),
+    }
+}
+
 fn read_only_reason(p: &Profile) -> &'static str {
     l(match p.driver.as_str() {
         "ssh" => "此连接的 MCP 权限上限为只读。",
         _ if p.protect => "只读保护已开启，不能授予写入权限。",
         _ if p.mcp_read_only => "此连接的 MCP 权限上限为只读。",
-        "dm" if !p.has_mcp_sql_scope() => "未选择模式，仅可查看元数据。",
-        "mysql" | "postgres" if !p.has_mcp_sql_scope() => "未选择数据库，仅可查看元数据。",
         _ => "当前连接只提供读取操作。",
     })
 }
@@ -73,7 +90,6 @@ pub(super) fn ceiling(p: &Profile) -> &'static str {
     l(match (p.driver.as_str(), p.mcp_protected()) {
         ("ssh", true) => "诊断与读取远程文件",
         ("ssh", false) => "命令与远程文件管理",
-        ("mysql" | "postgres" | "dm", _) if !p.has_mcp_sql_scope() => "元数据",
         (_, true) => "只读",
         ("kafka" | "rocketmq" | "rabbitmq", false) => "消息队列",
         ("docker", false) => "Docker",
@@ -123,13 +139,11 @@ fn all_desktop_prompts_require_a_scoped_choice() -> Result<(), Box<dyn std::erro
         p.protect = false;
         if matches!(driver, "mysql" | "postgres" | "dm") {
             p.database = String::new();
+            assert_eq!(ceiling(&p), l("数据与结构管理"));
+            assert_eq!(level(&p), l("所有权限"));
             assert_eq!(
-                ceiling(&p),
-                l(if driver == "mysql" {
-                    "元数据"
-                } else {
-                    "数据与结构管理"
-                })
+                scope_target(&p),
+                super::check::all_sql_targets(driver == "dm")
             );
             p.database = "lab".into();
         }
@@ -272,15 +286,7 @@ impl Desktop {
                         ui.caption(target.label());
                         ui.caption(format!("{} · {}", l("可申请"), level(target)));
                     });
-                    let db = if target.driver == "redis" {
-                        format!("DB {}", target.db_index())
-                    } else {
-                        match (target.driver.as_str(), target.database.as_str()) {
-                            ("postgres", "") => "postgres".to_owned(),
-                            ("dm", "") => l("服务端默认模式").to_owned(),
-                            _ => target.database.clone(),
-                        }
-                    };
+                    let db = scope_target(target);
                     let mut endpoint = if !target.tls && target.driver == "docker" {
                         r"\\.\pipe\docker_engine".to_owned()
                     } else {

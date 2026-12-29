@@ -216,7 +216,9 @@ impl Desktop {
                 })
             }
             "mysql" | "postgres" | "dm" => {
-                let db = self.databases.get(&id).filter(|b| b.active())?;
+                let db = self.databases.get(&id).filter(|b| {
+                    b.active() && (p.database.is_empty() || b.target().database == p.database)
+                })?;
                 let n = db.page.tables.len();
                 Some(if p.driver == "mysql" {
                     Stats::Mysql(n)
@@ -333,6 +335,9 @@ impl Desktop {
         ui.add_space(10.);
         ui.separator();
         ui.label(super::bold(l("连接权限"), 15.));
+        ui.caption(l(
+            "客户端可看到已开放的连接名称和环境，请勿在名称中填写密钥。",
+        ));
         ui.label(l("首次使用需本机批准，权限不超过连接设置。"));
         for p in self
             .book

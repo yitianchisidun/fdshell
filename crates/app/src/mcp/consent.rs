@@ -261,6 +261,10 @@ impl Prompt {
 mod reads;
 pub(super) use reads::ReadLease;
 struct Slot {
+    // Single-use preview receipts belong to exactly one approval. Keep no SQL,
+    // literals or connection credentials. Expiry and revocation invalidate them.
+    previews: Vec<([u8; 32], Instant)>,
+    fresh: bool,
     prompt: Prompt,
     tx: watch::Sender<State>,
     dm_schema: Option<Arc<std::sync::OnceLock<String>>>,
@@ -308,6 +312,35 @@ pub struct Live {
     pub blocked: bool,
 }
 impl Session {
+    pub(super) fn preview(&self, id: u64, permit: &Permit, key: [u8; 32], store: bool) -> bool {
+        let Ok(mut slots) = self.0.lock() else {
+            return false;
+        };
+        let Some(slot) = slots
+            .get_mut(&id)
+            .filter(|slot| permit.rx.same_channel(&slot.tx.subscribe()) && permit.valid())
+        else {
+            return false;
+        };
+        let mut found = false;
+        slot.previews.retain(|(old, at)| {
+            if at.elapsed() >= Duration::from_secs(300) {
+                return false;
+            }
+            if old == &key {
+                found = true;
+                return false;
+            }
+            true
+        });
+        if store {
+            if slot.previews.len() >= 8 {
+                slot.previews.remove(0);
+            }
+            slot.previews.push((key, Instant::now()));
+        }
+        store || found
+    }
     pub fn clear(&self) {
         if let Ok(mut slots) = self.0.lock() {
             slots.clear();
@@ -325,6 +358,84 @@ impl Session {
                     && matches!(*v.tx.borrow(), State::Pending)
             })
             .map(|v| v.prompt.clone())
+    }
+    pub(super) fn describe(&self, p: &crate::Profile, revision: u64, item: &mut serde_json::Value) {
+        use serde_json::json;
+        let mut status = "unapproved";
+        let mut seconds = 0;
+        let mut approved = Vec::new();
+        if let Ok(slots) = self.0.lock()
+            && let Some(slot) = slots.get(&p.id).filter(|s| s.prompt.revision == revision)
+        {
+            status = match &*slot.tx.borrow() {
+                State::Blocked => "blocked",
+                State::Pending
+                    if slot.tx.receiver_count() > 0 && !slot.prompt.wait.left().is_zero() =>
+                {
+                    seconds = slot.prompt.seconds();
+                    "pending"
+                }
+                State::Allowed(scopes, w) if !w.left().is_zero() => {
+                    seconds = w.left().as_millis().div_ceil(1000) as u64;
+                    approved.clone_from(scopes);
+                    "granted"
+                }
+                _ => "expired",
+            };
+        }
+        let mut tools = Vec::new();
+        let mut commands = Vec::new();
+        let mut inspect = Vec::new();
+        if !approved.is_empty() {
+            for tool in super::providers::TOOLS.iter().filter(|t| t.eligible(p)) {
+                let mut allowed = scope(tool, "").is_some_and(|s| approved.contains(&s));
+                if tool.name == EXEC {
+                    commands.extend(
+                        tool.presets()
+                            .filter(|s| approved.contains(&Scope::Command(s))),
+                    );
+                    allowed |= !commands.is_empty();
+                }
+                if tool.name == SQL {
+                    if allowed {
+                        inspect.extend(["databases", "time"]);
+                    }
+                    if approved.contains(&Scope::Directory) {
+                        inspect.push("loaded_databases");
+                        allowed = true;
+                    }
+                }
+                if allowed {
+                    tools.push(tool.name);
+                }
+            }
+            if approved.contains(&Scope::Snapshot) {
+                tools.extend(super::providers::snapshot_tool(&p.driver));
+            }
+        }
+        let mut grant = json!({"status":status,"remainingSeconds":seconds,
+            "access":if approved.is_empty() {"none"} else if approved.iter().all(|s|s.read()) {"readOnly"} else if approved.len()==options(p).len() {"full"} else {"custom"},
+            "tools":tools});
+        if p.driver == "ssh" {
+            grant["shell"] = json!(if approved.contains(&Scope::Shell) {
+                "arbitrary"
+            } else if !commands.is_empty() {
+                "presets"
+            } else {
+                "none"
+            });
+            grant["commands"] = json!(commands);
+        }
+        if p.has_mcp_sql_scope() {
+            if !inspect.is_empty() {
+                grant["inspect"] = json!(inspect);
+            }
+            if !p.database.is_empty() && approved.contains(&Scope::Inspect) {
+                grant["database"] = json!(p.database);
+            }
+        }
+        item["authorization"] = grant;
+        item["environment"] = json!(p.environment);
     }
     pub fn live(&self) -> Vec<Live> {
         let Ok(rows) = self.0.lock() else {
@@ -403,10 +514,20 @@ impl Session {
         ctx: &eframe::egui::Context,
     ) -> Result<(Permit, bool), &'static str> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let (mut rx, dm_schema) = {
+        let (mut rx, dm_schema, wait) = 'slot: {
             let mut slots = self.0.lock().map_err(|_| DENIED)?;
-            if let Some(v) = slots.get(&p.id).filter(|v| v.prompt.revision == revision) {
+            if let Some(v) = slots
+                .get_mut(&p.id)
+                .filter(|v| v.prompt.revision == revision)
+            {
                 match &*v.tx.borrow() {
+                    State::Pending
+                        if v.tx.receiver_count() > 0 && !v.prompt.wait.left().is_zero() =>
+                    {
+                        // A second call cannot overwrite the visible consent prompt or
+                        // extend its deadline. Each waiter checks its own exact scope.
+                        break 'slot (v.tx.subscribe(), v.dm_schema.clone(), v.prompt.wait);
+                    }
                     State::Blocked => return Err(DENIED),
                     State::Allowed(scopes, w) if !w.left().is_zero() => {
                         if !scopes.contains(&need) {
@@ -418,7 +539,7 @@ impl Session {
                                 scope: need,
                                 dm_schema: v.dm_schema.clone(),
                             },
-                            false,
+                            std::mem::take(&mut v.fresh),
                         ));
                     }
                     _ => {}
@@ -436,11 +557,14 @@ impl Session {
                 revision,
                 wait: Window::new(DECIDE),
             };
+            let wait = prompt.wait;
             let (tx, rx) = watch::channel(State::Pending);
             let dm_schema = (p.driver == "dm" && p.database.is_empty()).then(Arc::default);
             if let Some(old) = slots.insert(
                 p.id,
                 Slot {
+                    previews: Vec::new(),
+                    fresh: true,
                     prompt,
                     tx,
                     dm_schema: dm_schema.clone(),
@@ -448,10 +572,10 @@ impl Session {
             ) {
                 self.1.clear_for(&old.tx);
             }
-            (rx, dm_schema)
+            (rx, dm_schema, wait)
         };
         ctx.request_repaint();
-        tokio::time::timeout(DECIDE, rx.changed())
+        tokio::time::timeout(wait.left(), rx.changed())
             .await
             .map_err(|_| WAIT)?
             .map_err(|_| ENDED)?;
@@ -463,7 +587,14 @@ impl Session {
         if !permit.valid() {
             return Err(DENIED);
         }
-        Ok((permit, true))
+        // The first valid recipient records approval, even if the original
+        // requester was cancelled while the user was deciding.
+        let mut slots = self.0.lock().map_err(|_| DENIED)?;
+        let slot = slots
+            .get_mut(&p.id)
+            .filter(|s| s.prompt.revision == revision && permit.rx.same_channel(&s.tx.subscribe()))
+            .ok_or(ENDED)?;
+        Ok((permit, std::mem::take(&mut slot.fresh)))
     }
 }
 
@@ -494,10 +625,7 @@ mod tests {
         );
         let mut mysql = target("mysql", false);
         mysql.database.clear();
-        assert_eq!(
-            options(&mysql),
-            vec![Scope::Snapshot, Scope::Directory, Scope::Inspect]
-        );
+        assert_eq!(options(&mysql), options(&target("mysql", false)));
         let mut dm = target("dm", false);
         let implicit = options(&dm);
         let mut pg = target("postgres", false);
@@ -643,6 +771,42 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn shared_prompt_never_upgrades_other_requests() -> Result<(), &'static str> {
+        let p = target("redis", false);
+        let session = Session::default();
+        let ctx = Context::default();
+        let status = || {
+            let mut value = serde_json::json!({});
+            session.describe(&p, 1, &mut value);
+            value["authorization"].take()
+        };
+        assert_eq!(status()["status"], "unapproved");
+        let (first, second, denied, choice) = tokio::join!(biased;
+        session.authorize(&p,1,Scope::Get,&ctx),
+        session.authorize(&p,1,Scope::Get,&ctx),
+        session.authorize(&p,1,Scope::Set,&ctx),
+        async {
+            let q=session.pending().ok_or("prompt")?;
+            assert_eq!(q.need,Scope::Get);
+            assert_eq!(status()["status"],"pending");
+            assert!(session.decide(&q,Some((vec![Scope::Get],15))));
+            Ok::<_,&'static str>(q)
+        });
+        let prompt = choice?;
+        let (a, x) = first?;
+        let (b, y) = second?;
+        assert_ne!(x, y);
+        assert!(a.valid() && b.valid() && matches!(denied, Err(DENIED)));
+        let live = status();
+        assert_eq!(live["tools"], serde_json::json!(["fdshell_redis_get"]));
+        assert_eq!(live["access"], "readOnly");
+        assert!(session.revoke(p.id, prompt.id, false));
+        assert_eq!(status()["status"], "blocked");
+        assert_eq!(status()["tools"], serde_json::json!([]));
+        assert!(!a.valid() && !b.valid());
+        Ok(())
+    }
     #[tokio::test]
     async fn narrowed_grants_are_isolated_cancellable_and_never_slide() -> Result<(), &'static str>
     {

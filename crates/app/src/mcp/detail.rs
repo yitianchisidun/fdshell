@@ -92,6 +92,16 @@ fn command(s: &str) -> String {
         s.to_owned()
     }
 }
+pub(super) fn scoped(tool: &str, line: &str, database: Option<&str>) -> String {
+    let body = describe(tool, line);
+    let Some(db) = database else { return body };
+    let value = serde_json::json!({"database":command(db),"command":body}).to_string();
+    if value.len() > LIMIT {
+        protected(value.len())
+    } else {
+        value
+    }
+}
 pub(super) fn describe(tool: &str, line: &str) -> String {
     if line.len() > LIMIT {
         return protected(line.len());

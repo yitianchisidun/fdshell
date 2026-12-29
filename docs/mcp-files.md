@@ -8,11 +8,17 @@
 
 | 工具 | command 示例 | 返回与限制 |
 | --- | --- | --- |
-| `fdshell_ssh_metrics` | 省略 | 当前桌面已加载的核心数和已用内存，可无数据 |
+| `fdshell_ssh_metrics` | 省略 | 当前桌面已加载的核心数和已用内存。收到 `METRICS_UNAVAILABLE` 时可改用 `fdshell_ssh_monitor` 在线采样 |
 | `fdshell_ssh_monitor` | `{}` | 通过 SFTP 连续采样两次，返回 Linux CPU 百分比、负载、内存、交换区、运行时间、网络收发速率与磁盘容量。缺少计数器时可能为空，磁盘依赖 statvfs 扩展 |
 | `fdshell_ssh_processes` | `{"offset":"0","limit":"20"}` | 使用远端固定的 Python 3 程序采样。按 CPU 和驻留内存选出至多 128 个进程。仅返回名称、PID、启动时刻、CPU、驻留内存和能否请求终止 |
 | `fdshell_ssh_stop` | `{"pid":"42","process":"worker","startTicks":"12345","confirmPid":"42"}` | 仅对用户确认的可终止进程发送一次 SIGTERM。必须从上一步照抄名称、PID 和启动时刻。重新采样时任一不匹配都会拒绝。发送成功仍需复查退出情况 |
-| `fdshell_ssh_exec` | `"uptime"` | 独立的非交互式 sh，单行可打印 ASCII，至多 512 字节。遵守连接列出的命令范围。无交互终端状态，不沿用桌面 Shell |
+| `fdshell_ssh_exec` | `"uptime"` | 独立的非交互式 sh，接受单行可见 UTF-8，包括中文。上限 512 字节，拒绝首尾空白、换行、控制字符和方向覆盖符。遵守连接列出的命令范围。无交互终端状态，不沿用桌面 Shell |
+
+执行结果在文本内容中返回 JSON。`stdout`、`stderr` 分别为标准输出和标准错误，按原规则隐藏账户和口令。远端命令退出码见 `exitCode`，非零时 `success` 为 `false`。读取 `truncated` 和两路 `stdoutTruncated`、`stderrTruncated` 判断响应是否缩短。原始两路输出合计超过 64 KiB 时返回 `SSH_OUTPUT_LIMIT`，不会再次执行。主机密钥、认证、域名解析、连接和超时错误分别提示，诊断中不回显本地路径。[OpenSSH 退出状态](https://man.openbsd.org/ssh.1#EXIT_STATUS) 中 255 也可能表示连接故障，无法确认时返回 `SSH_EXIT_255`。先核对远端实际结果，避免重复写入。通道语义见 [SSH 连接协议](https://www.rfc-editor.org/rfc/rfc4254.html#section-6.10)。
+
+进程请求使用字符串参数，`offset` 范围为 0–127，`limit` 为 1–100。每次请求重新采样，最多检查 4096 个 `/proc` 目录项，按 CPU 和内存排名交错选取进程。`sample.eligible` 和 `sample.sampled` 分别给出入选前和选取后的数量，`scanTruncated` 表示扫描到达上限，`truncated` 表示候选受限。按响应的 `nextOffset` 翻页，跨次采样可能有重复或遗漏，不能把翻页结果当成完整的进程快照。
+
+已知目标进程号时，向 `fdshell_ssh_processes` 传 `{"pid":"1234","offset":"0","limit":"1"}` 可在排名之外核对该账号的任务。PID 范围 2–4194304，查询前后均校验 [Linux 的四项 UID](https://www.kernel.org/doc/html/latest/filesystems/proc.html) 及进程身份。进程不归本账号、已退出或不可见时列表为空。此查询仅供查看，`stoppable` 固定为 `false`。
 
 进程列表依赖 Linux 的 `/proc` 和 `/usr/bin/python3`。启动时刻是 [proc_pid_stat 第 22 字段](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html) 的时钟节拍。请求终止依赖 [pidfd_open](https://docs.python.org/3/library/os.html#os.pidfd_open) 和 [pidfd_send_signal](https://docs.python.org/3/library/signal.html#signal.pidfd_send_signal)，一般需要 Python 3.9 及以上、Linux 5.3 及以上以及足够的服务端权限。程序复核身份与属主后，只接受本次采样绑定的行号。缺少支持时不会退回直接按 PID 发送信号。
 
@@ -43,5 +49,5 @@
 使用 [MCP 工具发现与调用规范](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)、[OpenSSH 主机核验选项](https://man.openbsd.org/ssh_config#StrictHostKeyChecking) 和 [SFTP v3 工作草案](https://www.ietf.org/archive/id/draft-ietf-secsh-filexfer-02.txt)。SSH 自身提供加密和主机验证。每次在线操作建立独立通道，执行预算 15 秒。应用限制命令原始输出为 64 KiB，另有工具响应上限。
 
 - `python scripts/test_ssh_vm.py --minutes 8` 在隔离的 Alpine 来宾内用临时主机密钥、回环端口和合成数据验证预设命令、实时指标、远端列表、中文文件创建和替换、改权限、改名、删除、旧版本冲突和只读拒绝。调用经过进程内 MCP 协议处理器和审计。未操作用户主窗口。
-- `python scripts/test_processes.py` 和 Rust 的 `files::processes` 测试用合成进程核对重用 PID、启动时间、受保护进程和单次信号。该来宾未安装 Python，未实测真实信号。Rust 的 `mcp::providers::data::sftp` 测试覆盖参数、分页、路径和只读限制。
+- `python scripts/test_processes.py` 和 Rust 的 `files::processes` 测试用合成进程核对重用 PID、启动时间、受保护进程和单次信号。另在安装 Python 3 的隔离来宾中实测中文命令、独立输出、退出码 0、7、9、255、超出采样上限的进程列表和同账号 PID 查询。未对实际服务发送信号。Rust 的 `mcp::providers::data::sftp` 测试覆盖参数、分页、路径和只读限制。
 - 未验证所有服务端实现、复杂 ACL、长期并发写入或真实客户端手动审批。这些检查不能替代上线前的服务端账号隔离和备份。

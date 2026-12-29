@@ -53,16 +53,19 @@ pub(in crate::catalog) async fn dm_definition(c: &mut dm::Session, t: &Table) ->
         sql += ";\n";
         sql += &index_sql(dm::at(&item, 1))?;
     }
-    let notes=c.rows(r#"SELECT NULL AS NAME,COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL
-        UNION ALL SELECT COLUMN_NAME AS NAME,COMMENTS FROM ALL_COL_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL
-        ORDER BY NAME NULLS FIRST"#, &[&t.schema,&t.name,&t.schema,&t.name]).await?;
-    for note in notes {
-        let target = match note.first().ok_or(INVALID)? {
-            None => format!("TABLE {table}"),
-            Some(col) => format!("COLUMN {table}.{}", ident(col, true)?),
-        };
-        let text = note.get(1).and_then(Option::as_deref).ok_or(INVALID)?;
-        sql += &format!(";\nCOMMENT ON {target} IS {}", dm_literal(text)?);
+    let notes=c.rows("SELECT COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL", &[&t.schema,&t.name]).await?;
+    for row in notes {
+        sql += &format!(
+            ";\nCOMMENT ON TABLE {table} IS {}",
+            dm_literal(dm::at(&row, 0))?
+        );
+    }
+    for (col, text) in dm::column_notes(c, t).await?.ok_or(dm::ACCESS)? {
+        sql += &format!(
+            ";\nCOMMENT ON COLUMN {table}.{} IS {}",
+            ident(&col, true)?,
+            dm_literal(&text)?
+        );
     }
     Ok(sql)
 }

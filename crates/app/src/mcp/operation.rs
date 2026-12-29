@@ -65,7 +65,14 @@ impl Access {
         snapshot: impl Fn(&crate::Profile) -> Option<Stats>,
         directory: impl Fn(u64) -> Option<String>,
     ) {
-        let current = self.0.borrow().clone();
+        // A changed ceiling, credential or target must invalidate all old
+        // handles even if the caller forgot to explicitly revoke first.
+        let current = self.0.borrow().clone().filter(|c| {
+            profiles
+                .iter()
+                .filter(|p| discoverable(p))
+                .eq(c.profiles.iter())
+        });
         let catalog = if let Some(c) = current {
             c
         } else {
@@ -91,7 +98,16 @@ impl Access {
             .profiles
             .iter()
             .filter(|p| matches!(p.driver.as_str(), "postgres" | "mysql" | "dm"))
-            .filter_map(|p| Some((p.id, (now, directory(p.id)?))))
+            .filter_map(|p| {
+                let mut data = directory(p.id)?;
+                if !p.database.is_empty() {
+                    let page: Value = serde_json::from_str(&data).ok()?;
+                    let names: Vec<_> = page["databases"].as_array()?.iter()
+                        .filter(|name| name.as_str() == Some(&p.database)).collect();
+                    data = json!({"source":"desktop","page":1,"more":false,"truncated":false,"databases":names}).to_string();
+                }
+                Some((p.id, (now, data)))
+            })
             .collect();
         if let Ok(mut cache) = catalog.directories.write() {
             *cache = dirs;
@@ -119,6 +135,7 @@ pub(super) struct Request {
     handle: String,
     client: String,
     command: &'static str,
+    database: Option<String>,
 }
 pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
     if !params
@@ -135,6 +152,7 @@ pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
         Some(a) => a.as_object()?,
     };
     let mut handle = String::new();
+    let mut database = None;
     let (action, command) = if name == LIST {
         if args.keys().any(|k| k != "offset") {
             return None;
@@ -154,8 +172,29 @@ pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
             ("fdshell_ssh_metrics", 1) => (Action::Metric("ssh"), "fdshell_ssh_metrics()"),
             ("fdshell_sql_summary", 1) => (Action::Metric("sql"), "fdshell_sql_summary()"),
             ("fdshell_redis_summary", 1) => (Action::Metric("redis"), "fdshell_redis_summary()"),
-            (_, 2) => {
+            (super::providers::SQL, 3) if args.get("command")?.as_str()? == "databases" => {
                 let tool = TOOLS.iter().find(|t| t.name == name)?;
+                let offset = u32::try_from(args.get("offset")?.as_u64()?).ok()?;
+                let line = format!("databases offset={offset}");
+                let audit = tool.audit_command(&line)?;
+                (Action::Run(tool, line), audit)
+            }
+            (_, 2 | 3) => {
+                let tool = TOOLS.iter().find(|t| t.name == name)?;
+                if args.len() == 3 {
+                    if !tool.table_tool() {
+                        return None;
+                    }
+                    let db = args.get("database")?.as_str()?;
+                    if db.is_empty()
+                        || db.len() > 256
+                        || db.trim() != db
+                        || db.chars().any(char::is_control)
+                    {
+                        return None;
+                    }
+                    database = Some(db.to_owned());
+                }
                 let line = tool.arguments(args.get("command")?)?;
                 let audit = tool.audit_command(&line)?;
                 (Action::Run(tool, line), audit)
@@ -168,6 +207,7 @@ pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
         handle,
         client: client.into(),
         command,
+        database,
     })
 }
 enum Plan<'a> {
@@ -176,7 +216,73 @@ enum Plan<'a> {
     Snapshot(&'a crate::Profile, &'static str),
     Execute(&'a Tool, &'a crate::Profile, &'a str),
 }
+/// Tie a successful preview to every argument except the explicit
+/// confirmation. Session, connection and revision are bound by the permit.
+fn preview_key(
+    tool: &str,
+    database: &str,
+    line: &str,
+) -> Result<Option<([u8; 32], bool)>, &'static str> {
+    use sha2::{Digest, Sha256};
+    let field = match tool {
+        "fdshell_sql_manage" => "confirmTarget",
+        "fdshell_sql_insert" | "fdshell_sql_add_column" => "confirmTable",
+        _ => return Ok(None),
+    };
+    let mut input: Value = serde_json::from_str(line).map_err(|_| DENIED)?;
+    let args = input.as_object_mut().ok_or(DENIED)?;
+    let confirm = args.remove(field).ok_or(DENIED)?;
+    let name = confirm.as_str().ok_or(DENIED)?;
+    if !name.is_empty()
+        && let Some(table) = args.get("table")
+    {
+        let target = if table == "" {
+            args.get("schema")
+        } else {
+            Some(table)
+        };
+        if target.and_then(Value::as_str) != Some(name) {
+            return Err("CONFIRM_TARGET_MISMATCH: confirm the exact target shown by preview.");
+        }
+    }
+    let canonical = serde_json::to_vec(&(tool, database, args)).map_err(|_| DENIED)?;
+    Ok(Some((Sha256::digest(canonical).into(), name.is_empty())))
+}
 impl Request {
+    // Resolve against the saved ceiling before approval. Never mutate the
+    // shared profile or a session-wide "current" database.
+    fn sql_target<'a>(&'a self, p: &'a crate::Profile) -> Result<&'a str, &'static str> {
+        let requested = self.database.as_deref().unwrap_or(&p.database);
+        if !p.database.is_empty() && requested != p.database {
+            return Err(
+                "DATABASE_OUT_OF_SCOPE: this connection is limited to its configured database or schema. Omit database.",
+            );
+        }
+        if requested.is_empty() && p.driver != "dm" {
+            // Only a grammar-checked, table-free SELECT can operate without
+            // a target. Never infer the target of a write from the last call.
+            if let Action::Run(tool, line) = &self.action
+                && tool.name == "fdshell_sql_query"
+                && let Ok(args) = serde_json::from_str::<Value>(line)
+                && args.get("schema").is_none()
+                && args.get("table").is_none()
+                && let Some(sql) = args["sql"].as_str()
+                && crate::query::read::parse_for(sql, p, std::iter::empty()).is_ok()
+            {
+                return Ok(requested);
+            }
+            return Err(
+                "DATABASE_REQUIRED: list available databases using fdshell_sql_inspect with command databases, then pass database alongside connectionId and command.",
+            );
+        }
+        if (p.driver == "postgres" && requested.len() > 63)
+            || (p.driver == "mysql" && requested.chars().count() > 64)
+            || (p.driver == "dm" && requested.len() > 128)
+        {
+            return Err("INVALID_DATABASE: use the exact name returned by fdshell_sql_inspect.");
+        }
+        Ok(requested)
+    }
     fn plan<'a>(
         &'a self,
         c: &'a Catalog,
@@ -192,7 +298,9 @@ impl Request {
                 .take(PAGE)
                 .filter_map(|p| {
                     let tool = TOOLS.iter().find(|t| t.eligible(p))?;
-                    Some(tool.describe(p, format!("{prefix}{}", p.id)))
+                    let mut item = tool.describe(p, format!("{prefix}{}", p.id));
+                    item["name"] = json!(p.name);
+                    Some(item)
                 })
                 .collect();
             let next = offset.saturating_add(items.len());
@@ -225,6 +333,9 @@ impl Request {
                 Ok(Plan::Directory(p))
             }
             Action::Run(t, line) if t.permitted(p, line) && consent::scope(t, line).is_some() => {
+                if t.table_tool() {
+                    self.sql_target(p)?;
+                }
                 Ok(Plan::Execute(t, p, line))
             }
             Action::Metric(kind)
@@ -238,23 +349,42 @@ impl Request {
             _ => Err(DENIED),
         }
     }
-    fn snapshot(c: &Catalog, id: u64, kind: &str) -> Result<String, &'static str> {
-        let v=c.metrics.read().ok().and_then(|m|m.get(&id).copied())
+    fn directory(c: &Catalog, id: u64) -> Result<(Instant, String), &'static str> {
+        c.directories
+            .read()
+            .ok()
+            .and_then(|dirs| {
+                dirs.get(&id)
+                    .filter(|(at, _)| at.elapsed() < Duration::from_secs(5))
+                    .cloned()
+            })
+            .ok_or("DIRECTORY_NOT_LOADED: loaded_databases only reads the current desktop page. Request fdshell_sql_inspect with command databases for the live list, or refresh the database list in fdshell. No remote request was sent.")
+    }
+    fn snapshot(c: &Catalog, id: u64, kind: &str) -> Result<(Instant, String), &'static str> {
+        let (at,v)=c.metrics.read().ok().and_then(|m|m.get(&id).copied())
                     .filter(|(at,_)|at.elapsed()<Duration::from_secs(5))
-                    .ok_or("METRICS_UNAVAILABLE: no fresh desktop snapshot. Use a permitted inspection command.")?.1;
-        Ok(match (kind, v) {
-            ("ssh", Stats::Ssh { cores, memory_kib }) => {
-                json!({"cores":cores,"usedMemoryKiB":memory_kib})
+                    .ok_or(match kind {
+                        "sql" => "METRICS_UNAVAILABLE: no fresh desktop snapshot. Request fdshell_sql_inspect with command databases for the live list, then fdshell_sql_catalog with action tables. No remote request was sent.",
+                        "redis" => "METRICS_UNAVAILABLE: no fresh desktop snapshot. Request fdshell_redis_inspect with command DBSIZE for the live count or fdshell_redis_scan to list keys. No remote request was sent.",
+                        "ssh" => "METRICS_UNAVAILABLE: no fresh desktop snapshot. Request fdshell_ssh_monitor for live metrics. No remote request was sent.",
+                        _ => DENIED,
+                    })?;
+        Ok((
+            at,
+            match (kind, v) {
+                ("ssh", Stats::Ssh { cores, memory_kib }) => {
+                    json!({"cores":cores,"usedMemoryKiB":memory_kib})
+                }
+                ("sql", Stats::Mysql(n) | Stats::Postgres(n) | Stats::Dm(n)) => {
+                    json!({"loadedTables":n})
+                }
+                ("redis", Stats::Redis(db, n)) => {
+                    json!({"db":db,"scope":"desktop_batch","loadedKeys":n})
+                }
+                _ => return Err(DENIED),
             }
-            ("sql", Stats::Mysql(n) | Stats::Postgres(n) | Stats::Dm(n)) => {
-                json!({"loadedTables":n})
-            }
-            ("redis", Stats::Redis(db, n)) => {
-                json!({"db":db,"scope":"desktop_batch","loadedKeys":n})
-            }
-            _ => return Err(DENIED),
-        }
-        .to_string())
+            .to_string(),
+        ))
     }
     fn event(&self, target: Option<(u64, &'static str)>, action: &'static str, ok: bool) -> Entry {
         Entry {
@@ -268,7 +398,11 @@ impl Request {
             ) {
                 match &self.action {
                     Action::List(n) => Some(serde_json::json!({"offset":n}).to_string()),
-                    Action::Run(t, line) => Some(super::detail::describe(t.name, line)),
+                    Action::Run(t, line) => Some(super::detail::scoped(
+                        t.name,
+                        line,
+                        self.database.as_deref(),
+                    )),
                     _ => None,
                 }
             } else {
@@ -329,18 +463,39 @@ impl Request {
             }
         }
         let mut finished = None;
+        let mut cache = None;
         let (action, result) = match plan {
             Err(reason) => ("拒绝调用", Err(reason)),
             Ok(Plan::Directory(p)) => {
-                let page=catalog.as_ref()?.directories.read().ok().and_then(|dirs|{
-                    dirs.get(&p.id).filter(|(at,_)|at.elapsed()<Duration::from_secs(5)).map(|(_,s)|s.clone())
-                }).ok_or("DIRECTORY_NOT_LOADED: open the database list in fdshell and refresh it. No remote request was sent.");
+                let page = Self::directory(catalog.as_ref()?, p.id).map(|(at, value)| {
+                    cache = Some((at, "databaseList", "fdshell_sql_inspect databases"));
+                    value
+                });
                 ("工具调用", page)
             }
             Ok(Plan::Snapshot(p, kind)) => {
-                ("工具调用", Self::snapshot(catalog.as_ref()?, p.id, kind))
+                let snapshot = Self::snapshot(catalog.as_ref()?, p.id, kind).map(|(at, value)| {
+                    let live = match kind {
+                        "sql" => "fdshell_sql_catalog tables",
+                        "redis" => "fdshell_redis_scan",
+                        _ => "fdshell_ssh_monitor",
+                    };
+                    cache = Some((at, kind, live));
+                    value
+                });
+                ("工具调用", snapshot)
             }
-            Ok(Plan::Info(value)) => ("工具调用", Ok(value.to_string())),
+            Ok(Plan::Info(mut value)) => {
+                if let Some(c) = catalog.as_deref()
+                    && let Some(items) = value["connections"].as_array_mut()
+                    && let Action::List(offset) = self.action
+                {
+                    for (item, p) in items.iter_mut().zip(c.profiles.iter().skip(offset)) {
+                        session.describe(p, c.revision, item);
+                    }
+                }
+                ("工具调用", Ok(value.to_string()))
+            }
             Ok(Plan::Execute(tool, p, line)) => {
                 let grant = permit.as_mut()?;
                 // Sanitize the input exactly once. Persist the start before
@@ -394,8 +549,23 @@ impl Request {
                     | (_, "dm") => Some(session.reads(grant)),
                     _ => None,
                 };
+                let check = preview_key(
+                    tool.name,
+                    self.database.as_deref().unwrap_or(&p.database),
+                    line,
+                );
+                let ready=ready.and_then(|()| {
+                    if let Some((key,false))=check? && !session.preview(p.id, grant, key,false) {
+                        return Err("PREVIEW_REQUIRED: preview the exact same database, action and arguments in this session before confirming. Verify the target and obtain approval again.");
+                    }
+                    Ok(())
+                });
                 let execution = async {
-                    let call = tool.execute(p.clone(), line);
+                    let mut target = p.clone();
+                    if let Some(db) = &self.database {
+                        target.database.clone_from(db);
+                    }
+                    let call = tool.execute(target, line);
                     if let Some(read) = lease {
                         read.run(call).await
                     } else {
@@ -417,18 +587,30 @@ impl Request {
                         }
                     }
                 };
+                if outcome.1.is_ok()
+                    && let Ok(Some((key, true))) = check
+                {
+                    session.preview(p.id, grant, key, true);
+                }
                 finished = guard.entry.take();
                 outcome
             }
         };
+        // A nonzero process exit is still a complete response. Keep stderr and
+        // the original exit code available, but mark the operation as failed.
+        let succeeded = result.as_ref().is_ok_and(|value| {
+            !matches!(&self.action,Action::Run(tool,_) if tool.name==super::providers::EXEC)
+                || serde_json::from_str::<Value>(value)
+                    .is_ok_and(|output| output["success"] == true)
+        });
         let end = match finished {
             Some(event) => Entry {
                 at: SystemTime::now(),
                 action,
-                ok: result.is_ok(),
+                ok: succeeded,
                 ..event
             },
-            None => self.event(target, action, result.is_ok()),
+            None => self.event(target, action, succeeded),
         };
         #[cfg(test)]
         db.timing.lap(&mut clock, "tool");
@@ -444,7 +626,14 @@ impl Request {
         } else {
             result
         };
-        envelope["result"]["isError"] = json!(result.is_err());
+        if result.is_ok()
+            && let Some((at, kind, live)) = cache
+        {
+            // This timestamps publication to the desktop bridge. The panel
+            // may display older data. Never imply the server was polled.
+            envelope["result"]["_meta"]["fdshell/cache"] = json!({"source":"desktop","scope":kind,"publishedAgoMs":at.elapsed().as_millis(),"maxAgeMs":5000,"live":live});
+        }
+        envelope["result"]["isError"] = json!(result.is_err() || !succeeded);
         envelope["result"]["content"][0]["text"] =
             Value::String(result.unwrap_or_else(String::from));
         Some(envelope.to_string().into_bytes())
@@ -481,6 +670,48 @@ mod tests {
         p.mcp_access = true;
         p
     }
+    #[test]
+    fn cold_desktop_hints_offer_live_tools_without_remote_fallback() -> Result<(), &'static str> {
+        let access = Access::default();
+        let mut p = profile();
+        p.driver = "postgres".into();
+        access.refresh(&[p.clone()], |_| None);
+        let c = access.0.borrow().clone().ok_or("catalog")?;
+        let hints = [
+            (Request::directory(&c, p.id), "fdshell_sql_inspect"),
+            (Request::snapshot(&c, p.id, "sql"), "fdshell_sql_catalog"),
+            (
+                Request::snapshot(&c, p.id, "redis"),
+                "fdshell_redis_inspect",
+            ),
+            (Request::snapshot(&c, p.id, "ssh"), "fdshell_ssh_monitor"),
+        ];
+        for (result, tool) in hints {
+            let hint = result.err().ok_or("unexpected fallback")?;
+            assert!(hint.contains(tool) && hint.contains("No remote request"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn live_database_offset_never_applies_to_cached_or_unrelated_commands() {
+        let call = |cmd: &str, offset: Value| {
+            request(
+                &json!({"name":"fdshell_sql_inspect","arguments":{"connectionId":"desktop:1","command":cmd,"offset":offset}}),
+                "Codex #1",
+            )
+        };
+        let live = call("databases", json!(200));
+        assert!(
+            matches!(live.map(|r| r.action), Some(Action::Run(tool,line))
+            if line == "databases offset=200" && consent::scope(tool,&line)==Some(Scope::Inspect))
+        );
+        assert!(call("databases", json!(-1)).is_none());
+        assert!(call("databases", json!(4294967296u64)).is_none());
+        assert!(call("loaded_databases", json!(0)).is_none());
+        assert!(call("time", json!(0)).is_none());
+    }
+
     #[test]
     fn legacy_disabled_and_closed_tools_stay_bounded() -> Result<(), Box<dyn std::error::Error>> {
         let mut old = serde_json::to_value(profile())?;
@@ -711,7 +942,7 @@ mod tests {
             };
             let item = &r["connections"][0];
             assert_eq!(item["driver"], driver);
-            assert_eq!(item["readOnly"], driver == "mysql");
+            assert_eq!(item["readOnly"], false);
             assert_eq!(item["transport"], "plaintext");
             let names = item["tools"].as_array().ok_or("tools")?;
             assert!(names.contains(&json!(if driver == "redis" {
@@ -728,12 +959,7 @@ mod tests {
                     .find(|t| t.eligible(&p))
                     .ok_or("inspect")?
                     .describe(&p, "handle".to_owned());
-                assert_eq!(
-                    entry["restriction"]
-                        .as_str()
-                        .is_some_and(|v| v.starts_with("MCP_SCOPE_UNSET")),
-                    driver == "mysql"
-                );
+                assert_eq!(entry["databaseScope"], "all");
             }
         }
         Ok(())
@@ -804,7 +1030,8 @@ mod tests {
                 item["commands"],
                 json!(["databases", "time", "loaded_databases"])
             );
-            assert!(!r.to_string().contains("PRIVATE_NAME"));
+            assert_eq!(item["name"], "PRIVATE_NAME");
+            assert!(!r.to_string().contains("example.org"));
             assert!(!r.to_string().contains("SALES"));
             let tools = item["tools"].as_array().ok_or("tools")?;
             assert!(tools.contains(&json!("fdshell_sql_summary")));
@@ -856,6 +1083,7 @@ mod tests {
         let a = Access::default();
         let mut hidden = profile();
         hidden.id = 456;
+        hidden.name = "HIDDEN_NAME".into();
         hidden.mcp_access = false;
         a.refresh(&[profile(), hidden], |_| None);
         let c = a.0.borrow().clone().ok_or("empty")?;
@@ -864,7 +1092,10 @@ mod tests {
             return Err("list");
         };
         assert_eq!(r["connections"].as_array().map(Vec::len), Some(1));
-        assert!(!r.to_string().contains("PRIVATE") && !r.to_string().contains("example.org"));
+        assert_eq!(r["connections"][0]["name"], "PRIVATE_NAME");
+        for protected in ["HIDDEN_NAME", "private", "example.org"] {
+            assert!(!r.to_string().contains(protected));
+        }
         let handle = &r["connections"][0]["connectionId"];
         let cmd = |line: &str, client: &str| {
             request(

@@ -57,6 +57,7 @@ const ROWS: usize = paging::DEFAULT;
 mod counts;
 pub(crate) mod directory;
 pub(crate) mod edit;
+pub(crate) mod lookup;
 pub(crate) mod paging;
 #[cfg(test)]
 mod session;
@@ -518,7 +519,7 @@ impl Task {
             }
             Self::Count(table) => {
                 let data = link
-                    .execute(Plan::Table(Select {
+                    .execute(Plan::Table(Box::new(Select {
                         explain: false,
                         count: true,
                         filter: None,
@@ -526,7 +527,8 @@ impl Task {
                         columns: Vec::new(),
                         order: None,
                         limit: 1,
-                    }))
+                        range: query::read::Range::fixed(1),
+                    })))
                     .await?;
                 let n = data
                     .rows
@@ -740,15 +742,16 @@ impl Browser {
         if v.wide || v.columns.is_empty() || v.columns.len() > 48 {
             return None;
         }
-        let text = Plan::Table(Select {
+        let text = Plan::Table(Box::new(Select {
             explain: false,
             count: false,
             filter: None,
             table: t.clone(),
             columns: v.columns.iter().map(|c| c.0.clone()).collect(),
             order: None,
-            limit: 50,
-        })
+            limit: 500,
+            range: query::read::Range::default(),
+        }))
         .formatted(pg);
         Some(text)
     }
@@ -1044,6 +1047,11 @@ impl Browser {
             Request::Query(id, plan) => {
                 if let Plan::Table(v) = plan.as_ref()
                     && (!v.table.base || !self.tables().any(|t| t == &v.table))
+                {
+                    return;
+                }
+                if let Plan::Diagnostic(d) = plan.as_ref()
+                    && !d.tables().all(|t| t.base && self.tables().any(|v| v == t))
                 {
                     return;
                 }
@@ -1465,24 +1473,10 @@ impl Link {
     ) -> Result<List> {
         self.list_in(index, anchor, reverse, term, "").await
     }
-    // A substring search can return a hundred earlier matches and miss the exact target.
     pub(crate) async fn base_table(&mut self, schema: &str, name: &str) -> Result<Table> {
-        ident(schema, true)?;
-        ident(name, true)?;
-        let found=match self {
-            Self::Pg(c)=>sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema::text=$1 AND table_name::text=$2 AND table_schema NOT IN ('pg_catalog','information_schema') AND table_type='BASE TABLE')").bind(schema).bind(name).fetch_one(c).await.map_err(|e|catalog_error(&e))?,
-            Self::My(c)=>sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM information_schema.tables WHERE TABLE_SCHEMA=DATABASE() AND CAST(TABLE_SCHEMA AS BINARY)=CAST(? AS BINARY) AND CAST(TABLE_NAME AS BINARY)=CAST(? AS BINARY) AND TABLE_TYPE='BASE TABLE'").bind(schema).bind(name).fetch_one(c).await.map_err(|e|catalog_error(&e))?==1,
-            Self::Dm(c)=>c.rows("SELECT OWNER,TABLE_NAME FROM ALL_TAB_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND TABLE_TYPE='TABLE'", &[schema,name]).await?.iter().any(|r|r.first().and_then(Option::as_deref)==Some(schema) && r.get(1).and_then(Option::as_deref)==Some(name)),
-        };
-        if !found {
-            return Err(READ);
-        }
-        Ok(Table {
-            schema: schema.into(),
-            name: name.into(),
-            base: true,
-            comment: String::new(),
-        })
+        self.resolve_base(None, schema, name)
+            .await
+            .map_err(lookup::LookupError::desktop)
     }
     // Same first page as list(0, None, false, ""), including views in
     // the page boundary. A tool needs identity and kind, not row estimates,
@@ -1660,10 +1654,14 @@ fn mysql_code(error: &sqlx::Error) -> Option<u16> {
         .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
         .map(|e| e.number())
 }
+pub(crate) const MYSQL_DATABASE_DENIED: &str =
+    "当前账号无权访问此数据库（MySQL 1044）。请选择已授权的库。";
+pub(crate) const DATABASE_NOT_FOUND: &str = "数据库不存在，请刷新库列表。";
+
 pub(crate) fn catalog_error(error: &sqlx::Error) -> &'static str {
     match mysql_code(error) {
-        Some(1044) => "当前账号无权访问此数据库（MySQL 1044）。请选择已授权的库。",
-        Some(1049) => "数据库不存在，请刷新库列表。",
+        Some(1044) => MYSQL_DATABASE_DENIED,
+        Some(1049) => DATABASE_NOT_FOUND,
         Some(1142 | 1143 | 1227) => "当前账号无权读取表目录，请检查元数据权限。",
         _ => match read_error(error) {
             FAIL => READ,
@@ -1748,7 +1746,22 @@ macro_rules! rows {
     }};
 }
 
+mod diagnostic;
 mod report;
+// Resolve tied sort values deterministically even when the projection
+// omits the key. Do not invent an ordering for aggregates or joins.
+fn append_tie_breakers(sql: &mut String, v: &Select, keys: &[String], pg: bool) -> Result<()> {
+    let mut ordered = v.order.is_some();
+    for key in keys {
+        if v.order.as_ref().is_some_and(|(name, _)| name == key) {
+            continue;
+        }
+        sql.push_str(if ordered { ", " } else { " ORDER BY " });
+        sql.push_str(&ident(key, pg)?);
+        ordered = true;
+    }
+    Ok(())
+}
 fn prepare(
     table: &Table,
     columns: Vec<Meta>,
@@ -1774,7 +1787,7 @@ fn prepare(
             .take(FIELDS)
             .find(|c| c.0 == name)
             .cloned()
-            .ok_or(query::BLOCK)
+            .ok_or(dm::COLUMN)
     };
     let order = if let Some((key, desc)) = &v.order {
         let col = find(key)?;
@@ -1850,10 +1863,14 @@ fn prepare(
     if let Some(order) = order {
         sql.push_str(&order);
     }
-    if !v.explain && (data.wide || data.columns.len() * v.limit > CELL_BUDGET) {
+    let (range, limit) = v.range.fit(v.limit, data.columns.len());
+    if !v.explain && (data.wide || data.columns.len() * limit > CELL_BUDGET) {
         return Err("结果过宽，请减少查询字段或降低 LIMIT。");
     }
-    sql.push_str(&format!(" LIMIT {}", v.limit));
+    if !v.count && !v.explain {
+        append_tie_breakers(&mut sql, v, pk, pg)?;
+    }
+    sql.push_str(&range.clause(limit));
     if v.explain {
         sql.insert_str(
             0,
@@ -1864,7 +1881,7 @@ fn prepare(
             },
         );
     }
-    data.size = v.limit;
+    data.size = limit;
     Ok((sql, data))
 }
 
@@ -1875,6 +1892,7 @@ impl Link {
                 self.preview(v.table.clone(), Window::first(v.limit), Some(&v))
                     .await
             }
+            Plan::Diagnostic(d) => self.diagnostic(d).await,
             Plan::Report(r) => self.report(*r).await,
             Plan::Numbers(values) => {
                 if !(1..=100).contains(&values.len()) {
@@ -2461,6 +2479,7 @@ mod tests {
             columns: vec!["id".into()],
             order: Some(("x\";--".into(), true)),
             limit: 4,
+            range: query::read::Range::fixed(4),
         };
         let build = |q: &Select| prepare(&t, cols.clone(), true, &[], &Window::first(4), Some(q));
         let (sql, data) = build(&v)?;

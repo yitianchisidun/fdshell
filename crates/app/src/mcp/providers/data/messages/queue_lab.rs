@@ -135,6 +135,18 @@ async fn plaintext_rabbit_round_trip() -> Check {
     p.mcp_read_only = false;
     let published = run(&p, Kind::RabbitPublish, send).await?;
     assert_eq!(published.len(), 1);
+    let missing = format!("{name}-missing");
+    assert!(!queues.iter().any(|q| q["Name"] == missing));
+    let publish = registered(Kind::RabbitPublish)?;
+    let args = json!({"exchange":"","target":missing,"payload":"synthetic unroutable"});
+    let line = publish.arguments(&args).ok_or(publish.name)?;
+    assert!(publish.permitted(&p, &line));
+    assert!(
+        publish
+            .execute(p.clone(), &line)
+            .await
+            .is_err_and(|e| e.starts_with("UNROUTABLE:"))
+    );
     let received = run(&p, Kind::RabbitRequeue, get).await?;
     assert_eq!(received.len(), 1);
     assert_eq!(received[0]["Name"], name);

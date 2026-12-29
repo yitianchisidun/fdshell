@@ -2680,15 +2680,87 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "キーストアのパスワードを入力してください。",
             "Enter the keystore password.",
         ],
-        "未选择数据库，仅可查看元数据。" => [
-            "未選擇資料庫，僅可檢視中繼資料。",
-            "データベース未選択のため、メタデータのみ参照できます。",
-            "Choose a database to access table data.",
+        "当前账号无权访问此数据库，请检查 CONNECT 权限。" => [
+            "目前帳號無權存取此資料庫，請檢查 CONNECT 權限。",
+            "このアカウントはこのデータベースにアクセスできません。CONNECT 権限を確認してください。",
+            "This account cannot access this database. Check its CONNECT privilege.",
         ],
-        "未选择模式，仅可查看元数据。" => [
-            "未選擇綱要，僅可檢視中繼資料。",
-            "スキーマ未選択のため、メタデータのみ参照できます。",
-            "Choose a schema to access table data.",
+        "请重新执行查询以刷新结果。" => [
+            "請重新執行查詢以重新整理結果。",
+            "結果を更新するにはクエリを再実行してください。",
+            "Run the query again to refresh the results.",
+        ],
+        "当前查询未通过本地校验。请检查支持的 SELECT 语法、模式名和已加载的表名。" => {
+            [
+                "目前查詢未通過本機驗證。請檢查支援的 SELECT 語法、綱要名稱及已載入的資料表名稱。",
+                "クエリのローカル検証に失敗しました。サポートされる SELECT 構文、スキーマ名、読み込み済みのテーブル名を確認してください。",
+                "Local validation failed. Check supported SELECT syntax, schema names and loaded table names.",
+            ]
+        }
+        "页码超出 SQL 指定的行数范围。" => [
+            "頁碼超出 SQL 指定的列數範圍。",
+            "ページ番号が SQL で指定した行数の範囲を超えています。",
+            "The page exceeds the SQL row limit.",
+        ],
+        "该结果只有一页。" => [
+            "此結果只有一頁。",
+            "この結果は 1 ページのみです。",
+            "This result has only one page.",
+        ],
+        "达梦账号无权读取此对象。" => [
+            "達夢帳號無權讀取此物件。",
+            "この DM アカウントにはオブジェクトを読み取る権限がありません。",
+            "The DM account cannot read this object.",
+        ],
+        "达梦无法解析该语句，请检查版本与语法。" => [
+            "達夢無法解析該陳述式，請檢查版本與語法。",
+            "DM が文を解析できません。バージョンと構文を確認してください。",
+            "DM could not parse the statement. Check the server version and syntax.",
+        ],
+        "找不到查询字段，请检查名称或刷新表结构。" => [
+            "找不到查詢欄位，請檢查名稱或重新整理資料表結構。",
+            "列名を確認するか、テーブル定義を更新してください。",
+            "Column not found. Check the name or refresh the table definition.",
+        ],
+        "停止获取" => ["停止取得", "取得を停止", "Stop loading"],
+        "客户端可看到已开放的连接名称和环境，请勿在名称中填写密钥。" => {
+            [
+                "用戶端可看到已開放的連線名稱和環境，請勿在名稱中填寫密鑰。",
+                "クライアントに公開した接続の名前と環境が表示されます。名前に秘密情報を含めないでください。",
+                "Clients can see the names and environments of enabled connections. Keep secrets out of names.",
+            ]
+        }
+        "全部可访问的数据库" => [
+            "全部可存取的資料庫",
+            "アクセス可能な全データベース",
+            "All accessible databases",
+        ],
+        "全部可访问的模式" => [
+            "全部可存取的綱要",
+            "アクセス可能な全スキーマ",
+            "All accessible schemas",
+        ],
+        "仅限此模式" => ["僅限此綱要", "このスキーマのみ", "Only this schema"],
+        "仅限此数据库" => ["僅限此資料庫", "このデータベースのみ", "Only this database"],
+        "连接目标已更改，请重新设置 MCP 权限。" => [
+            "連線目標已變更，請重新設定 MCP 權限。",
+            "接続先が変わりました。MCP 権限を再設定してください。",
+            "Connection target changed. Set MCP permissions again.",
+        ],
+        "留空允许访问全部有权限的模式，填写后仅限该模式。" => [
+            "留空允許存取所有有權限的綱要，填寫後僅限該綱要。",
+            "空欄ならアクセス可能な全スキーマ、指定するとそのスキーマのみに制限します。",
+            "Leave blank for all accessible schemas, or enter one to restrict access.",
+        ],
+        "留空允许访问全部有权限的数据库，填写后仅限该库。" => [
+            "留空允許存取所有有權限的資料庫，填寫後僅限該庫。",
+            "空欄ならアクセス可能な全データベース、指定するとそのデータベースのみに制限します。",
+            "Leave blank for all accessible databases, or enter one to restrict access.",
+        ],
+        "没有可用目标，可手动填写。" => [
+            "沒有可用目標，可手動填寫。",
+            "対象がありません。手動で入力できます。",
+            "No targets listed. You can enter a name.",
         ],
         "证书 SAN 须匹配主机，密钥库需包含 ca。" => [
             "憑證 SAN 須符合主機，金鑰庫需包含 ca。",
@@ -2717,11 +2789,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "MCP 資料庫（選填）",
             "MCP データベース（任意）",
             "MCP database (optional)",
-        ],
-        "留空仅允许 MCP 查看元数据" => [
-            "留空僅允許 MCP 查看中繼資料",
-            "空欄なら MCP はメタデータのみ参照",
-            "Leave blank for metadata only",
         ],
         "消息队列" => ["訊息佇列", "メッセージキュー", "Message queues"],
         "消费组" => ["消費群組", "コンシューマーグループ", "Consumer groups"],
@@ -3276,6 +3343,36 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "僅可編輯擁有者可讀寫且無特殊權限位的一般檔案。",
             "所有者が読み書きでき、特殊権限のない通常ファイルのみ編集可能です。",
             "Editing requires owner read/write bits and no special mode bits.",
+        ],
+        "开头" => ["開頭", "先頭", "Start"],
+        "末尾" => ["末尾", "末尾", "End"],
+        "读取失败" => ["讀取失敗", "読み取り失敗", "Read failed"],
+        "查看日志" => ["檢視日誌", "ログを表示", "View log"],
+        "持续读取日志末尾，向上滚动时暂停" => [
+            "持續讀取日誌末尾，向上捲動時暫停",
+            "ログの末尾を追跡します。上にスクロールすると一時停止します。",
+            "Follow the end of the log. Scroll up to pause.",
+        ],
+        "日志正在轮转，等待新文件。" => [
+            "日誌正在輪替，等待新檔案。",
+            "ログのローテーション中です。新しいファイルを待っています。",
+            "Waiting for the rotated log.",
+        ],
+        "日志已截断，已读取新内容。" => [
+            "日誌已截斷，已讀取新內容。",
+            "ログが切り詰められました。新しい内容を表示しています。",
+            "The log was truncated. Showing the new contents.",
+        ],
+        "日志已更换或权限已变化，请刷新目录后重新打开。" => [
+            "日誌已更換或權限已變更，請重新整理目錄後重新開啟。",
+            "ログまたは権限が変更されました。ディレクトリを更新して開き直してください。",
+            "The log or its permissions changed. Refresh the folder and reopen the log.",
+        ],
+        "在当前页查找" => ["在目前頁面尋找", "このページ内を検索", "Find on this page"],
+        "控制字符已过滤" => [
+            "控制字元已過濾",
+            "制御文字を除去",
+            "Control characters filtered",
         ],
         "只读查看" => ["唯讀檢視", "読み取り専用で表示", "View read-only"],
         "保存文件" => ["儲存檔案", "ファイルを保存", "Save file"],
