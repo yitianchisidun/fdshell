@@ -286,7 +286,7 @@ fn redis_service_views() -> TestResult {
         }
         screen.step(&format!("{verb} <key>"), |ui| draw(&mut app, ui))?;
         screen.step(&format!("={key}"), |ui| draw(&mut app, ui))?;
-        screen.step(l("执行"), |ui| draw(&mut app, ui))?;
+        screen.step("@mqtt-play", |ui| draw(&mut app, ui))?;
         let start = Instant::now();
         while app.consoles[&p.id].busy() {
             app.poll_consoles(&screen.ctx);
@@ -308,7 +308,7 @@ fn redis_service_views() -> TestResult {
     for cmd in [
         "#redis-deadline",
         &format!("=DEL {key}"),
-        l("执行"),
+        "@mqtt-play",
         "#redis-denied",
     ] {
         screen.step(cmd, |ui| draw(&mut app, ui))?;
@@ -319,10 +319,79 @@ fn redis_service_views() -> TestResult {
             .block_on(redis::cmd("XLEN").arg(&key).query_async::<u64>(c))?,
         1
     );
-    for cmd in ["=HELP", l("执行"), "#redis-help", l("清空屏幕")] {
+    for cmd in ["=HELP", "@mqtt-play", "#redis-help", "@clear"] {
         screen.step(cmd, |ui| draw(&mut app, ui))?;
     }
     assert!(app.consoles[&p.id].lines.is_empty());
+    // No stored password. Exercise real keyboard submission, authentication
+    // recovery, selection of a history item and focus on an empty grid cell.
+    app.close_console(p.id);
+    app.book.profiles[0].set_password("")?;
+    app.open_console(p.id);
+    let key_press = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let enter = || key_press(egui::Key::Enter, egui::Modifiers::NONE);
+    let ctx = screen.ctx.clone();
+    let poll = |app: &mut crate::Desktop| {
+        let start = Instant::now();
+        while app.consoles[&p.id].busy() {
+            app.poll_consoles(&ctx);
+            assert!(start.elapsed() < Duration::from_secs(8));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    screen.step("=PING", |ui| draw(&mut app, ui))?;
+    screen.render(vec![enter()], &mut |ui| draw(&mut app, ui), None)?;
+    poll(&mut app);
+    assert!(app.consoles[&p.id].password_open);
+    screen.step("", |ui| draw(&mut app, ui))?;
+    screen.render(
+        vec![egui::Event::Text(secret.to_string())],
+        &mut |ui| draw(&mut app, ui),
+        None,
+    )?;
+    assert_eq!(app.consoles[&p.id].text.as_str(), "PING");
+    assert!(!app.consoles[&p.id].password.is_empty());
+    screen.render(vec![enter()], &mut |ui| draw(&mut app, ui), None)?;
+    assert!(!app.consoles[&p.id].busy());
+    screen.render(vec![enter()], &mut |ui| draw(&mut app, ui), None)?;
+    poll(&mut app);
+    let console = &app.consoles[&p.id];
+    assert_eq!(console.error, None);
+    assert!(console.password.is_empty() && !console.password_open);
+    assert_eq!(console.lines.len(), 1);
+    assert_eq!(console.lines[0].command.as_str(), "PING");
+    assert_eq!(console.lines[0].reply.as_str(), "PONG");
+    screen.step("", |ui| draw(&mut app, ui))?;
+    screen.ctx.memory_mut(|m| m.stop_text_input());
+    screen.click_at(egui::pos2(370., 510.), egui::PointerButton::Primary, |ui| {
+        draw(&mut app, ui)
+    })?;
+    screen.step("=GET draft", |ui| draw(&mut app, ui))?;
+    assert_eq!(app.consoles[&p.id].text.as_str(), "GET draft");
+    for (key, text) in [
+        (egui::Key::ArrowUp, "PING"),
+        (egui::Key::ArrowDown, "GET draft"),
+    ] {
+        screen.render(
+            vec![key_press(key, egui::Modifiers::NONE)],
+            &mut |ui| draw(&mut app, ui),
+            None,
+        )?;
+        assert_eq!(app.consoles[&p.id].text.as_str(), text);
+    }
+    screen.render(
+        vec![key_press(egui::Key::L, egui::Modifiers::CTRL)],
+        &mut |ui| draw(&mut app, ui),
+        None,
+    )?;
+    assert!(app.consoles[&p.id].lines.is_empty());
+    assert_eq!(app.consoles[&p.id].text.as_str(), "GET draft");
     app.close_console(p.id);
     assert_eq!(
         app.runtime

@@ -17,7 +17,7 @@ pwsh -NoProfile -File scripts/check.ps1 -Installer
 
 ## 交付
 
-公开发布一个完整的 Windows x64 MSI。内部需要免安装验证时，使用 scripts/build_portable.py 生成同组件的本地归档。生成前在发布构建中使用编译器路径映射移除本机目录。确认版本、许可、包内文件、可执行文件摘要和更新接口对应。发布前重走安装、原位升级、启动及检查更新。
+公开发布一个完整的 Windows x64 MSI。使用 `scripts/check.ps1 -Installer` 构建，脚本映射工作区、Cargo 依赖和输出目录，打包前检查主程序、MCP 和升级助手的本地路径。内部需要免安装验证时，使用 `scripts/build_portable.py --exe <发布程序路径>` 生成同组件的本地归档。确认版本、许可、包内文件、可执行文件摘要和更新接口对应。发布前重走安装、原位升级、启动及检查更新。
 
 完整验证步骤见[验收清单](05-verification.md)。更改主题、指令或资源后分别运行 `sync_design.py`、`sync_commands.py` 或 `sync_brand.py` 并核对生成差异。
 

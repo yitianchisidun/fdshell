@@ -1,4 +1,5 @@
 //! Shared sidebar actions and local preferences. History stores no input or response bodies.
+mod appearance;
 use super::{Desktop, Language, localize as l, motion, option, primary, search_box};
 use crate::model::{Book, MonoFont};
 use crate::ui::theme::Caption as _;
@@ -6,6 +7,7 @@ use eframe::egui::{self, Align, Context, Frame, Layout, Ui, vec2};
 
 #[derive(Default)]
 pub(super) struct Settings {
+    reading: appearance::Draft,
     pub(super) keys: super::shortcuts::Editor,
     query: String,
     pub(super) section: usize,
@@ -20,6 +22,7 @@ pub(super) struct Settings {
 }
 #[derive(Default)]
 pub(crate) struct ShellState {
+    wallpaper: super::theme::reading::Cache,
     pub(crate) updates: super::updates::Updates,
     pub(crate) restore_bounds: Option<(egui::Pos2, egui::Vec2)>,
     pub(crate) startup: Option<super::theme::Reveal>,
@@ -61,17 +64,7 @@ impl Desktop {
         if self.shell.pending_glass.is_some() || self.committing || self.saving.is_some() {
             return Gate::Blocked(l("正在保存，请稍候。").into());
         }
-        if d.glass_enabled != self.glass_choice()
-            || d.keys.recording()
-            || d.keys.save() != self.book.shortcuts
-            || d.dark != self.book.dark
-            || d.language != self.language
-            || d.reduce != self.book.reduce_motion
-            || d.hide_latency != self.book.hide_latency
-            || d.ssh_idle_minutes != self.book.ssh_idle_minutes()
-            || d.auto_updates == self.book.disable_updates
-            || d.mono_font != self.book.mono_font
-        {
+        if self.draft_changed(d) {
             return Gate::Blocked(l("设置尚未保存，请先应用或取消修改。").into());
         }
         if self
@@ -118,6 +111,19 @@ impl Desktop {
             Gate::Disconnect { clients, workspace }
         }
     }
+    fn draft_changed(&self, d: &Settings) -> bool {
+        d.reading.value != self.book.reading
+            || d.glass_enabled != self.glass_choice()
+            || d.keys.recording()
+            || d.keys.save() != self.book.shortcuts
+            || d.dark != self.book.dark
+            || d.language != self.language
+            || d.reduce != self.book.reduce_motion
+            || d.hide_latency != self.book.hide_latency
+            || d.ssh_idle_minutes != self.book.ssh_idle_minutes()
+            || d.auto_updates == self.book.disable_updates
+            || d.mono_font != self.book.mono_font
+    }
     fn glass_choice(&self) -> bool {
         self.shell
             .pending_glass
@@ -159,6 +165,12 @@ impl Desktop {
     pub(super) fn show_settings(&mut self) {
         self.shell.updates.reset_confirmation();
         self.shell.settings = Some(Settings {
+            reading: appearance::Draft::new(self.book.reading.clone()),
+            section: if self.shell.updates.progress().is_some() {
+                VERSION_SECTION
+            } else {
+                0
+            },
             language: self.language,
             keys: super::shortcuts::Editor::load(&self.book.shortcuts),
             dark: self.book.dark,
@@ -184,6 +196,19 @@ impl Desktop {
         self.save_preferences(ctx, book);
     }
     pub(super) fn appearance(&mut self, ctx: &Context) {
+        // Keep the draft texture on screen until the preference save resolves.
+        // Reverting to the previous path here would discard and decode it again.
+        if let Some(d) = self.shell.settings.as_mut() {
+            d.reading.receive(&mut self.shell.wallpaper);
+            if let Some(picker) = &mut d.reading.palette {
+                picker.sync_drag(ctx);
+            }
+            self.shell
+                .wallpaper
+                .sync(ctx, &d.reading.value, d.reading.palette.as_ref());
+        } else if !self.shell.prefs_save {
+            self.shell.wallpaper.sync(ctx, &self.book.reading, None);
+        }
         if self
             .shell
             .mono_font
@@ -193,7 +218,12 @@ impl Desktop {
             let fonts = crate::desktop_fonts();
             crate::apply_mono(ctx, fonts, self.book.mono_font);
         }
-        let theme = match self.book.dark {
+        let theme = match self
+            .shell
+            .settings
+            .as_ref()
+            .map_or(self.book.dark, |d| d.dark)
+        {
             Some(true) => egui::ThemePreference::Dark,
             Some(false) => egui::ThemePreference::Light,
             None => egui::ThemePreference::System,
@@ -232,6 +262,7 @@ impl Desktop {
     }
     pub(super) fn bottom_tools(&mut self, ui: &mut Ui) {
         let update = self.shell.updates.announcement().is_some();
+        let progress = self.shell.updates.progress();
         let (r, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), 23.), egui::Sense::click());
         super::icon_background(
@@ -258,7 +289,7 @@ impl Desktop {
         ));
         if t < 0.01 {
             if update {
-                update_mark(ui, c + vec2(22., 0.));
+                update_status(ui, c + vec2(39., 0.), progress);
             }
             return;
         }
@@ -289,7 +320,12 @@ impl Desktop {
                 "",
             );
             if let Some(version) = self.shell.updates.announcement() {
-                update_mark(ui, settings.rect.right_center() - vec2(18., 0.));
+                update_status(
+                    ui,
+                    settings.rect.right_center()
+                        - vec2(if progress.is_some() { 30. } else { 18. }, 0.),
+                    progress,
+                );
                 let hint = format!("{}  v{version}", l("可用更新"));
                 settings.widget_info(|| {
                     egui::WidgetInfo::labeled(
@@ -370,7 +406,12 @@ impl Desktop {
                                 d.keys.stop();
                             }
                             ui.add_space(12.);
-                            section_menu(ui, &mut d, self.shell.updates.announcement().is_some());
+                            section_menu(
+                                ui,
+                                &mut d,
+                                self.shell.updates.announcement().is_some(),
+                                self.shell.updates.progress(),
+                            );
                         });
                     });
                 Frame::new().inner_margin(1).show(ui, |ui| {
@@ -394,27 +435,51 @@ impl Desktop {
                 ui.add_space(10.);
                 apply = ui
                     .add_enabled_ui(
-                        self.saving.is_none() && self.vault.is_some() && !d.keys.recording(),
+                        self.saving.is_none()
+                            && self.vault.is_some()
+                            && !d.keys.recording()
+                            && (d.reading.value.wallpaper.is_none()
+                                || d.reading.value.wallpaper == self.book.reading.wallpaper
+                                || (!self.shell.wallpaper.failed()
+                                    && !self.shell.wallpaper.loading())),
                         |ui| primary(ui, l("应用")),
                     )
                     .inner;
-                close |= super::secondary(ui, l("取消"));
+                if self.shell.updates.progress().is_some()
+                    && d.section == VERSION_SECTION
+                    && !self.draft_changed(&d)
+                {
+                    close |= super::secondary(ui, l("后台下载"));
+                } else {
+                    close |= super::secondary(ui, l("取消"));
+                }
+                if d.section == READING_SECTION
+                    && d.query.trim().is_empty()
+                    && super::secondary(ui, l("恢复本页默认"))
+                {
+                    d.reading = Default::default();
+                    d.dark = None;
+                    d.glass_enabled = false;
+                }
                 if d.section == 0
                     && d.query.trim().is_empty()
                     && super::secondary(ui, l("恢复本页默认"))
                 {
                     d.language = Language::System;
-                    d.dark = None;
                     d.reduce = false;
-                    d.glass_enabled = false;
                     d.mono_font = MonoFont::default();
                     d.hide_latency = false;
                     d.ssh_idle_minutes = crate::model::Book::SSH_IDLE_DEFAULT;
                 }
             });
         });
-        if apply {
+        let picking = d.reading.palette.is_some() || d.reading.crop.is_some();
+        if picking {
+            d.reading.edit(ctx);
+        }
+        if apply && !picking {
             let mut book = self.book.clone();
+            book.reading = d.reading.value;
             book.dark = d.dark;
             book.language = d.language;
             book.shortcuts = d.keys.save();
@@ -428,7 +493,7 @@ impl Desktop {
             book.disable_updates = !d.auto_updates;
             book.set_ssh_idle_minutes(d.ssh_idle_minutes);
             self.save_preferences(ctx, book);
-        } else if !close && !super::theme::cancel_edit(&response) {
+        } else if picking || (!close && !super::theme::cancel_edit(&response)) {
             self.shell.settings = Some(d);
         }
     }
@@ -451,27 +516,63 @@ fn update_mark(ui: &Ui, center: egui::Pos2) {
     );
 }
 
-fn section_menu(ui: &mut Ui, d: &mut Settings, update: bool) {
+fn update_status(ui: &Ui, center: egui::Pos2, progress: Option<u8>) {
+    let Some(percent) = progress else {
+        return update_mark(ui, center);
+    };
+    let r = egui::Rect::from_center_size(center, vec2(46., 24.));
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let ink = super::theme::colors(ui).primary;
+    let p = ui.painter();
+    p.rect_filled(r, 12., ink.gamma_multiply(0.10));
+    p.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        if percent == 100 {
+            l("校验中").to_owned()
+        } else {
+            format!("{percent}%")
+        },
+        egui::FontId::proportional(12.),
+        ink,
+    );
+    if ui.input(|i| i.viewport().minimized != Some(true)) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(400));
+    }
+}
+
+fn section_menu(ui: &mut Ui, d: &mut Settings, update: bool, progress: Option<u8>) {
     let slide = super::theme::Slide::new(ui, ui.id().with("settings-sections"));
-    let rows = SECTIONS.map(|name| {
+    let order = [0, READING_SECTION, 1, 2, VERSION_SECTION];
+    let rows = order.map(|idx| {
+        let name = SECTIONS[idx];
         let selected = d.query.is_empty() && SECTIONS.get(d.section) == Some(&name);
         super::styled_row(ui, "", l(name), selected, 34., super::RowStyle::Section, "")
     });
-    let selected = d.query.is_empty().then_some(d.section);
+    let selected = d
+        .query
+        .is_empty()
+        .then(|| order.iter().position(|i| *i == d.section))
+        .flatten();
     if let Some(i) = slide.sections(ui, &rows, selected) {
         d.keys.stop();
-        d.section = i;
+        d.section = order[i];
         d.query.clear();
     }
     if update {
-        update_mark(
+        update_status(
             ui,
-            rows[VERSION_SECTION].rect.right_center() - vec2(18., 0.),
+            rows[4].rect.right_center() - vec2(if progress.is_some() { 30. } else { 18. }, 0.),
+            progress,
         );
     }
 }
 
-const SECTIONS: [&str; 4] = ["通用", "快捷键", "MCP 与 Agent", "版本信息"];
+const READING_SECTION: usize = 4;
+const SECTIONS: [&str; 5] = ["通用", "快捷键", "MCP 与 Agent", "版本信息", "外观"];
 fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
     ui.spacing_mut().interact_size.y = super::theme::CONTROL;
     let query = d.query.trim().to_lowercase();
@@ -481,10 +582,8 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
         && [
             "通用",
             "语言",
-            "外观",
             "等宽字体",
             "启用动画",
-            "液态玻璃",
             "显示连接延迟",
             "SSH 空闲断开",
         ]
@@ -505,33 +604,6 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
                         }
                     });
             });
-        }
-        if matches("通用") || matches("外观") {
-            setting(ui, "外观", |ui| {
-                let text = |v: Option<bool>| {
-                    l(match v {
-                        None => "跟随系统",
-                        Some(true) => "深色",
-                        Some(false) => "浅色",
-                    })
-                };
-                crate::ui::theme::combo("appearance")
-                    .width(128_f32.min(ui.available_width()))
-                    .selected_text(text(d.dark))
-                    .show_ui(ui, |ui| {
-                        for v in [None, Some(false), Some(true)] {
-                            crate::ui::theme::choice(ui, &mut d.dark, v, text(v));
-                        }
-                    });
-            });
-        }
-        if matches("通用") || matches("液态玻璃") || matches("外观") {
-            let before = d.glass_enabled;
-            option(ui, l("液态玻璃"), &mut d.glass_enabled);
-            if before != d.glass_enabled {
-                app.remember_glass(ui.ctx(), d.glass_enabled);
-            }
-            ui.separator();
         }
         if matches("通用") || matches("启用动画") {
             let mut enabled = !d.reduce;
@@ -610,6 +682,39 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
     } else {
         app.shell.updates.reset_confirmation();
     }
+    if (d.section == READING_SECTION || !query.is_empty())
+        && [
+            "外观",
+            "条纹颜色",
+            "液态玻璃",
+            "跟随系统",
+            "浅色",
+            "深色",
+            "单数行",
+            "双数行",
+            "裁切",
+            "增强文字对比度",
+            "交替行条纹",
+            "壁纸",
+            "仅工作区",
+            "整个应用",
+            "背景图片",
+            "不透明度",
+            "模糊",
+            "SSH",
+            "Docker",
+        ]
+        .into_iter()
+        .any(matches)
+    {
+        found = true;
+        let before = d.glass_enabled;
+        d.reading
+            .show(ui, &app.shell.wallpaper, &mut d.dark, &mut d.glass_enabled);
+        if before != d.glass_enabled {
+            app.remember_glass(ui.ctx(), d.glass_enabled);
+        }
+    }
     if d.section == 1 || !query.is_empty() {
         found |= d.keys.show(ui, &query);
     }
@@ -646,7 +751,7 @@ fn section_drag_previews_and_only_commits_inside() {
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.spacing_mut().item_spacing.y = 1.;
-                        section_menu(ui, &mut draft, true);
+                        section_menu(ui, &mut draft, true, None);
                     });
                 },
             );
@@ -660,12 +765,13 @@ fn section_drag_previews_and_only_commits_inside() {
         };
         render(vec![]);
         for (y, dest, old, new) in [
-            (23., 95., 0, 2),
-            (95., 125., 2, 3),
-            (125., 95., 3, 2),
-            (95., 155., 2, 2),
-            (95., 59., 2, 1),
-            (23., 23., 1, 0),
+            (23., 95., 0, 1),
+            (95., 125., 1, 2),
+            (125., 95., 2, 1),
+            (95., 159., 1, 3),
+            (159., 189., 3, 3),
+            (159., 59., 3, 4),
+            (23., 23., 4, 0),
         ] {
             let start = pos2(63., y);
             let end = pos2(63., dest);

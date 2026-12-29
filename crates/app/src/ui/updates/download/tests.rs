@@ -89,7 +89,17 @@ fn live_progress() -> Result<(), Box<dyn std::error::Error>> {
     };
     let cache = PathBuf::from(std::env::var("LOCALAPPDATA")?).join("fdshell/updates");
     assert!(!cache.exists(), "use a new isolated cache");
-    let job = Download::new(&release);
+    let job = Arc::new(Download::new(&release));
+    let ctx = scene();
+    let mut app = crate::Desktop::from_book(
+        Builder::new_current_thread().enable_all().build()?,
+        &ctx,
+        None,
+        Default::default(),
+        String::new(),
+    );
+    app.shell.updates.download = Some(job.clone());
+    app.show_settings();
     let rt = Builder::new_current_thread().enable_all().build()?;
     let reply = rt.block_on(async {
         let mut last = 0;
@@ -102,6 +112,9 @@ fn live_progress() -> Result<(), Box<dyn std::error::Error>> {
                 answer = &mut transfer => {
                     println!("intermediate samples {samples}");
                     assert!(samples>0);
+                    app.show_settings();
+                    assert!(app.shell.updates.download.as_ref().is_some_and(|active|Arc::ptr_eq(active,&job)));
+                    assert_eq!(app.shell.updates.progress(),Some(100));
                     break answer;
                 }
                 _ = timer.tick() => {
@@ -109,6 +122,13 @@ fn live_progress() -> Result<(), Box<dyn std::error::Error>> {
                     assert!(last <= n && n <= release.size);
                     if n>last && n<release.size {
                         samples+=1;
+                        if samples==1 { app.shell.settings=None; println!("settings closed at {n}"); }
+                        if samples==3 {
+                            app.show_settings();
+                            assert_eq!(app.shell.settings.as_ref().map(|d|d.section),Some(3));
+                            println!("reopened at {n}");
+                            app.shell.settings=None;
+                        }
                         if samples%10 == 1 {println!("received {n} / {}", release.size);}
                     }
                     last=n;
@@ -186,5 +206,60 @@ fn download_layout() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Language::System.activate();
+    Ok(())
+}
+
+#[test]
+fn background_reading_progress_survives_settings_close() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::ui::{
+        ops_lab::{click, frame},
+        theme,
+    };
+    let ctx = scene();
+    theme::reduce_motion(&ctx, true);
+    let mut app = crate::Desktop::from_book(
+        Builder::new_current_thread().enable_all().build()?,
+        &ctx,
+        None,
+        Default::default(),
+        String::new(),
+    );
+    let release = fixture(100);
+    let job = Arc::new(Download::new(&release));
+    job.received.store(26, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    app.shell.updates = Updates {
+        available: Some(release),
+        pending: Some(rx),
+        download: Some(job.clone()),
+        ..Default::default()
+    };
+    app.show_settings();
+    click(&ctx, l("后台下载"), |ui| app.preferences(ui.ctx()))?;
+    assert!(app.shell.settings.is_none());
+    job.received.store(62, Ordering::Relaxed);
+    let out = frame(&ctx, vec![], |ui| {
+        ui.set_width(244.);
+        app.bottom_tools(ui);
+    });
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="62%"))
+    );
+    app.show_settings();
+    assert_eq!(app.shell.settings.as_ref().map(|d| d.section), Some(3));
+    app.shell.updates.start(&app.runtime, &ctx, true);
+    assert!(
+        app.shell
+            .updates
+            .download
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &job))
+    );
+    assert!(tx.send(Err("下载未完成，请检查网络和磁盘空间")).is_ok());
+    app.shell.updates.poll(&app.runtime, &ctx, false);
+    assert_eq!(app.shell.updates.progress(), None);
+    assert!(!app.shell.updates.ready());
     Ok(())
 }

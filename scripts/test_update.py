@@ -41,7 +41,8 @@ def run():
         try:
             for version in old, new:
                 build_installer.VERSION = version
-                subprocess.run(["rustc", "--edition=2024", ROOT / "scripts/update_fixture.rs", "-o", dummy],
+                subprocess.run(["rustc", "--edition=2024", f"--remap-path-prefix={ROOT}=/fdshell",
+                                ROOT / "scripts/update_fixture.rs", "-o", dummy],
                                env={**os.environ, "TEST_VERSION": version}, check=True, timeout=60)
                 shutil.copyfile(dummy, root / "fdshell-mcp.exe")
                 packages[version] = build_installer.build(wix, root / version, family, executable=dummy)

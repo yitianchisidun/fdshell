@@ -39,6 +39,22 @@ fn module_strips_capture() -> Result<(), Box<dyn std::error::Error>> {
         });
         theme::glass::set_enabled(&ctx, true);
         let mut cap = Capture::new(&rt, &ctx)?;
+        let mut paper = theme::reading::Cache::default();
+        let prefs = crate::model::Reading {
+            wallpaper: std::env::var_os("FDSHELL_STRIP_WALLPAPER").map(Into::into),
+            opacity: 100,
+            ..Default::default()
+        };
+        if prefs.wallpaper.is_some() {
+            for _ in 0..200 {
+                paper.sync(&ctx, &prefs, None);
+                if !paper.loading() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(!paper.loading() && !paper.failed());
+        }
         let mut clock = 0.;
         for &(name, width, names, kind) in cases.values().flatten() {
             if std::env::var("FDSHELL_STRIP").is_ok_and(|selected| selected != name) {
@@ -80,7 +96,15 @@ fn module_strips_capture() -> Result<(), Box<dyn std::error::Error>> {
                     .or_default()
                     .native_pixels_per_point = Some(2.);
                 let out = ctx.run(raw, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut frame = egui::Frame::central_panel(&ctx.style());
+                    if prefs.wallpaper.is_some() {
+                        assert!(theme::reading::backdrop(
+                            ctx,
+                            theme::reading::Layer::Workspace
+                        ));
+                        frame.fill = egui::Color32::TRANSPARENT;
+                    }
+                    egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
                         ui.push_id(name, |ui| {
                             strip(ui, &labels, kind == "preset", &mut current)
                         });

@@ -7,7 +7,7 @@ import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from build_installer import ROOT, VERSION, verified_runtime
+from build_installer import ROOT, VERSION, verified_runtime, verify_build_paths
 
 
 def sha(path):
@@ -17,6 +17,7 @@ def sha(path):
 
 def package(exe, destination):
     assets = ROOT / "bin"
+    verify_build_paths(exe, exe.with_name("fdshell-mcp.exe"))
     tools = {name: assets / name for name in
              ("docker.exe", "docker-buildx.exe", "docker-compose.exe")}
     subprocess.run([sys.executable, str(ROOT / "scripts/docker_tools.py"), "--check"], check=True)

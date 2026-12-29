@@ -84,6 +84,10 @@ impl Download {
         }
     }
 
+    pub(super) fn percent(&self) -> u8 {
+        (100 * self.received.load(Ordering::Relaxed) / self.total.max(1)).min(100) as u8
+    }
+
     pub(super) fn show(&self, ui: &mut Ui) {
         let done = self.received.load(Ordering::Relaxed);
         let total = self.total.max(1);
@@ -119,8 +123,7 @@ impl Download {
             }
         });
         progress_track(ui, fraction, theme::colors(ui).primary, false);
-        // Only the visible settings page samples progress. Finishing a job
-        // always wakes the window, including when settings are closed.
+        // The detailed view samples at 10 Hz. The sidebar uses a slower cadence.
         if ui.is_rect_visible(ui.min_rect()) && !ui.input(|i| i.viewport().minimized == Some(true))
         {
             ui.ctx().request_repaint_after(Duration::from_millis(100));

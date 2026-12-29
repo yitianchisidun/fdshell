@@ -133,6 +133,7 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
             .map_or(0, |r| r.start.saturating_sub(2));
         scroll = scroll.vertical_scroll_offset(start as f32 * h);
     }
+    let stripes = theme::reading_stripes(ui);
     scroll.show_rows(ui, h, view.rows.len(), |ui, range| {
         for j in range {
             let (a, b, changed) = view.rows[j];
@@ -166,9 +167,8 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
                             .vline(rect.left() + 1., rect.y_range(), (2., color));
                     }
                 }
-                if !changed && j % 2 == 1 {
-                    ui.painter()
-                        .rect_filled(rect, 0., theme::reading_stripe(ui));
+                if !changed && stripes[j % 2] != egui::Color32::TRANSPARENT {
+                    ui.painter().rect_filled(rect, 0., stripes[j % 2]);
                 }
                 if let Some(i) = line {
                     let content = view.line(draft, local, i);

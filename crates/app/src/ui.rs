@@ -426,6 +426,14 @@ impl eframe::App for Desktop {
         {
             self.layout.observe(ctx);
         }
+        let global = theme::reading::backdrop(ctx, theme::reading::Layer::Window);
+        let mut frame = egui::Frame::side_top_panel(&ctx.style());
+        let mut central = egui::Frame::central_panel(&ctx.style());
+        let mut side = theme::palette(ctx.style().visuals.dark_mode).side;
+        if global {
+            frame.fill = Color32::TRANSPARENT;
+            side = side.gamma_multiply(0.46);
+        }
         let nav_limit = (ctx.content_rect().width() * 0.43).clamp(186., 4096.);
         let navigator = egui::SidePanel::left(layout::NAVIGATOR)
             .default_width(self.layout.navigation)
@@ -436,10 +444,12 @@ impl eframe::App for Desktop {
                         top: 4,
                         ..egui::Margin::same(12)
                     })
-                    .fill(theme::palette(ctx.style().visuals.dark_mode).side),
+                    .fill(side),
             )
             .show(ctx, |ui| {
-                theme::sidebar(ui);
+                if !global {
+                    theme::sidebar(ui);
+                }
                 ui.spacing_mut().item_spacing = vec2(7., 4.);
                 theme::pane_body(ui, |ui| {
                     ui.add_enabled_ui(available, |ui| self.sidebar(ui));
@@ -462,7 +472,7 @@ impl eframe::App for Desktop {
             self.shell.tabs.open(tabs::Tab::Audit);
         }
         egui::TopBottomPanel::top("tabs")
-            .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(0))
+            .frame(frame.inner_margin(0))
             .exact_height(44.)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -521,8 +531,11 @@ impl eframe::App for Desktop {
                     });
                 });
         }
+        if global || theme::reading::backdrop(ctx, theme::reading::Layer::Workspace) {
+            central.fill = Color32::TRANSPARENT;
+        }
         egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(
+            .frame(central.inner_margin(
                 if self.active_console.is_some()
                     || self.queries.active.is_some()
                     || (self.directory.is_some() && self.report.is_none())

@@ -1179,6 +1179,11 @@ impl Desktop {
                 ui.id().with(("host_panel", session)),
                 *visible && !folded,
             );
+            let panel_fill = if super::theme::reading::workspace_paper(ui) {
+                egui::Color32::TRANSPARENT
+            } else {
+                ui.visuals().panel_fill
+            };
             let show_panel = |app: &mut Self, ui: &mut Ui| {
                 ui.multiply_opacity(0.3 + 0.7 * open);
                 app.host_monitor(ui, &identity, if parallel { 12 } else { 5 });
@@ -1187,11 +1192,7 @@ impl Desktop {
                 egui::SidePanel::right("ssh_monitor")
                     .resizable(false)
                     .exact_width((width * 0.28).round().clamp(310., 405.))
-                    .frame(
-                        egui::Frame::new()
-                            .inner_margin(1)
-                            .fill(ui.visuals().panel_fill),
-                    )
+                    .frame(egui::Frame::new().inner_margin(1).fill(panel_fill))
                     .show_inside(ui, |ui| show_panel(self, ui));
             }
             let preferred_width = self.layout.files;
@@ -1203,11 +1204,7 @@ impl Desktop {
                     let height = (h * 0.44).min(h - reserve).max(56.);
                     egui::TopBottomPanel::bottom(egui::Id::new(("stacked_status", session)))
                         .exact_height(height)
-                        .frame(
-                            egui::Frame::new()
-                                .inner_margin(1)
-                                .fill(ui.visuals().panel_fill),
-                        )
+                        .frame(egui::Frame::new().inner_margin(1).fill(panel_fill))
                         .show_inside(ui, |ui| show_panel(self, ui));
                 }
                 self.file_browser(ui, &identity, (width >= SIDE_MIN).then_some(fold));
@@ -1287,7 +1284,7 @@ impl Desktop {
                                 bottom: 0,
                                 ..egui::Margin::same(9)
                             })
-                            .fill(ui.visuals().panel_fill),
+                            .fill(panel_fill),
                     )
                     .show_inside(ui, |ui| super::theme::pane_body(ui, tools));
                 let width = pane.response.rect.width();
@@ -2401,12 +2398,18 @@ pub(super) fn paint(
             None,
         );
     }
+    let mut protected_bg = None;
+    let paper = super::theme::reading::workspace_paper(ui);
+    if paper && !plain {
+        painter.rect_filled(painter.clip_rect(), 0., super::theme::colors(ui).bg);
+    }
     if plain {
         // Stripe the viewport, not just the output. A clear screen keeps the
         // same rhythm. Wrapped rows share one band, prompts draw their own.
-        // Opaque sRGB keeps adjacent rows distinct across translucent themes
-        // and compositor blend modes. Application-provided ANSI colours win.
-        let shade = super::theme::reading_stripe(ui);
+        // A wallpaper stays fixed to the viewport, behind all ANSI colors.
+        let shades = super::theme::reading::stripes(ui, paper);
+        protected_bg = super::theme::reading::protected_background(ui, paper, shades);
+        let show_stripes = shades != [egui::Color32::TRANSPARENT; 2];
         let mut stripe = false;
         let clip = painter.clip_rect();
         for (row, (&continues, &prompt)) in wrapped.iter().zip(&prompts).enumerate() {
@@ -2414,7 +2417,8 @@ pub(super) fn paint(
             if top >= clip.bottom() {
                 break;
             }
-            if stripe && !prompt && top + line_height > clip.top() {
+            let shade = shades[usize::from(stripe)];
+            if shade != egui::Color32::TRANSPARENT && !prompt && top + line_height > clip.top() {
                 let band = egui::Rect::from_min_size(
                     egui::pos2(r.left() + 5., top),
                     vec2((r.width() - 7.).max(1.), line_height),
@@ -2428,22 +2432,13 @@ pub(super) fn paint(
         for (row, &prompt) in prompts.iter().enumerate() {
             if prompt {
                 let y = pos(row as u16, 0).y;
-                let ink = Tone::Host.ink(dark);
-                painter.rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::pos2(r.left() + 3., y + 2.),
-                        vec2(2.5, line_height - 4.),
-                    ),
-                    1.,
-                    ink,
-                );
-                painter.rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::pos2(r.left() + 7., y),
-                        vec2((r.width() - 8.).max(1.), line_height),
-                    ),
-                    2.,
-                    ink.gamma_multiply(0.055),
+                super::theme::reading::prompt_band(
+                    &painter,
+                    r,
+                    y,
+                    line_height,
+                    Tone::Host.ink(dark),
+                    show_stripes,
                 );
             }
         }
@@ -2541,8 +2536,14 @@ pub(super) fn paint(
         if mark != 0 {
             fg = console::mark_colors(mark, dark).1;
         }
+        let protected =
+            protected_bg.is_some() && !c.inverse() && c.bgcolor() == vt100::Color::Default;
+        if protected && let Some(guard) = protected_bg {
+            bg = guard;
+        }
         if mark == 0
-            && (c.fgcolor() != vt100::Color::Default
+            && (protected
+                || c.fgcolor() != vt100::Color::Default
                 || c.bgcolor() != vt100::Color::Default
                 || c.inverse()
                 || c.dim())

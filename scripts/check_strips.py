@@ -48,17 +48,42 @@ def inspect(folder, key, mode, width, labels):
                 frame=frames[j], ink=int(counts[i, j]), reference=int(reference[i, 0]))
 
 
+def compare_wallpaper(folder, baseline, mode, width, labels):
+    # The two centre crossings have the same lens geometry in either direction.
+    # Check the actual shader output while ensuring the backdrop really changed.
+    frames, paper = sequence(folder, "wallpaper-scope", mode, width, len(labels))
+    _, clear = sequence(baseline, "wallpaper-scope", mode, width, len(labels))
+    diff = np.abs(paper.astype(np.int16) - clear.astype(np.int16))
+    center = diff.shape[2] // 2
+    radius = width // 4
+    for i in (len(frames) // 4, 3 * len(frames) // 4):
+        lens = int(diff[i, 36:64, center-radius:center+radius].max())
+        outside = int(diff[i, :8].max())
+        print(mode, "frame", frames[i], "lens delta", lens, "backdrop delta", outside)
+        if lens > 2 or outside <= 2:
+            raise ValueError(f"check wallpaper and glass layers in {mode} frame {frames[i]}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("frames", type=Path)
     parser.add_argument("report", type=Path)
     parser.add_argument("--only")
+    parser.add_argument("--baseline", type=Path,
+                        help="Matching captures without wallpaper for wallpaper-scope")
     args = parser.parse_args()
     groups = json.loads(Path(__file__).with_name("selector_cases.json").read_text(encoding="utf-8"))
     records = [inspect(args.frames, key, mode, width, text.split("|"))
                for group in groups.values() for key, width, text, _ in group
                if not args.only or key == args.only
                for mode in ("light", "dark")]
+    if args.baseline:
+        if args.only and args.only != "wallpaper-scope":
+            parser.error("--baseline requires wallpaper-scope")
+        width, labels = next((width, text.split("|")) for group in groups.values()
+                             for key, width, text, _ in group if key == "wallpaper-scope")
+        for mode in ("light", "dark"):
+            compare_wallpaper(args.frames, args.baseline, mode, width, labels)
     if not records:
         raise ValueError("no selectors")
     args.report.write_text(json.dumps(records, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")

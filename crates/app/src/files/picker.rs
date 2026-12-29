@@ -13,6 +13,7 @@ pub(crate) type Selection = oneshot::Receiver<Option<Vec<PathBuf>>>;
 pub(crate) enum Pick {
     Files,
     DockerFile,
+    Wallpaper,
     SaveAs,
     BuildDir,
     Folder,
@@ -29,6 +30,7 @@ impl Pick {
         match self {
             Self::Files => "上传文件",
             Self::DockerFile => "选择文件",
+            Self::Wallpaper => "选择壁纸",
             Self::SaveAs => "导出到新文件",
             Self::BuildDir => "构建目录",
             Self::Folder => "上传文件夹",
@@ -55,6 +57,10 @@ impl Pick {
             .spawn(move || {
                 let dialog = rfd::FileDialog::new().set_title(title);
                 let paths = match self {
+                    Self::Wallpaper => dialog
+                        .add_filter("PNG, JPEG, BMP", &["png", "jpg", "jpeg", "bmp"])
+                        .pick_file()
+                        .map(|p| vec![p]),
                     Self::DmKeystore => dialog
                         .add_filter("DM", &["keystore"])
                         .pick_file()

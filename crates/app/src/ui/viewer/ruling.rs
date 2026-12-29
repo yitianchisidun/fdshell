@@ -8,7 +8,7 @@ pub(in crate::ui) struct Ruling {
     pub left: f32,
     relative: bool,
     painter: Painter,
-    stripe: Color32,
+    stripe: [Color32; 2],
     ink: Color32,
 }
 impl Ruling {
@@ -26,7 +26,7 @@ impl Ruling {
             },
             relative,
             painter: ui.painter_at(frame),
-            stripe: theme::reading_stripe(ui),
+            stripe: theme::reading_stripes(ui),
             ink: palette.muted,
         }
     }
@@ -59,8 +59,8 @@ impl Ruling {
                 pos2(self.frame.left(), top),
                 pos2(self.frame.right(), bottom),
             );
-            if i % 2 == 1 {
-                bands.push(Shape::rect_filled(rect, 0., self.stripe));
+            if self.stripe[i % 2] != Color32::TRANSPARENT {
+                bands.push(Shape::rect_filled(rect, 0., self.stripe[i % 2]));
             }
             if self.left > 10. {
                 let label = if self.relative {

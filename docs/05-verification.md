@@ -2,6 +2,20 @@
 
 `scripts/check.ps1` 检查依赖边界，执行 Go 校验与测试、资源一致性检查、控件清单、命令与语言校验、Rust 格式化、静态检查、工作区测试和发布构建。默认测试不自动访问外部业务服务。
 
+## 0.1.83 外观和后台更新
+
+- 在隔离 Redis 上运行 `scripts/test_service_views.py`，确认命令候选可点击，Enter 只提交一次，临时密码不进入命令区，点击空白处可继续输入，历史与清屏保留草稿，写命令仍被拦截。切换宽窄窗口和 100% 至 200% 缩放，检查提示符、折行与缓存的屏外行不改变条纹顺序。
+
+- 默认外观不应载入任何图片。用 `FDSHELL_READING_SAMPLE` 指向本地示例图可单独预览选图效果。切换工作区和整个应用，确认裁切框随区域宽高变化，滚轮以指针位置缩放，拖动结束后辅助线消失。图片不随安装包分发。
+- 运行 `scripts/test_installer.py --exe <发布程序路径>`，检查个人路径跨块、大小写及宽字符识别，并用隔离产品测试安装和回滚。用 `scripts/test_update.py` 检查取消安装和更新后重启。
+- 将 `FDSHELL_GLASS_PATH` 指向空目录，运行 `cargo test --locked --bin fdshell-app filewindow_capture_rows -- --ignored`。同一编辑窗口依次显示两种自定义行色、关闭全部条纹、恢复默认。检查普通文件、分段编辑与日志，覆盖深浅色主题和 100%、125%、150%、175%、200% 缩放。按行对无文字区域连续 51 个像素分别取三个通道的中位数。
+- 使用隔离的已解锁设置库和示例连接拍摄主窗口。对照无图、仅工作区和整个应用，按相同坐标核对深浅色下侧栏、顶部栏和文件窗口的像素变化。避免禁用态的文字和图标误导评审。逐一检查三种数据库、Redis、MQTT、三种消息队列和 Docker 视图，独立文件窗口用相同位置和相同行号对比。
+- 设定 `FDSHELL_GLASS_PATH` 与 `FDSHELL_STRIP=wallpaper-scope`，运行 `module_strips_capture` 与 `scripts/check_strips.py`。再将 `FDSHELL_STRIP_WALLPAPER` 指向本地样图，改用空输出目录重跑。对有图帧运行检查时附加 `--baseline` 和无图帧目录，验证双向拖动时背景确实发生变化，镜片中心的各颜色通道差异不超过 2 级，同时核对文字与回落状态。
+- 使用黑白棋盘壁纸，将两行的颜色设为黑白，把不透明度调到 100%。检查深浅色、语法高亮与 ANSI 文字。切换到备用屏幕后应保留程序指定的背景。
+
+- 运行 `cargo test --locked --bin fdshell-app reading` 覆盖旧设置、选色、保存和取消、默认色、布局、设置关闭与重复下载。用空目录设置 `FDSHELL_READING_SHOTS`，单独运行 `reading_settings_capture` 并传入 `--ignored`，检查深浅色、玻璃开关、窄窗口、单页取色板、图片裁切及终端画面。
+- 仅在独立的空 `LOCALAPPDATA` 下设置 `FDSHELL_TEST_VERSION`、`FDSHELL_TEST_DIGEST` 和 `FDSHELL_TEST_SIZE`，运行 `live_progress` 并传入 `--ignored --nocapture`。必须取得已公开的 Windows 安装包，关闭和重开设置期间字节数不回退，最终校验匹配。测试不安装下载的文件。
+
 ## 0.1.82 混合输入
 
 - 运行 `mixed_wheel_and_key_events_reach_the_pty_in_order`，在共享终端的同一帧输入向下滚轮、右移和向上滚轮。三组事件必须按顺序到达，不能把相反方向的滚动抵消。普通 Shell 保留本地滚动，Ctrl 加滚轮只改缩放。

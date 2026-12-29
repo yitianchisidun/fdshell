@@ -2,6 +2,11 @@
   "reference.rs": [
     ["library",352,"全部|常用|内置命令|我的笔记","segments"]
   ],
+  "ui/tools/appearance.rs": [
+    ["appearance-mode",290,"浅色|深色|跟随系统","segments"],
+    ["wallpaper-scope",270,"仅工作区|整个应用","segments"],
+    ["wallpaper-layout",420,"填充|适应|拉伸","segments"]
+  ],
   "ui/activity.rs": [
     ["audit",256,"操作记录|在线客户端","segments"]
   ],

@@ -54,7 +54,23 @@ try {
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
-    cargo build --workspace --release --locked
+    # Release diagnostics must not embed the build machine's profile or checkout.
+    # Cargo separates encoded flags with US, so paths containing spaces stay intact.
+    $originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    try {
+        $cargoHome = $env:CARGO_HOME ?? (Join-Path $HOME '.cargo')
+        $flags = if ($null -ne $originalFlags) { $originalFlags -split [char]31 }
+                 else { $env:RUSTFLAGS -split ' ' }
+        $env:CARGO_ENCODED_RUSTFLAGS = @(
+            $flags | Where-Object { $_ }
+            "--remap-path-prefix=$($metadata.workspace_root)=/fdshell"
+            "--remap-path-prefix=$((Resolve-Path -LiteralPath $cargoHome).Path)=/cargo"
+            "--remap-path-prefix=$($metadata.target_directory)=/target"
+        ) -join [char]31
+        cargo build --workspace --release --locked
+    } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags
+    }
     if ($Installer) {
         $exe = Join-Path $metadata.target_directory 'release/fdshell-app.exe'
         python scripts/build_installer.py --wix $Wix --exe $exe @signArgs

@@ -306,7 +306,13 @@ fn background(shape: &Shape, panel: bool) -> Option<Shape> {
         {
             None
         }
-        Shape::Rect(_) | Shape::Circle(_) | Shape::Ellipse(_) if panel => Some(shape.clone()),
+        // A panel transmits the group's fill, not its hairline outline.
+        Shape::Rect(r) if panel => {
+            let mut fill = r.clone();
+            fill.stroke = egui::Stroke::NONE;
+            Some(Shape::Rect(fill))
+        }
+        Shape::Circle(_) | Shape::Ellipse(_) if panel => Some(shape.clone()),
         Shape::Vec(parts)
             if panel && matches!(parts.as_slice(), [Shape::Rect(_), .., Shape::Noop]) =>
         {

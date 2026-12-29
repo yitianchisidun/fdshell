@@ -297,6 +297,9 @@ impl Updates {
             None
         };
         let (tx, rx) = oneshot::channel();
+        if download {
+            self.dismissed.clear();
+        }
         self.download = expected.clone();
         self.status = if download { "" } else { "正在检查…" };
         self.pending = Some(rx);
@@ -334,7 +337,7 @@ impl Updates {
                 Ok(r) => r,
             };
             self.pending = None;
-            self.download = None;
+            let transferred = self.download.take().is_some();
             if result.is_ok() {
                 self.checked = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -377,6 +380,15 @@ impl Updates {
                     status
                 }
             };
+            if transferred {
+                use super::feedback::{self, Tone};
+                let tone = if self.ready() {
+                    Tone::Success
+                } else {
+                    Tone::Failure
+                };
+                feedback::post(ctx, tone, self.status);
+            }
         }
         let badge = self.announcement().is_some();
         if self.badged != badge {
@@ -422,6 +434,9 @@ impl Updates {
     pub(super) fn cancel_install(&mut self) {
         self.install.cancel(&mut self.status);
         self.confirmation = None;
+    }
+    pub(super) fn progress(&self) -> Option<u8> {
+        self.download.as_deref().map(Download::percent)
     }
     pub(super) fn announcement(&self) -> Option<&str> {
         self.available
@@ -478,6 +493,7 @@ impl Updates {
             }
             if let Some(job) = &self.download {
                 job.show(ui);
+                ui.caption(l("关闭设置后会继续下载，可在侧栏查看进度。"));
                 return;
             }
             if !self.status.is_empty() && self.status != "发现新版本" {

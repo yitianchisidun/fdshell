@@ -452,7 +452,7 @@ pub(super) fn syntax_job(value: &str, lang: &str, dark: bool, ink: Color32) -> L
     }
     job
 }
-fn editor(
+pub(super) fn editor(
     ui: &mut Ui,
     id: egui::Id,
     d: &mut Draft,
@@ -1040,6 +1040,7 @@ mod tests {
                 egui::Theme::Light
             });
             let mut cap = crate::ui::test_frame::Capture::new(&rt, &ctx)?;
+            let mut cache = crate::ui::theme::reading::Cache::default();
             let mut d = Draft::new(sample)?;
             let mut chunk = Draft::new(&sample.repeat(500))?;
             assert!(chunk.lines.is_some());
@@ -1053,45 +1054,83 @@ mod tests {
                 ("log", "server.log"),
             ] {
                 for scale in [100, 125, 150, 175, 200] {
-                    let mut raw = egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(640., 380.),
-                        )),
+                    let custom = crate::model::Reading {
+                        odd_color: Some([81, 142, 229]),
+                        odd_tint: 100,
+                        color: Some([185, 151, 223]),
+                        tint: 100,
+                        protect: false,
                         ..Default::default()
                     };
-                    raw.viewports
-                        .entry(egui::ViewportId::ROOT)
-                        .or_default()
-                        .native_pixels_per_point = Some(scale as f32 / 100.);
-                    let out = ctx.run(raw, |ctx| {
-                        crate::ui::chrome::file_window(
-                            ctx,
-                            &format!("demo · /srv/app/{file}"),
-                            false,
-                            None,
-                            |ui| match name {
-                                "compose" => {
-                                    editor(ui, egui::Id::new(name), &mut d, "yaml");
-                                }
-                                "large" => crate::ui::document::editor(
-                                    ui,
-                                    egui::Id::new(name),
-                                    &mut chunk,
-                                    "yaml",
-                                    &mut search,
-                                    rt.handle(),
-                                ),
-                                _ => render(ui, &page, "纯文本", 0, &mut search, Some(&mut log)),
-                            },
-                        )
-                    });
-                    let path = root.join(format!("{name}-{mode}-{scale}.png"));
-                    cap.push(&ctx, &out, Some(&path))?;
-                    let pix = image::open(&path)?.into_rgb8();
-                    let px = |y: u32| pix.get_pixel(pix.width() / 2, y * scale / 100);
-                    assert_ne!(px(57), px(79), "{path:?}");
-                    assert_eq!(px(57), px(100), "{path:?}");
+                    let mut hidden = custom.clone();
+                    hidden.hide_stripes = true;
+                    for (suffix, prefs) in [
+                        ("-custom", custom),
+                        ("-off", hidden),
+                        ("", Default::default()),
+                    ] {
+                        cache.sync(&ctx, &prefs, None);
+                        let mut raw = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(640., 380.),
+                            )),
+                            ..Default::default()
+                        };
+                        raw.viewports
+                            .entry(egui::ViewportId::ROOT)
+                            .or_default()
+                            .native_pixels_per_point = Some(scale as f32 / 100.);
+                        let out = ctx.run(raw, |ctx| {
+                            crate::ui::chrome::file_window(
+                                ctx,
+                                &format!("demo · /srv/app/{file}"),
+                                false,
+                                None,
+                                |ui| match name {
+                                    "compose" => {
+                                        editor(ui, egui::Id::new(name), &mut d, "yaml");
+                                    }
+                                    "large" => crate::ui::document::editor(
+                                        ui,
+                                        egui::Id::new(name),
+                                        &mut chunk,
+                                        "yaml",
+                                        &mut search,
+                                        rt.handle(),
+                                    ),
+                                    _ => {
+                                        render(ui, &page, "纯文本", 0, &mut search, Some(&mut log))
+                                    }
+                                },
+                            )
+                        });
+                        let path = root.join(format!("{name}-{mode}-{scale}{suffix}.png"));
+                        cap.push(&ctx, &out, Some(&path))?;
+                        let pix = image::open(&path)?.into_rgb8();
+                        // A single framebuffer pixel can differ by one code point
+                        // due to GPU dithering. Compare exact channel medians in
+                        // the empty part of the row, away from text and the glare.
+                        let px = |y: u32| {
+                            image::Rgb(std::array::from_fn::<_, 3, _>(|ch| {
+                                let mut channel = std::array::from_fn::<_, 51, _>(|x| {
+                                    pix.get_pixel(pix.width() * 3 / 4 + x as u32, y * scale / 100)
+                                        [ch]
+                                });
+                                channel.sort_unstable();
+                                channel[25]
+                            }))
+                        };
+                        match suffix {
+                            "-custom" => {
+                                assert_eq!(px(57).0, [81, 142, 229], "{path:?}");
+                                assert_eq!(px(79).0, [185, 151, 223], "{path:?}");
+                            }
+                            "-off" => assert_eq!(px(57), px(79), "{path:?}"),
+                            _ => assert_ne!(px(57), px(79), "{path:?}"),
+                        }
+                        assert_eq!(px(57), px(100), "{path:?}");
+                    }
                 }
             }
         }

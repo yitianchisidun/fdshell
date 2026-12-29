@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from build_installer import build, Signing, ROOT, verified_runtime
+from build_installer import build, Signing, ROOT, verified_runtime, verify_build_paths
 
 
 def installed(name, value="Version"):
@@ -26,6 +26,22 @@ def installed(name, value="Version"):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").digest()
+
+
+def build_path_checks():
+    with tempfile.TemporaryDirectory() as temp:
+        binary = Path(temp) / "fixture.exe"
+        binary.write_bytes(b"/cargo/registry/src/example.rs\0/fdshell/src/main.rs")
+        verify_build_paths(binary)
+        for path in (r"C:\Users\example\src", "D:/USERS/example/src", str(ROOT / "src")):
+            for encoding in ("utf-8", "utf-16le"):
+                binary.write_bytes(bytes(1024 * 1024 - 5) + path.encode(encoding))
+                try:
+                    verify_build_paths(binary)
+                except ValueError:
+                    continue
+                raise AssertionError("Local source path accepted")
+    print("PASS build path checks, including a split across two blocks")
 
 
 def signing_checks():
@@ -96,6 +112,7 @@ def maintenance_checks():
 
 def run(wix, executable):
     runtime = verified_runtime()
+    build_path_checks()
     maintenance_checks()
     signing_checks()
     test_id = secrets.token_hex(6)

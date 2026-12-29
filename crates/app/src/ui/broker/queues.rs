@@ -1279,7 +1279,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-pub(super) fn preview(ui: &mut Ui, driver: &str, rt: &Runtime) {
+pub(in crate::ui) fn preview(ui: &mut Ui, driver: &str, rt: &Runtime) {
     let mut p = Profile::new(driver);
     p.protect = false;
     p.name = "lab".into();

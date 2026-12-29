@@ -1,5 +1,7 @@
 //! Shared appearance for the main window, native viewports and overlays.
 mod clock;
+pub(crate) mod color_well;
+pub(crate) mod reading;
 pub(crate) use clock::time_columns;
 mod fields;
 pub(crate) mod glass;
@@ -488,7 +490,15 @@ pub fn band(ui: &Ui, rect: Rect, index: usize) {
             .rect_filled(rect, 0., colors(ui).indicator.gamma_multiply(strength));
     }
 }
-pub(crate) fn reading_stripe(ui: &Ui) -> Color32 {
+/// User-selected sRGB values are independent of the interface palette.
+pub(crate) fn srgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+pub(crate) fn reading_stripes(ui: &Ui) -> [Color32; 2] {
+    reading::stripes(ui, reading::file_paper(ui))
+}
+pub(crate) fn default_stripe(ui: &Ui) -> Color32 {
     let palette = colors(ui);
     palette.bg.lerp_to_gamma(
         palette.line,

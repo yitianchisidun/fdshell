@@ -778,6 +778,16 @@ pub(super) fn action_width(ui: &Ui, text: &str, role: Role) -> f32 {
 }
 
 pub(super) fn action(ui: &mut Ui, text: &str, role: Role) -> egui::Response {
+    action_at(ui, text, role, false)
+}
+
+/// A text action at the start of a footer shares the label column above it.
+/// Let its hit area and focus ring extend into the dialog's existing gutter.
+pub(super) fn leading_secondary(ui: &mut Ui, text: &str) -> bool {
+    action_at(ui, text, Role::Secondary, true).clicked()
+}
+
+fn action_at(ui: &mut Ui, text: &str, role: Role, leading: bool) -> egui::Response {
     let p = theme::colors(ui);
     let fg = match role {
         Role::Primary | Role::Create => p.on_primary,
@@ -788,10 +798,14 @@ pub(super) fn action(ui: &mut Ui, text: &str, role: Role) -> egui::Response {
         ui.painter()
             .layout_no_wrap(text.into(), egui::FontId::proportional(theme::BODY), fg);
     let pad = action_padding(role);
-    let (rect, hit) = ui.allocate_exact_size(
-        vec2(label.size().x + pad, ACTION_HEIGHT),
-        egui::Sense::click(),
-    );
+    let size = vec2(label.size().x + pad, ACTION_HEIGHT);
+    let (rect, hit) = if leading {
+        let (id, mut rect) = ui.allocate_space(size - vec2(pad * 0.5, 0.));
+        rect.min.x -= pad * 0.5;
+        (rect, ui.interact(rect, id, egui::Sense::click()))
+    } else {
+        ui.allocate_exact_size(size, egui::Sense::click())
+    };
     let t = theme::feedback(ui, &hit, hit.hovered() || hit.has_focus());
     let pressed = hit.is_pointer_button_down_on();
     let fill = match role {

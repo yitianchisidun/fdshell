@@ -74,6 +74,73 @@ pub(crate) fn decode(bytes: &[u8], format: ImageFormat) -> Option<ColorImage> {
     Some(out)
 }
 
+/// Local wallpaper decoder. Reject network/device paths and bound input as well
+/// as decoded pixels. Read via a buffer instead of retaining the encoded file.
+pub(crate) fn wallpaper(path: &std::path::Path, blur: bool, side: usize) -> Option<ColorImage> {
+    use std::io::BufReader;
+    if !path.is_absolute() {
+        return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+    {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    const MAX: u64 = 32 * 1024 * 1024;
+    if !meta.is_file() || meta.len() > MAX {
+        return None;
+    }
+    let mut reader = ImageReader::new(BufReader::new(file))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(
+        reader.format()?,
+        ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Bmp
+    ) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(96 * 1024 * 1024);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0
+        || h == 0
+        || w.saturating_mul(h) > 16_777_216
+        || decoder.total_bytes() > 64 * 1024 * 1024
+    {
+        return None;
+    }
+    let rotation = decoder.orientation().ok()?;
+    let image = image::DynamicImage::from_decoder(decoder).ok()?;
+    let limit = side.clamp(1, 1920) as u32;
+    let mut image = if w.max(h) > limit || w * h > 2_304_000 {
+        let scale = (limit as f64 / w.max(h) as f64).min((2_304_000. / f64::from(w * h)).sqrt());
+        image.thumbnail(
+            (w as f64 * scale).max(1.) as u32,
+            (h as f64 * scale).max(1.) as u32,
+        )
+    } else {
+        image
+    };
+    image.apply_orientation(rotation);
+    let image = if blur {
+        let reduced = image.thumbnail(640, 640);
+        reduced.fast_blur(4.)
+    } else {
+        image
+    };
+    let rgba = image.into_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

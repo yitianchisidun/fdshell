@@ -216,7 +216,7 @@ pub(crate) struct Line {
     pub hidden: bool,
     // Each immutable reply owns its measurement, so FIFO eviction never
     // assigns an old height to a new line. No extra copy of the command.
-    pub layout: Option<(f32, f32, crate::model::MonoFont, f32)>,
+    pub layout: Option<(f32, f32, crate::model::MonoFont, f32, bool)>,
 }
 type ResultLink = Result<(Link, Zeroizing<String>), &'static str>;
 struct Pending {
@@ -239,6 +239,7 @@ pub(crate) struct Console {
     denied: bool,
     pub text: Zeroizing<String>,
     pub password: Zeroizing<String>,
+    pub password_open: bool,
     pub(crate) temporary: Option<super::wire::Temporary>,
     pub lines: VecDeque<Line>,
     pub error: Option<&'static str>,
@@ -268,6 +269,9 @@ impl Console {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    pub fn pending_command(&self) -> Option<&str> {
+        self.pending.as_ref().map(|p| p.command.as_str())
+    }
     pub fn clear(&mut self) {
         self.lines.clear();
         self.scratch = Default::default();
@@ -291,6 +295,8 @@ impl Console {
     pub fn cancel(&mut self) {
         self.disconnect();
         self.password = Zeroizing::default();
+        self.password_open = false;
+        self.focus = true;
     }
     pub fn submit(&mut self, p: &Profile, ctx: &egui::Context, rt: &tokio::runtime::Runtime) {
         if self.busy() || p.driver != "redis" || !p.valid() {
@@ -342,6 +348,7 @@ impl Console {
             self.live = None;
             self.temporary = None;
         }
+        self.password_open = false;
         let password = std::mem::take(&mut self.password);
         let temporary = self.temporary.clone();
         let reuse = self
@@ -431,6 +438,7 @@ impl Console {
             }
             Err(e) => {
                 self.error = Some(e);
+                self.password_open = e == super::wire::AUTH;
                 self.text = std::mem::take(&mut req.command);
             }
         }

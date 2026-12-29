@@ -289,7 +289,7 @@ impl Workspace {
             field(ui, key, &mut self.filter_draft.1, "order-1025");
             ui.separator();
             control_row(ui, |ui| {
-                if secondary(ui, l("恢复默认")) {
+                if crate::ui::controls::leading_secondary(ui, l("恢复默认")) {
                     self.filter_draft = Default::default();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

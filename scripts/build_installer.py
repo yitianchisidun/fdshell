@@ -23,6 +23,24 @@ def write_icon(path):
     shutil.copyfile(ROOT / "crates/app/assets/app.ico", path)
 
 
+def verify_build_paths(*binaries):
+    """Reject personal source paths in both narrow and wide diagnostic strings."""
+    roots = {":/Users/", f"{ROOT.as_posix()}/", f"{Path.home().as_posix()}/"}
+    if os.environ.get("CARGO_HOME"):
+        roots.add(Path(os.environ["CARGO_HOME"]).resolve().as_posix() + "/")
+    markers = [root.replace("/", slash).encode(encoding).lower()
+               for root in roots for slash in ("/", "\\") for encoding in ("utf-8", "utf-16le")]
+    overlap = max(map(len, markers)) - 1
+    for binary in binaries:
+        tail = b""
+        with binary.open("rb") as stream:
+            while block := stream.read(1024 * 1024):
+                data = tail + block.lower()
+                if any(marker in data for marker in markers):
+                    raise ValueError(f"Local build path in {binary.name}. Rebuild with scripts/check.ps1")
+                tail = data[-overlap:]
+
+
 @dataclass(frozen=True)
 class Signing:
     tool: Path
@@ -76,6 +94,7 @@ def managed_files(wxs, runtime):
 def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe", signing=None, test_rollback=False):
     executable = executable.resolve(strict=True)
     bridge = executable.with_name("fdshell-mcp.exe").resolve(strict=True)
+    verify_build_paths(executable, bridge)
     version = subprocess.check_output([wix, "--version"], text=True, timeout=15)
     if not version.startswith("5.0.2+"):
         raise ValueError("Use WiX 5.0.2")
@@ -98,8 +117,10 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
         owned = managed_files(source / "fdshell.wxs", runtime)
         upgrade = stage / "upgrade.exe"
         subprocess.run(["rustc", "--edition=2024", "-C", "opt-level=s", "-C", "strip=symbols",
-                        source / "upgrade.rs", "-o", upgrade], check=True, timeout=90,
+                        f"--remap-path-prefix={ROOT}=/fdshell", source / "upgrade.rs", "-o", upgrade],
+                       check=True, timeout=90,
                        env={**os.environ, "FDSHELL_MSI_FILES": owned})
+        verify_build_paths(upgrade)
         if signing:
             signing.apply(upgrade)
         definitions = {

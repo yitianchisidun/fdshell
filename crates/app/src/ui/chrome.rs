@@ -98,9 +98,14 @@ pub(crate) fn file_window(
             cyBottomHeight: 1,
         });
     }
+    let global = super::theme::reading::backdrop(ctx, super::theme::reading::Layer::Window);
     file_title(ctx, title, dirty, hint);
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(ctx.style().visuals.window_fill))
+        .frame(egui::Frame::NONE.fill(if global {
+            egui::Color32::TRANSPARENT
+        } else {
+            ctx.style().visuals.window_fill
+        }))
         .show(ctx, show);
     // Unframed windows still need a visible boundary with OS shadows off.
     if !ctx.input(|i| i.viewport().maximized == Some(true)) {

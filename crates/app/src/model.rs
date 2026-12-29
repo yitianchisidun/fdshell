@@ -623,9 +623,57 @@ impl MonoFont {
         }
     }
 }
+/// Local rendering preferences. Pixels are never stored in the book.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Reading {
+    pub hide_stripes: bool,
+    pub color: Option<[u8; 3]>,
+    pub swatches: Option<[[u8; 3]; 6]>,
+    pub odd_color: Option<[u8; 3]>,
+    pub odd_tint: u8,
+    /// Normalized image focal point in ten-thousandths and a 1–4× zoom control.
+    pub focal: [u16; 2],
+    pub zoom: u8,
+    pub tint: u8,
+    pub wallpaper: Option<std::path::PathBuf>,
+    pub app_wallpaper: bool,
+    pub opacity: u8,
+    pub layout: u8,
+    pub blur: bool,
+    pub protect: bool,
+}
+impl Default for Reading {
+    fn default() -> Self {
+        Self {
+            hide_stripes: false,
+            color: None,
+            swatches: None,
+            odd_color: None,
+            odd_tint: 16,
+            focal: [5000; 2],
+            zoom: 0,
+            tint: 16,
+            wallpaper: None,
+            app_wallpaper: false,
+            opacity: 32,
+            layout: 0,
+            blur: false,
+            protect: true,
+        }
+    }
+}
+impl Reading {
+    fn unchanged(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Book {
+    #[serde(default, skip_serializing_if = "Reading::unchanged")]
+    pub reading: Reading,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queries: Vec<crate::query::Document>,
     #[serde(default, skip_serializing_if = "is_zero")]
