@@ -52,7 +52,7 @@ pub(super) fn button(ui: &mut Ui, b: &mut Browser, p: &Profile, rt: &Runtime, ba
             ui.set_max_height(max_height + 24.);
             let corner = ui.cursor().min + vec2(width - 40., 6.);
             egui::Frame::new()
-                .fill(theme::colors(ui).side)
+                .fill(crate::ui::rail_color(ui))
                 .corner_radius(theme::RADIUS)
                 .inner_margin(egui::Margin {
                     left: 14,
@@ -79,7 +79,7 @@ pub(super) fn button(ui: &mut Ui, b: &mut Browser, p: &Profile, rt: &Runtime, ba
             if let Some(sql) = &b.actions.ddl {
                 let rect = egui::Rect::from_min_size(corner, crate::ui::TOOL_BUTTON);
                 ui.painter()
-                    .rect_filled(rect, theme::RADIUS, theme::colors(ui).side);
+                    .rect_filled(rect, theme::RADIUS, crate::ui::rail_color(ui));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 if icon_button(&mut child, "copy-ddl", l("复制"), rect.size()).clicked() {
                     ui.ctx().copy_text(sql.sql.clone());

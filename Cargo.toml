@@ -3,7 +3,7 @@ members = ["crates/app", "crates/catalog", "crates/contracts", "crates/session"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.83"
+version = "0.1.84"
 edition = "2024"
 publish = false
 
@@ -58,3 +58,6 @@ dbg_macro = "deny"
 [profile.release]
 strip = "symbols"
 opt-level = 2
+
+[profile.release.package.fdshell-app]
+opt-level = "s"

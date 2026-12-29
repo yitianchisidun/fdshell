@@ -106,7 +106,12 @@ pub(crate) fn file_window(
         } else {
             ctx.style().visuals.window_fill
         }))
-        .show(ctx, show);
+        .show(ctx, |ui| {
+            if global {
+                super::theme::reading::style_content(ui);
+            }
+            show(ui)
+        });
     // Unframed windows still need a visible boundary with OS shadows off.
     if !ctx.input(|i| i.viewport().maximized == Some(true)) {
         let palette = super::theme::palette(ctx.style().visuals.dark_mode);
@@ -134,7 +139,10 @@ pub(super) fn file_title(ctx: &egui::Context, title: &str, dirty: bool, hint: Op
     let palette = super::theme::palette(ctx.style().visuals.dark_mode);
     egui::TopBottomPanel::top("file-caption")
         .exact_height(BUTTON_HEIGHT)
-        .frame(egui::Frame::NONE.fill(palette.side.lerp_to_gamma(palette.line, 0.70)))
+        .frame(egui::Frame::NONE.fill(super::theme::reading::rail(
+            palette.side.lerp_to_gamma(palette.line, 0.70),
+            super::theme::reading::window_paper(ctx),
+        )))
         .show(ctx, |ui| {
             let rect = ui.max_rect();
             let end = rect.right() - 3. * BUTTON_WIDTH - 10.;

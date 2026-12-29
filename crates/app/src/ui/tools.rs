@@ -203,9 +203,12 @@ impl Desktop {
             if let Some(picker) = &mut d.reading.palette {
                 picker.sync_drag(ctx);
             }
-            self.shell
-                .wallpaper
-                .sync(ctx, &d.reading.value, d.reading.palette.as_ref());
+            self.shell.wallpaper.refresh(
+                ctx,
+                &d.reading.value,
+                d.reading.palette.as_ref(),
+                d.section == READING_SECTION || !d.query.is_empty(),
+            );
         } else if !self.shell.prefs_save {
             self.shell.wallpaper.sync(ctx, &self.book.reading, None);
         }
@@ -376,7 +379,7 @@ impl Desktop {
         let mut close = false;
         let response = super::theme::panel_dialog(ctx, "settings").show(ctx, |ui| {
             let w = (ctx.content_rect().width() - 40.).min(880.);
-            let h = (ctx.content_rect().height() - 44.).min(640.);
+            let h = (ctx.content_rect().height() - 44.).min(704.);
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = 0.;
             ui.horizontal(|ui| {
@@ -438,10 +441,10 @@ impl Desktop {
                         self.saving.is_none()
                             && self.vault.is_some()
                             && !d.keys.recording()
-                            && (d.reading.value.wallpaper.is_none()
-                                || d.reading.value.wallpaper == self.book.reading.wallpaper
-                                || (!self.shell.wallpaper.failed()
-                                    && !self.shell.wallpaper.loading())),
+                            && (!d.reading.value.use_wallpaper()
+                                || (self.book.reading.use_wallpaper()
+                                    && d.reading.value.wallpaper == self.book.reading.wallpaper)
+                                || self.shell.wallpaper.ready_for(&d.reading.value)),
                         |ui| primary(ui, l("应用")),
                     )
                     .inner;
@@ -699,8 +702,13 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
             "仅工作区",
             "整个应用",
             "背景图片",
+            "选择壁纸",
+            "更换壁纸",
+            "缩放",
+            "恢复默认",
             "不透明度",
             "模糊",
+            "增强文字对比度",
             "SSH",
             "Docker",
         ]

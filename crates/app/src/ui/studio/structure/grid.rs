@@ -194,7 +194,7 @@ impl Sheet {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
                 let (r, _) = ui.allocate_exact_size(vec2(w, 32.), egui::Sense::hover());
-                ui.painter().rect_filled(r, 0., p.side);
+                ui.painter().rect_filled(r, 0., crate::ui::rail_color(ui));
                 for (j, (rect, title)) in cells(r)
                     .into_iter()
                     .zip(["#", "字段名", "类型", "可空", "主键", "属性"])

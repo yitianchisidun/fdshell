@@ -105,7 +105,7 @@ impl Series {
                     let i = row * 2 + col;
                     let color = colors[i];
                     Frame::NONE
-                        .fill(pal.side)
+                        .fill(crate::ui::rail_color(ui))
                         .corner_radius(theme::RADIUS)
                         .inner_margin(10)
                         .show(ui, |ui| {

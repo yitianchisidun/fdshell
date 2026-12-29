@@ -1330,6 +1330,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "壁纸" => ["背景圖片", "壁紙", "Wallpaper"],
         "仅工作区" => ["僅工作區", "作業領域のみ", "Workspace only"],
         "整个应用" => ["整個應用程式", "アプリ全体", "Entire app"],
+        "拖动图片移动，滚轮缩放，双击还原。" => [
+            "拖移圖片移動，滾輪縮放，按兩下還原。",
+            "ドラッグで移動、スクロールで拡大縮小、ダブルクリックでリセット。",
+            "Drag to move, scroll to zoom, double-click to reset.",
+        ],
         "背景图片" => ["背景圖片", "背景画像", "Image"],
         "本地 PNG、JPEG 或 BMP，最大 32 MiB。" => [
             "本機 PNG、JPEG 或 BMP，最大 32 MiB。",
@@ -1463,6 +1468,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Also applies to remote files, logs and comparisons.",
         ],
         "条纹颜色" => ["條紋顏色", "行の色", "Stripe color"],
+        "减淡壁纸和自定条纹，让文字更清晰。" => [
+            "淡化背景圖片和自訂條紋，讓文字更清晰。",
+            "壁紙とカスタムの縞を薄くして、文字を読みやすくします。",
+            "Dim the wallpaper and custom stripes to make text easier to read.",
+        ],
         "模糊" => ["模糊", "ぼかし", "Blur"],
         "正在载入壁纸…" => [
             "正在載入背景圖片…",

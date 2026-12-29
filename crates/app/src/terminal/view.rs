@@ -242,7 +242,19 @@ impl View {
             let base = first_cell(s);
             if a.max(b) >= base && a.min(b) < base + area {
                 let (start, end) = bounds(s, a.saturating_sub(base), b.saturating_sub(base));
-                out[start..=end].fill(3);
+                // Padding cells beyond the last written glyph aren't text.
+                // Keep internal spaces, explicit spaces and both cells of a
+                // wide character. Leave search marks in the unused tail alone.
+                for row in start / cols..=end / cols {
+                    let left = start.max(row * cols);
+                    let right = end.min((row + 1) * cols - 1);
+                    if let Some(last) = (left..=right).rev().find(|i| {
+                        s.cell(row as u16, (i % cols) as u16)
+                            .is_some_and(|cell| cell.has_contents() || cell.is_wide_continuation())
+                    }) {
+                        out[left..=last].fill(3);
+                    }
+                }
             }
         }
         out
@@ -423,6 +435,20 @@ mod tests {
             }
             assert_eq!(v.marks()[23 * COLS + 6], 0);
         }
+    }
+    #[test]
+    fn selection_does_not_paint_empty_terminal_padding() {
+        let p = display("ab 中\r\n\r\nword");
+        let mut v = frozen(&p);
+        for pair in [(1, 2 * COLS + 15), (2 * COLS + 15, 1)] {
+            v.selection = Some(pair);
+            let marks = v.marks();
+            assert_eq!(&marks[..6], &[0, 3, 3, 3, 3, 0]);
+            assert!(marks[5..2 * COLS].iter().all(|m| *m == 0));
+            assert_eq!(&marks[2 * COLS..2 * COLS + 5], &[3, 3, 3, 3, 0]);
+        }
+        v.selection = Some((7, 2 * COLS - 1));
+        assert!(!v.marks().contains(&3));
     }
     #[test]
     fn reverse_selection_copy_and_wide_boundaries() {

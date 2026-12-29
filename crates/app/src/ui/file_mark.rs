@@ -37,39 +37,58 @@ fn format(name: &str) -> Option<Format> {
         }
         map
     });
-    if name.len() <= 32 && name.contains('.') {
-        let mut key = [0u8; 33];
-        key[0] = b'@';
-        key[1..=name.len()].copy_from_slice(name.as_bytes());
-        key.make_ascii_lowercase();
-        if let Some(hit) = types.get(std::str::from_utf8(&key[..=name.len()]).ok()?) {
-            return Some(*hit);
+    // Full names take precedence over suffixes (a.out, Cargo.lock).
+    // Reuse a stack key so mixed case and unknown files need no allocation.
+    let lookup = |s: &str, exact: bool| {
+        let mut key = [b'@'; 33];
+        let start = usize::from(exact);
+        let bytes = key.get_mut(..start + s.len())?;
+        bytes[start..].copy_from_slice(s.as_bytes());
+        bytes.make_ascii_lowercase();
+        types.get(std::str::from_utf8(bytes).ok()?).copied()
+    };
+    if let Some(hit) = lookup(name, true) {
+        return Some(hit);
+    }
+    let suffix = name.rsplit('.').next()?;
+    let hit = lookup(suffix, false);
+    if matches!(
+        hit,
+        Some(Format {
+            icon: "archive" | "backup",
+            ..
+        })
+    ) {
+        return hit;
+    }
+    if name.ends_with(|c: char| c.is_ascii_digit()) {
+        let mut base = name;
+        while let Some((stem, n)) = base.rsplit_once(['.', '-', '_']) {
+            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+                break;
+            }
+            base = stem;
+        }
+        if base.len() < name.len() {
+            match lookup(base.rsplit('.').next()?, false) {
+                Some(f) if f.icon == "log" || f.icon == "library" => return Some(f),
+                _ => {}
+            }
         }
     }
     let prefix = |s: &str| {
         name.get(..s.len())
             .is_some_and(|p| p.eq_ignore_ascii_case(s))
     };
-    let ext = if prefix(".env.") || prefix(".envrc.") {
-        "env"
+    if prefix(".env.") || prefix(".envrc.") {
+        types.get("env").copied()
     } else if prefix("dockerfile.") {
-        "dockerfile"
-    } else if prefix("nginx.conf") {
-        "nginxfile"
+        types.get("dockerfile").copied()
+    } else if prefix("nginx.conf.") {
+        types.get("nginxfile").copied()
     } else {
-        name.rsplit('.').next()?
-    };
-    if ext.starts_with(|c: char| c.is_ascii_digit()) && name.to_ascii_lowercase().contains(".log.")
-    {
-        return types.get("log").copied();
+        hit
     }
-    if ext.len() > 24 {
-        return None;
-    }
-    types
-        .get(ext)
-        .or_else(|| types.get(ext.to_ascii_lowercase().as_str()))
-        .copied()
 }
 pub(super) fn language(name: &str) -> Option<&'static str> {
     format(name).map(|f| f.language).filter(|lang| *lang != "-")
@@ -104,7 +123,21 @@ fn brand(ui: &Ui, rect: Rect, index: usize, name: &str) {
     if ui.visuals().dark_mode
         && matches!(
             name,
-            "@rust" | "@toml" | "@gradle" | "@markdown" | "@yaml" | "@xml" | "@lua"
+            "@rust"
+                | "@toml"
+                | "@gradle"
+                | "@markdown"
+                | "@yaml"
+                | "@xml"
+                | "@lua"
+                | "@ssh"
+                | "@apachekafka"
+                | "@latex"
+                | "@composer"
+                | "@mysql"
+                | "@mariadb"
+                | "@ansible"
+                | "@perl"
         )
     {
         ui.painter()
@@ -117,7 +150,15 @@ fn brand(ui: &Ui, rect: Rect, index: usize, name: &str) {
     ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
 }
 pub(super) fn paint(ui: &Ui, name: &str, dir: bool, rect: Rect) {
-    let Some(format) = (!dir).then(|| format(name)).flatten() else {
+    paint_entry(ui, name, dir, false, rect);
+}
+
+fn entry_format(name: &str, executable: bool) -> Option<Format> {
+    format(name).or_else(|| executable.then(|| format("exe")).flatten())
+}
+
+pub(super) fn paint_entry(ui: &Ui, name: &str, dir: bool, executable: bool, rect: Rect) {
+    let Some(format) = (!dir).then(|| entry_format(name, executable)).flatten() else {
         super::paint_glyph(ui, if dir { "folder" } else { "file" }, rect);
         return;
     };
@@ -145,19 +186,82 @@ pub(super) fn paint(ui: &Ui, name: &str, dir: bool, rect: Rect) {
     };
     let k = rect.width() / 24.;
     let pos = |x: f32, y: f32| rect.min + vec2(x * k, y * k);
-    let pen = Stroke::new((k * 1.8).max(1.), colors.bg);
-    painter.rect_filled(
-        Rect::from_min_max(pos(2., 1.), pos(22., 23.)),
-        (k * 4.) as u8,
-        fill,
-    );
+    let pen = Stroke::new((k * 1.65).max(1.), fill);
+    let tint = fill.gamma_multiply(0.105);
+    let line = |points: &[(u8, u8)]| {
+        for pair in points.windows(2) {
+            let at = |(x, y): (u8, u8)| pos(x as f32, y as f32);
+            painter.line_segment([at(pair[0]), at(pair[1])], pen);
+        }
+    };
+    // Standalone silhouettes stay distinct even with color filters enabled.
+    match kind {
+        "app" | "script" | "batch" => {
+            let frame = Rect::from_min_max(pos(1., 3.), pos(23., 21.));
+            painter.rect(
+                frame,
+                (3. * k).round() as u8,
+                tint,
+                pen,
+                eframe::egui::StrokeKind::Inside,
+            );
+            line(&[(2, 8), (22, 8)]);
+            if kind == "app" {
+                painter.add(eframe::egui::Shape::convex_polygon(
+                    vec![pos(10., 10.), pos(16., 14.), pos(10., 18.)],
+                    fill,
+                    Stroke::NONE,
+                ));
+            } else {
+                line(&[(6, 11), (9, 14), (6, 17)]);
+                line(&[(12, 17), (17, 17)]);
+            }
+            return;
+        }
+        "history" => {
+            painter.circle_stroke(rect.center(), 9. * k, pen);
+            line(&[(12, 6), (12, 12), (16, 15)]);
+            return;
+        }
+        "archive" => {
+            let frame = Rect::from_min_max(pos(4., 1.), pos(20., 23.));
+            painter.rect(
+                frame,
+                (3. * k).round() as u8,
+                tint,
+                pen,
+                eframe::egui::StrokeKind::Inside,
+            );
+            for (x, y) in [(9, 4), (12, 7), (9, 10), (12, 13)] {
+                line(&[(x, y), (x + 3, y)]);
+            }
+            line(&[(10, 16), (14, 16), (14, 19), (10, 19), (10, 16)]);
+            return;
+        }
+        _ => {}
+    }
+    let sheet = [(4, 2), (14, 2), (20, 8), (20, 22), (4, 22)];
+    painter.add(eframe::egui::Shape::convex_polygon(
+        sheet.map(|(x, y)| pos(x as f32, y as f32)).to_vec(),
+        tint,
+        pen,
+    ));
+    line(&[(14, 2), (14, 8), (20, 8)]);
+    if kind == "log" {
+        for y in [11, 15, 19] {
+            painter.circle_filled(pos(7.5, y as f32), k, fill);
+            line(&[(10, y), (17, y)]);
+        }
+        return;
+    }
+    let pos = |x: f32, y: f32| pos(12. + (x - 12.) * 0.78, 14. + (y - 12.) * 0.72);
     if format.letter != "-" {
         let size = if format.letter.len() > 1 { 12. } else { 16. };
         painter.text(
-            rect.center(),
+            pos(12., 12.),
             eframe::egui::Align2::CENTER_CENTER,
             format.letter,
-            eframe::egui::FontId::proportional(size * k),
+            eframe::egui::FontId::proportional(size * k * 0.78),
             pen.color,
         );
         return;
@@ -173,11 +277,6 @@ pub(super) fn paint(ui: &Ui, name: &str, dir: bool, rect: Rect) {
             line(&[(6, 12), (9, 9), (12, 12), (9, 15), (6, 12)]);
             line(&[(12, 12), (19, 12)]);
             line(&[(17, 12), (17, 15)]);
-        }
-        "log" => {
-            line(&[(6, 7), (9, 10), (6, 13)]);
-            line(&[(11, 10), (18, 10)]);
-            line(&[(6, 17), (18, 17)]);
         }
         "csv" => {
             line(&[(6, 6), (18, 6), (18, 18), (6, 18), (6, 6)]);
@@ -218,12 +317,6 @@ pub(super) fn paint(ui: &Ui, name: &str, dir: bool, rect: Rect) {
             ]);
             line(&[(12, 11), (12, 19)]);
         }
-        "archive" => {
-            for y in [5, 8, 11, 14, 17] {
-                let x = if y % 2 == 0 { 12 } else { 9 };
-                line(&[(x, y), (x + 3, y)]);
-            }
-        }
         "image" => {
             line(&[(5, 17), (10, 11), (13, 14), (16, 11), (19, 16)]);
             painter.circle_filled(pos(15., 7.), 1.5 * k, pen.color);
@@ -239,14 +332,10 @@ pub(super) fn paint(ui: &Ui, name: &str, dir: bool, rect: Rect) {
             line(&[(10, 7), (10, 11)]);
             line(&[(14, 13), (14, 17)]);
         }
-        "script" => {
-            line(&[(6, 8), (10, 12), (6, 16)]);
-            line(&[(12, 16), (17, 16)]);
-        }
-        "app" | "sheet" | "slides" => {
+        "library" | "sheet" | "slides" => {
             line(&[(6, 7), (18, 7), (18, 16), (6, 16), (6, 7)]);
             match kind {
-                "app" => line(&[(6, 10), (18, 10)]),
+                "library" => line(&[(6, 10), (18, 10)]),
                 "sheet" => {
                     line(&[(6, 12), (18, 12)]);
                     line(&[(12, 7), (12, 16)]);
@@ -315,7 +404,18 @@ fn common_types_are_case_insensitive() -> Result<(), Box<dyn std::error::Error>>
         (".env", "env"),
         (".env.production", "env"),
         ("dockerfile.dev", "docker"),
-        ("Cargo.toml", "toml"),
+        ("Cargo.toml", "cargo"),
+        ("Jenkinsfile", "jenkins"),
+        ("a.out", "app"),
+        (".viminfo", "vim"),
+        (".mysql_history", "mysql_history"),
+        (".lesshst", "history"),
+        ("app.LOG-2026-12-31", "log"),
+        ("messages-20261231", "log"),
+        ("app.log.202612300000", "log"),
+        ("app.log.202612300000.gz", "archive"),
+        ("libicu.so.2.3", "library"),
+        ("nginx.conf.bak", "backup"),
         ("app.log.1", "log"),
         ("app.yaml", "yaml"),
         ("Makefile", "build"),
@@ -324,6 +424,11 @@ fn common_types_are_case_insensitive() -> Result<(), Box<dyn std::error::Error>>
     ] {
         assert_eq!(kind(name), Some(expected));
     }
+    assert_eq!(
+        entry_format("service-agent", true).map(|f| f.icon),
+        Some("app")
+    );
+    assert_eq!(entry_format("run.sh", true).map(|f| f.icon), Some("script"));
     assert_eq!(kind("no_suffix"), None);
     assert_eq!(kind("file.unknown"), None);
     Ok(())

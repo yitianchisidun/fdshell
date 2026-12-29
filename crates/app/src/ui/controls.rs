@@ -80,7 +80,7 @@ pub(super) fn success(ui: &Ui) -> Color32 {
     theme::colors(ui).success
 }
 pub(crate) fn rail_color(ui: &Ui) -> Color32 {
-    theme::colors(ui).side
+    ui.visuals().faint_bg_color
 }
 // Keep placeholders local to their surface. A busy toolbar must not obscure the
 // last successful result, and a pending panel must not move adjacent controls.

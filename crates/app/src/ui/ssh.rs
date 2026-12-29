@@ -615,6 +615,7 @@ impl Desktop {
         let mut drop_target = files.path.clone();
         let dragging =
             ui.input(|i| !i.raw.hovered_files.is_empty() || !i.raw.dropped_files.is_empty());
+        let over_files = drop_point.is_some_and(|pt| drop_bounds.contains(pt));
         let can_drop = !editor.busy()
             && editor.draft.is_none()
             && ui.is_enabled()
@@ -702,7 +703,7 @@ impl Desktop {
                 })
             });
         }
-        if dragging && can_drop && drop_point.is_some_and(|pt| drop_bounds.contains(pt)) {
+        if over_files && can_drop && t.transfer.accepts_drop(&files.path, false) {
             ui.painter().rect_stroke(
                 drop_bounds,
                 4.,
@@ -902,6 +903,8 @@ impl Desktop {
                                 && load.is_none()
                                 && dragging
                                 && e.directory
+                                && (t.transfer.available()
+                                    || t.transfer.accepts_drop(&path(), false))
                                 && drop_point.is_some_and(|point| {
                                     ui.clip_rect().contains(point)
                                         && r.rect.union(more.rect).contains(point)
@@ -976,6 +979,7 @@ impl Desktop {
                 );
                 let mut bar = ui.new_child(
                     egui::UiBuilder::new()
+                        .id_salt(("file_footer", session))
                         .max_rect(footer)
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
@@ -1060,10 +1064,10 @@ impl Desktop {
                 }
             }
         }
-        if can_drop && editor.draft.is_none() && load.is_none() && dragging {
+        if can_drop && editor.draft.is_none() && load.is_none() && over_files {
             let paths = ui.input(|i| {
                 let drops = &i.raw.dropped_files;
-                if drops.is_empty() || drop_point.is_none_or(|pt| !drop_bounds.contains(pt)) {
+                if drops.is_empty() {
                     return None;
                 }
                 drops
@@ -1074,6 +1078,7 @@ impl Desktop {
             });
             if let Some(paths) = paths {
                 if t.transfer.gather(ui.ctx(), drop_target, false, paths) {
+                    t.transfers.reveal_drop = true;
                     self.notice.clear();
                 } else {
                     super::feedback::post(
@@ -1167,18 +1172,37 @@ impl Desktop {
                 return;
             };
             let fold = ui.make_persistent_id(("remote_fold", session));
-            let folded =
+            let stored_fold =
                 width >= SIDE_MIN && ui.data(|d| d.get_temp::<bool>(fold).unwrap_or_default());
+            let workspace = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+            let hover = enabled
+                && !terminal.editor.busy()
+                && terminal.transfer.available()
+                && pointer_for_drop(ui).is_some_and(|pos| workspace.contains(pos));
+            // Spring-open the file pane without changing the saved layout
+            // on cancellation. A successful drop keeps its progress visible.
+            let accepted = terminal.transfers.reveal_drop;
+            let reveal = hover || accepted;
+            // A previously visible monitor also lives behind the folded rail.
+            // Do not let it push the target out from under a multi-file drop.
+            let spring = stored_fold
+                && (hover
+                    || (accepted
+                        && matches!(
+                            terminal.transfer,
+                            crate::files::send::Transfer::Gathering { .. }
+                        )));
+            if stored_fold && accepted && !spring {
+                ui.data_mut(|d| d.insert_temp(fold, false));
+            }
+            let folded = stored_fold && !reveal;
             let visible = terminal.metrics.visible.get_or_insert(false);
             if enabled && crate::ui::shortcuts::Action::Monitor.take(ui.ctx()) {
                 *visible = !*visible;
             }
-            let stacked = !parallel && *visible;
-            let open = super::motion(
-                ui,
-                ui.id().with(("host_panel", session)),
-                *visible && !folded,
-            );
+            let monitor = *visible && !folded && !spring;
+            let stacked = !parallel && monitor;
+            let open = super::motion(ui, ui.id().with(("host_panel", session)), monitor);
             let panel_fill = if super::theme::reading::workspace_paper(ui) {
                 egui::Color32::TRANSPARENT
             } else {
@@ -1188,7 +1212,7 @@ impl Desktop {
                 ui.multiply_opacity(0.3 + 0.7 * open);
                 app.host_monitor(ui, &identity, if parallel { 12 } else { 5 });
             };
-            if parallel && *visible && !folded {
+            if parallel && monitor {
                 egui::SidePanel::right("ssh_monitor")
                     .resizable(false)
                     .exact_width((width * 0.28).round().clamp(310., 405.))
@@ -1210,13 +1234,16 @@ impl Desktop {
                 self.file_browser(ui, &identity, (width >= SIDE_MIN).then_some(fold));
             };
             if folded {
-                egui::SidePanel::right("ssh_folded")
+                egui::SidePanel::right(egui::Id::new(("ssh_folded", session)))
                     .resizable(false)
                     .exact_width(36.)
                     .frame(
                         egui::Frame::new()
                             .inner_margin(3)
-                            .fill(super::theme::colors(ui).side),
+                            .fill(super::theme::reading::rail(
+                                super::theme::colors(ui).side,
+                                super::theme::reading::workspace_paper(ui),
+                            )),
                     )
                     .show_inside(ui, |ui| {
                         ui.vertical_centered(|ui| {
@@ -1304,7 +1331,15 @@ impl Desktop {
                 // Reserve the entire pane before painting children. A child footer painted
                 // outside the scroll area does not advance egui's parent cursor.
                 crate::ui::theme::disclosure(l("文件"))
-                    .id_salt(("stacked_files", session))
+                    .id_salt((
+                        if hover && !accepted {
+                            "stacked_files_hover"
+                        } else {
+                            "stacked_files"
+                        },
+                        session,
+                    ))
+                    .open(reveal.then_some(true))
                     .default_open(true)
                     .show(ui, |ui| {
                         let h = stacked_height(ui.available_height(), stacked);
@@ -1579,7 +1614,9 @@ impl Desktop {
                             .collect::<Option<Vec<_>>>()
                     });
                     if let (None, Some(target), Some(paths)) = (error, target, paths) {
-                        t.transfer.gather(ui.ctx(), target, true, paths);
+                        if t.transfer.gather(ui.ctx(), target, true, paths) {
+                            t.transfers.reveal_drop = true;
+                        }
                     } else {
                         super::feedback::post(
                             ui.ctx(),
@@ -2484,7 +2521,11 @@ pub(super) fn paint(
                         vec2(char_width * (col - start) as f32, line_height),
                     ),
                     0.,
-                    console::mark_colors(mark, dark).0,
+                    if mark == 3 && paper && plain {
+                        ui.visuals().selection.bg_fill
+                    } else {
+                        console::mark_colors(mark, dark).0
+                    },
                 );
             }
         }

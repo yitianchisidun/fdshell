@@ -637,10 +637,16 @@ pub(crate) struct Reading {
     pub zoom: u8,
     pub tint: u8,
     pub wallpaper: Option<std::path::PathBuf>,
+    // Old books used the presence of a file as the on/off switch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallpaper_enabled: Option<bool>,
     pub app_wallpaper: bool,
     pub opacity: u8,
     pub layout: u8,
+    // Keep the old flag readable by previous desktop versions.
     pub blur: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blur_amount: Option<u8>,
     pub protect: bool,
 }
 impl Default for Reading {
@@ -655,15 +661,25 @@ impl Default for Reading {
             zoom: 0,
             tint: 16,
             wallpaper: None,
+            wallpaper_enabled: None,
             app_wallpaper: false,
-            opacity: 32,
+            opacity: 68,
             layout: 0,
             blur: false,
+            blur_amount: None,
             protect: true,
         }
     }
 }
 impl Reading {
+    pub(crate) fn blur_level(&self) -> u8 {
+        self.blur_amount
+            .unwrap_or(if self.blur { 50 } else { 0 })
+            .min(100)
+    }
+    pub(crate) fn use_wallpaper(&self) -> bool {
+        self.wallpaper_enabled.unwrap_or(self.wallpaper.is_some())
+    }
     fn unchanged(&self) -> bool {
         self == &Self::default()
     }

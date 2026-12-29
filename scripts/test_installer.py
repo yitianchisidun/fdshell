@@ -1,5 +1,6 @@
 """Exercise only a random, per-user MSI identity. Never launch or uninstall the real product."""
 import argparse
+import ctypes
 import hashlib
 import os
 import secrets
@@ -197,6 +198,13 @@ def run(wix, executable):
             original[bridge.name] = digest(bridge)
             assert {f.name: digest(f) for f in path.iterdir() if f.is_file()} == original
             print("PASS upgrade replaces the bridge and preserves all other payloads")
+            size_on_disk = ctypes.windll.kernel32.GetCompressedFileSizeW
+            size_on_disk.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+            size_on_disk.restype = ctypes.c_uint32
+            files = [f for f in path.iterdir() if f.is_file() and f != other]
+            logical = sum(f.stat().st_size for f in files)
+            stored = sum(size_on_disk(str(f), None) for f in files)
+            print(f"MSI {two.stat().st_size} bytes, installed {logical} bytes, stored {stored} bytes")
             assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
             assert digest(path / "fdshell.exe") == expected_hash
             assert other.read_text(encoding="ascii") == "retain"

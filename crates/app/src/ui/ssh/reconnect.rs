@@ -205,6 +205,65 @@ fn enter(modifiers: Modifiers) -> Event {
 }
 
 #[test]
+fn folded_file_drop_preserves_the_destination_across_frames()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::files::send::Transfer;
+    for width in [880., 1280.] {
+        let mut s = Session::closed(false)?;
+        let id = s.profile.id;
+        let t = s.desktop.terminals.get_mut(&id).ok_or("terminal")?;
+        t.simulate_interactive(s.profile.clone());
+        t.browser.path = "/upload".into();
+        t.browser.path_input.clone_from(&t.browser.path);
+        t.metrics.visible = Some(true);
+        let mut frame = |init: bool, hover: bool, path: Option<&str>| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(width, 560.),
+                )),
+                events: vec![Event::PointerMoved(pos2(width - 26., 370.))],
+                ..Default::default()
+            };
+            if hover {
+                input.hovered_files.push(Default::default());
+            }
+            if let Some(name) = path {
+                input.dropped_files.push(egui::DroppedFile {
+                    path: Some(name.into()),
+                    ..Default::default()
+                });
+            }
+            let mut folded = false;
+            let _ = s.ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let key = ui.make_persistent_id(("remote_fold", id));
+                    if init {
+                        ui.data_mut(|d| d.insert_temp(key, true));
+                    }
+                    s.desktop.ssh_workspace(ui, s.profile.clone());
+                    folded = ui.data(|d| d.get_temp::<bool>(key).unwrap_or_default());
+                });
+            });
+            folded
+        };
+        assert!(frame(true, false, None));
+        assert!(frame(false, true, None));
+        assert!(frame(false, false, None)); // canceled
+        assert!(frame(false, true, None));
+        assert!(frame(false, false, Some("a.txt")));
+        assert!(frame(false, false, Some("b.txt")));
+        let t = &s.desktop.terminals[&id];
+        assert!(
+            matches!(&t.transfer,Transfer::Gathering{path,paths,shell:false,..} if path=="/upload" && paths.len()==2),
+            "drop width {width}"
+        );
+        assert!(t.transfers.reveal_drop);
+    }
+    Ok(())
+}
+
+#[test]
 fn follow_recovers_from_denied_directory_only_after_resume()
 -> Result<(), Box<dyn std::error::Error>> {
     // The current-thread runtime is never polled. Inspect only the transition

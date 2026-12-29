@@ -1,6 +1,6 @@
 Devicon 2.18.0 · https://github.com/devicons/devicon
 Marks identify file types only. All trademarks belong to their respective owners.
-Original variants: android, c, cmake, cplusplus, csharp, css3, dart, docker, eslint, git, go, gradle, html5, java, javascript, json, kotlin, lua, markdown, mongodb, nginx, nodejs, npm, perl, php, postgresql, powershell, python, react, redis, ruby, rust, sass, scala, sqlite, svelte, swift, terraform, toml, typescript, vitejs, vuejs, webpack, xml, yaml, yarn
+Original variants: android, ansible, apache, apachekafka, bun, c, cmake, composer, cplusplus, csharp, css3, dart, docker, elasticsearch, eslint, git, gitlab, go, gradle, grafana, html5, java, javascript, jenkins, json, kotlin, kubernetes, latex, linux, lua, mariadb, markdown, mongodb, mysql, nginx, nodejs, npm, perl, php, pnpm, postgresql, powershell, prometheus, python, rabbitmq, react, redis, ruby, rust, sass, scala, sqlite, ssh, svelte, swift, terraform, toml, typescript, vim, vitejs, vuejs, webpack, windows11, xml, yaml, yarn
 
 The MIT License (MIT)
 

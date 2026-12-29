@@ -6,8 +6,49 @@
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{env, fs, io, path::Path, process::ExitCode};
 
+/// Transparent file compression is optional. Only attempt it for the
+/// executables in this MSI, never the install directory or a wildcard.
+fn compact(file: &Path) -> io::Result<()> {
+    use std::{os::windows::process::CommandExt, process::Command};
+    let root = env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+    let tool = Path::new(&root).join("System32").join("compact.exe");
+    let dir = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if !tool.is_absolute()
+        || !file.is_absolute()
+        || file.file_name().is_none_or(|s| s != "fdshell.exe")
+        || dir.ancestors().any(|p| {
+            !p.symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && m.file_attributes() & 0x400 == 0)
+        })
+    {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut paths = env!("FDSHELL_MSI_FILES")
+        .split(';')
+        .filter(|name| name.ends_with(".exe"))
+        .map(|name| dir.join(name))
+        .filter(|p| {
+            p.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
+        })
+        .peekable();
+    if paths.peek().is_some() {
+        Command::new(tool)
+            .creation_flags(0x08000000)
+            .args(["/C", "/I", "/Q", "/EXE:XPRESS8K"])
+            .args(paths)
+            .status()?;
+    }
+    Ok(())
+}
+
 fn run() -> io::Result<()> {
     let args: Vec<_> = env::args_os().collect();
+    if let [_, op, file] = args.as_slice()
+        && op == "compact"
+    {
+        return compact(Path::new(file));
+    }
     let (op, mode, file, code, menu, desktop, enabled) = match args.as_slice() {
         [_, op, file, code, menu, desktop, enabled] => {
             (op, None, file, code, menu, desktop, enabled)

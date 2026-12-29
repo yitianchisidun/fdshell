@@ -1349,6 +1349,9 @@ pub(crate) struct Record {
 }
 #[derive(Default)]
 pub(crate) struct History {
+    // A drop may span several OLE frames. Open once, after collection,
+    // so the popup cannot intercept the remaining files.
+    pub reveal_drop: bool,
     pub rows: std::collections::VecDeque<Record>,
     pub filter: usize,
 }

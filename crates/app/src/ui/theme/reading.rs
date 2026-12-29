@@ -16,20 +16,21 @@ struct Surface {
     bands: [(Option<[u8; 3]>, u8); 2],
     focal: [u16; 2],
     zoom: u8,
-    image: Option<TextureId>,
+    image: Option<[TextureId; 4]>,
+    blur: u8,
     scrim: f32,
     size: Vec2,
     opacity: u8,
     layout: u8,
     protect: bool,
 }
-type Source = (PathBuf, bool);
-type Pending = (Source, oneshot::Receiver<Option<egui::ColorImage>>);
+type Source = Option<PathBuf>;
+type Pending = (Source, oneshot::Receiver<Option<[egui::ColorImage; 4]>>);
 #[derive(Default)]
 pub(crate) struct Cache {
     current: Option<Source>,
     pending: Option<Pending>,
-    texture: Option<TextureHandle>,
+    texture: Option<[TextureHandle; 4]>,
     scrim: f32,
     surface: Option<Surface>,
 }
@@ -43,6 +44,9 @@ impl Cache {
     pub(crate) fn invalidate(&mut self) {
         self.current = None;
     }
+    pub(crate) fn ready_for(&self, prefs: &Reading) -> bool {
+        self.current.as_ref().is_some_and(|s| *s == prefs.wallpaper) && self.texture.is_some()
+    }
     pub(crate) fn loading(&self) -> bool {
         self.pending.is_some()
     }
@@ -55,7 +59,20 @@ impl Cache {
         prefs: &Reading,
         preview: Option<&super::color_well::Picker>,
     ) {
-        let matches = |s: &Source| Some(&s.0) == prefs.wallpaper.as_ref() && prefs.blur == s.1;
+        self.refresh(ctx, prefs, preview, false);
+    }
+
+    pub(crate) fn refresh(
+        &mut self,
+        ctx: &Context,
+        prefs: &Reading,
+        preview: Option<&super::color_well::Picker>,
+        editing: bool,
+    ) {
+        // A disabled wallpaper has no decode, GPU allocation or wakeups
+        // outside its settings page. The editor reuses the one texture.
+        let wanted = editing || prefs.use_wallpaper();
+        let matches = |s: &Source| wanted && *s == prefs.wallpaper;
         if let Some((_, rx)) = &mut self.pending {
             let result = rx.try_recv();
             if !matches!(result, Err(TryRecvError::Empty))
@@ -64,27 +81,26 @@ impl Cache {
             {
                 self.current = Some(source);
                 self.texture = result.ok().flatten().map(|data| {
-                    self.scrim = reading_scrim(&data);
-                    ctx.load_texture("terminal-background", data, egui::TextureOptions::LINEAR)
+                    self.scrim = reading_scrim(&data[0]);
+                    data.map(|image| {
+                        ctx.load_texture("terminal-background", image, egui::TextureOptions::LINEAR)
+                    })
                 });
             }
         }
-        if prefs.wallpaper.is_none() {
+        if !wanted {
             self.current = None;
             self.texture = None;
-        } else if self.pending.is_none()
-            && !self.current.as_ref().is_some_and(matches)
-            && let Some(file) = prefs.wallpaper.clone()
-        {
+        } else if self.pending.is_none() && !self.current.as_ref().is_some_and(matches) {
+            let file = prefs.wallpaper.clone();
             let max_side = ctx.input(|i| i.max_texture_side);
-            let blur = prefs.blur;
             let (tx, rx) = oneshot::channel();
             let wake = ctx.clone();
-            let source = (file.clone(), blur);
+            let source = file.clone();
             if std::thread::Builder::new()
                 .name("terminal-background".into())
                 .spawn(move || {
-                    let result = crate::raster::wallpaper(&file, blur, max_side);
+                    let result = crate::raster::wallpaper_layers(file.as_deref(), max_side);
                     if tx.send(result).is_ok() {
                         wake.request_repaint();
                     }
@@ -97,11 +113,10 @@ impl Cache {
                 self.texture = None;
             }
         }
-        let tex = self.texture.as_ref().filter(|_| {
-            self.current
-                .as_ref()
-                .is_some_and(|s| Some(&s.0) == prefs.wallpaper.as_ref())
-        });
+        let tex = self
+            .texture
+            .as_ref()
+            .filter(|_| self.current.as_ref().is_some_and(|s| *s == prefs.wallpaper));
         let active = Surface {
             hidden: prefs.hide_stripes,
             app: prefs.app_wallpaper,
@@ -121,16 +136,15 @@ impl Cache {
             ],
             focal: prefs.focal,
             zoom: prefs.zoom,
-            image: tex.map(TextureHandle::id),
-            // Cap only the image. Even with extra contrast off, a white or
-            // black picture must not wash out the opposite theme's labels.
-            scrim: if prefs.protect {
-                self.scrim.max(0.88)
+            image: tex.map(|items| items.each_ref().map(TextureHandle::id)),
+            blur: prefs.blur_level(),
+            scrim: self.scrim,
+            size: tex.map_or(Vec2::ZERO, |t| t[0].size_vec2()),
+            opacity: if prefs.use_wallpaper() {
+                prefs.opacity.min(100)
             } else {
-                0.82
+                0
             },
-            size: tex.map_or(Vec2::ZERO, TextureHandle::size_vec2),
-            opacity: prefs.opacity.min(100),
             layout: prefs.layout,
             protect: prefs.protect,
         };
@@ -210,7 +224,15 @@ fn stripe(ui: &Ui, s: Surface, photo: bool, row: usize) -> Color32 {
                 + 0.7152 * f32::from(g.abs_diff(p.bg.g()))
                 + 0.0722 * f32::from(b.abs_diff(p.bg.b())))
             .max(1.);
-            alpha = alpha.min(if photo { 22. } else { 48. } / distance);
+            alpha = alpha.min(
+                if photo && s.protect {
+                    18.
+                } else if photo {
+                    29.
+                } else {
+                    48.
+                } / distance,
+            );
         }
         if photo {
             tint.gamma_multiply(alpha)
@@ -255,15 +277,32 @@ pub(crate) fn crop_editor(ui: &mut Ui, prefs: &mut Reading, size: Vec2) {
     let s = surface(ui);
     let Some(tex) = s.image else { return };
     let (rect, hit) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+    let guides = adjust(ui, prefs, s.size, hit);
     let (_, uv) = crop(rect, s.size, 0, prefs.focal, prefs.zoom);
+    let p = ui.painter_at(rect);
+    p.add(egui::epaint::RectShape::filled(rect, 12., Color32::WHITE).with_texture(tex[0], uv));
+    grid(&p, rect, guides);
+}
+
+fn adjust(ui: &Ui, prefs: &mut Reading, image: Vec2, hit: egui::Response) -> f32 {
+    let rect = hit.rect;
+    let (_, uv) = crop(rect, image, 0, prefs.focal, prefs.zoom);
     let mut d = hit.drag_delta();
     let old_zoom = prefs.zoom;
     if hit.hovered() {
-        let wheel = ui.input(|i| i.raw_scroll_delta.y);
+        // Consume the same motion that zooms the photo. Let the outer
+        // scroll view handle wheel input elsewhere on the settings page.
+        let wheel = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta.y));
         if wheel != 0. {
-            prefs.zoom = (prefs.zoom as f32 + (wheel * 0.1).clamp(-6., 6.))
-                .round()
-                .clamp(0., 100.) as u8;
+            let key = hit.id.with("wheel");
+            let delta = ui.data_mut(|data| {
+                let pending = data.get_temp_mut_or_default::<f32>(key);
+                *pending += wheel * 0.12;
+                let whole = pending.round();
+                *pending -= whole;
+                whole
+            });
+            prefs.zoom = (prefs.zoom as f32 + delta).clamp(0., 100.) as u8;
         }
     }
     if hit.clicked() || hit.dragged() {
@@ -272,10 +311,15 @@ pub(crate) fn crop_editor(ui: &mut Ui, prefs: &mut Reading, size: Vec2) {
     if hit.has_focus() {
         d -= super::color_well::arrows(ui) * 6.;
     }
-    if d != Vec2::ZERO || prefs.zoom != old_zoom {
+    if hit.double_clicked() {
+        prefs.zoom = 0;
+        prefs.focal = [5000; 2];
+        prefs.layout = 0;
+    } else if d != Vec2::ZERO || prefs.zoom != old_zoom {
+        prefs.layout = 0;
         let anchor = hit.hover_pos().unwrap_or(rect.center());
         let offset = (anchor - rect.center()) / rect.size();
-        let span = crop(rect, s.size, 0, prefs.focal, prefs.zoom).1.size();
+        let span = crop(rect, image, 0, prefs.focal, prefs.zoom).1.size();
         let center = uv.center() + offset * (uv.size() - span) - d / rect.size() * span;
         let center = center.clamp(
             (span * 0.5).to_pos2(),
@@ -286,9 +330,6 @@ pub(crate) fn crop_editor(ui: &mut Ui, prefs: &mut Reading, size: Vec2) {
             (center.y * 10000.).round() as u16,
         ];
     }
-    let (_, uv) = crop(rect, s.size, 0, prefs.focal, prefs.zoom);
-    let p = ui.painter_at(rect);
-    p.add(egui::epaint::RectShape::filled(rect, 12., Color32::WHITE).with_texture(tex, uv));
     let guides = super::motion(
         ui,
         hit.id.with("guides"),
@@ -300,6 +341,109 @@ pub(crate) fn crop_editor(ui: &mut Ui, prefs: &mut Reading, size: Vec2) {
         egui::CursorIcon::Grab
     };
     hit.on_hover_and_drag_cursor(cursor);
+    guides
+}
+
+// Record this before CentralPanel consumes the available rect. Recomputing
+// it from the settings scroll area would give a different crop on resize.
+pub(crate) fn remember_workspace(ctx: &Context) {
+    let size = ctx.available_rect().size();
+    ctx.data_mut(|d| d.insert_temp(key().with("workspace"), size));
+}
+pub(crate) fn target(ctx: &Context, whole: bool) -> Vec2 {
+    if !whole
+        && let Some(size) = ctx.data(|d| d.get_temp::<Vec2>(key().with("workspace")))
+        && size.x > 0.
+        && size.y > 0.
+    {
+        return size;
+    }
+    ctx.content_rect().size().max(Vec2::splat(1.))
+}
+
+pub(crate) fn preview(ui: &mut Ui, prefs: &mut Reading, bounds: Rect, ready: bool) {
+    let mut s = surface(ui);
+    let target = target(ui.ctx(), prefs.app_wallpaper);
+    let size = target * (bounds.size() / target).min_elem();
+    let rect = Rect::from_min_size(
+        egui::pos2(bounds.left(), bounds.center().y - size.y * 0.5),
+        size,
+    );
+    let c = colors(ui);
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 11., c.bg);
+    let guides = if ready && s.image.is_some() {
+        let hit = ui.interact(
+            rect,
+            ui.id().with("wallpaper-preview"),
+            egui::Sense::click_and_drag(),
+        );
+        hit.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Image,
+                true,
+                crate::locale::localize("裁切壁纸"),
+            )
+        });
+        adjust(ui, prefs, s.size, hit)
+    } else {
+        0.
+    };
+    s.zoom = prefs.zoom;
+    s.focal = prefs.focal;
+    s.layout = prefs.layout;
+    s.app = prefs.app_wallpaper;
+    s.blur = prefs.blur_level();
+    s.opacity = prefs.opacity.min(100);
+    s.protect = prefs.protect;
+    s.hidden = prefs.hide_stripes;
+    let paper = ready && paint_image(&p, s, rect, 11);
+    // While positioning, expose the photograph. Release to see the
+    // exact opacity and readability of the working surface again.
+    if guides > 0.
+        && let Some(ids) = s.image
+    {
+        let (area, uv) = crop(rect, s.size, s.layout, s.focal, s.zoom);
+        p.add(
+            egui::epaint::RectShape::filled(area, 11., Color32::WHITE.gamma_multiply(guides))
+                .with_texture(ids[0], uv),
+        );
+    }
+    let shades = [stripe(ui, s, paper, 0), stripe(ui, s, paper, 1)];
+    let mut text = ui.painter_at(rect.shrink(6.));
+    text.set_opacity((1. - guides) * ui.opacity());
+    let lines = [
+        "$ pwd",
+        "/workspace/project",
+        "$ git status --short",
+        " M  src/main.rs",
+        "$ ",
+    ];
+    for i in 0..((rect.height() - 12.) / 19.) as usize {
+        let row = Rect::from_min_size(
+            rect.min + egui::vec2(6., 6. + 19. * i as f32),
+            egui::vec2((rect.width() - 12.).max(0.), 19.),
+        );
+        text.rect_filled(row, 0., shades[i % 2]);
+        if let Some(line) = lines.get(i) {
+            text.text(
+                row.left_center() + egui::vec2(5., 0.),
+                egui::Align2::LEFT_CENTER,
+                line,
+                egui::FontId::monospace(12.),
+                if i % 2 == 0 { c.primary } else { c.ink },
+            );
+        }
+    }
+    grid(&p, rect, guides);
+    p.rect_stroke(
+        rect,
+        11.,
+        egui::Stroke::new(1_f32, c.ink.gamma_multiply(0.14)),
+        egui::StrokeKind::Inside,
+    );
+}
+fn grid(p: &egui::Painter, rect: Rect, guides: f32) {
     if guides <= 0. {
         return;
     }
@@ -371,15 +515,47 @@ pub(crate) fn protected_background(ui: &Ui, photo: bool, bands: [Color32; 2]) ->
 }
 impl Surface {
     fn image_alpha(self) -> u8 {
-        (255. * (self.opacity as f32 / 100.) * (1. - self.scrim)).round() as u8
+        // Keep text and controls opaque. Only attenuate the underlying photo.
+        let strength = self.opacity.min(100) as f32 / 100.;
+        let amount = if self.protect {
+            strength * (1. - self.scrim.max(0.82))
+        } else {
+            strength * 0.32
+        };
+        (255. * amount).round() as u8
     }
     fn visible(self) -> bool {
         self.image.is_some() && self.image_alpha() != 0
     }
 }
+/// The navigation rail, folded side panes and child title bars share one
+/// tint. Only the background is translucent. Labels never inherit opacity.
+pub(crate) fn rail(fill: Color32, paper: bool) -> Color32 {
+    if paper {
+        fill.gamma_multiply(0.28)
+    } else {
+        fill
+    }
+}
+pub(crate) fn window_paper(ctx: &Context) -> bool {
+    let s = ctx
+        .data(|d| d.get_temp::<Surface>(key()))
+        .unwrap_or_default();
+    s.app && s.visible()
+}
 pub(crate) fn file_paper(ui: &Ui) -> bool {
     let s = surface(ui);
     s.app && s.visible()
+}
+/// Apply to the content UI only, never to floating menus, dialogs or ANSI
+/// backgrounds. Every table and nested inspector inherits the same material.
+pub(crate) fn style_content(ui: &mut Ui) {
+    let ink = colors(ui).ink;
+    let accent = colors(ui).primary;
+    let v = ui.visuals_mut();
+    v.faint_bg_color = ink.gamma_multiply(if v.dark_mode { 0.09 } else { 0.055 });
+    v.widgets.noninteractive.bg_stroke.color = ink.gamma_multiply(0.14);
+    v.selection.bg_fill = accent.gamma_multiply(if v.dark_mode { 0.30 } else { 0.16 });
 }
 pub(crate) fn workspace_paper(ui: &Ui) -> bool {
     surface(ui).visible()
@@ -409,6 +585,7 @@ pub(crate) fn backdrop(ctx: &Context, layer: Layer) -> bool {
     painter.rect_filled(rect, 0., super::palette(ctx.style().visuals.dark_mode).bg);
     paint_image(&painter, s, rect, 0)
 }
+#[cfg(test)]
 pub(crate) fn paint(ui: &Ui, rect: Rect, radius: u8) -> bool {
     paint_image(&ui.painter_at(rect), surface(ui), rect, radius)
 }
@@ -419,15 +596,58 @@ fn paint_image(painter: &egui::Painter, s: Surface, rect: Rect, radius: u8) -> b
         return false;
     }
     let (area, uv) = crop(rect, s.size, s.layout, s.focal, s.zoom);
-    // A single textured quad below the UI. Never tint an already drawn widget.
-    let tint = Color32::from_white_alpha(alpha);
-    painter.add(egui::epaint::RectShape::filled(area, radius, tint).with_texture(id, uv));
+    // Fit keeps every pixel of the original. Continue behind the empty
+    // margins with the softest cover layer, without tinting the image twice.
+    if s.layout == 1 && s.app && (area.size() - rect.size()).abs().max_elem() > 0.5 {
+        let cover = fit(rect, s.size, 0).1;
+        let soft = egui::epaint::RectShape::filled(rect, radius, Color32::from_white_alpha(alpha))
+            .with_texture(id[3], cover);
+        let (axis, lo, hi) = if area.width() < rect.width() - 0.5 {
+            (0, area.left(), area.right())
+        } else {
+            (1, area.top(), area.bottom())
+        };
+        let mut leading = rect;
+        leading.max[axis] = lo;
+        let mut trailing = rect;
+        trailing.min[axis] = hi;
+        for clip in [leading, trailing] {
+            painter.with_clip_rect(clip).add(soft.clone());
+        }
+    }
+    let level = f32::from(s.blur.min(100)) * 0.03;
+    let base = (level as usize).min(2);
+    // Account for source-over compositing so a change of blur doesn't
+    // brighten or darken an opaque photograph.
+    let upper = (f32::from(alpha) * (level - base as f32)).round() as u8;
+    let lower = (255. * f32::from(alpha - upper) / f32::from(255 - upper)).round() as u8;
+    for (texture, weight) in [(id[base], lower), (id[base + 1], upper)] {
+        if weight != 0 {
+            let tint = Color32::from_white_alpha(weight);
+            painter
+                .add(egui::epaint::RectShape::filled(area, radius, tint).with_texture(texture, uv));
+        }
+    }
     true
 }
 
 #[test]
 fn reading_layout_and_defaults() -> Result<(), Box<dyn std::error::Error>> {
     use crate::model::Book;
+    for (legacy, expected) in [(false, 0), (true, 50)] {
+        let prefs: Reading =
+            serde_json::from_value(serde_json::json!({"wallpaper":"image.jpg","blur":legacy}))?;
+        assert!(prefs.use_wallpaper());
+        assert_eq!(prefs.blur_level(), expected);
+        let new = Reading {
+            wallpaper_enabled: Some(false),
+            blur_amount: Some(82),
+            ..prefs
+        };
+        let loaded: Reading = serde_json::from_slice(&serde_json::to_vec(&new)?)?;
+        assert!(!loaded.use_wallpaper());
+        assert_eq!(loaded.blur_level(), 82);
+    }
     let sharp = egui::ColorImage::new([2, 1], vec![Color32::WHITE, Color32::BLACK]);
     let calm = egui::ColorImage::new([2, 1], vec![Color32::WHITE; 2]);
     assert!(reading_scrim(&sharp) > 0.90);

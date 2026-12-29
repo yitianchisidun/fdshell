@@ -116,7 +116,10 @@ def build(wix, destination, test_id=None, *, executable=ROOT / "bin/fdshell.exe"
             signing.apply(bridge)
         owned = managed_files(source / "fdshell.wxs", runtime)
         upgrade = stage / "upgrade.exe"
-        subprocess.run(["rustc", "--edition=2024", "-C", "opt-level=s", "-C", "strip=symbols",
+        # The custom action is an uncompressed MSI Binary stream. Optimize only
+        # this short-lived helper for size, including its static Rust runtime.
+        subprocess.run(["rustc", "--edition=2024", "-C", "opt-level=z", "-C", "strip=symbols",
+                        "-C", "lto=fat", "-C", "codegen-units=1", "-C", "panic=abort",
                         f"--remap-path-prefix={ROOT}=/fdshell", source / "upgrade.rs", "-o", upgrade],
                        check=True, timeout=90,
                        env={**os.environ, "FDSHELL_MSI_FILES": owned})

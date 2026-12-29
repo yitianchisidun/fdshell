@@ -97,6 +97,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         rc.args(["/nologo", "/fo"]).arg(&resource).arg("app.rc");
         (rc, resource)
     } else {
+        // MinGW can leave a second, non-loadable COFF symbol table in
+        // remapped release builds. Strip at link time, before MSI signing.
+        if env::var("PROFILE")? == "release" && env::var("CARGO_CFG_TARGET_ENV")? == "gnu" {
+            println!("cargo:rustc-link-arg-bins=-Wl,--strip-all");
+        }
         let resource = out.join("app.o");
         let mut rc = Command::new("windres");
         // The static RC file has no includes. The standalone Rust GNU toolchain

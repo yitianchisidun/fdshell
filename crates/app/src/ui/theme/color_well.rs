@@ -1,7 +1,7 @@
 //! Shared sRGB well. Selection is synchronous, only the lens animates.
 use super::{colors, glass, motion};
 use crate::{
-    egui::{self, Align, Color32, Context, Layout, Rect, Sense, Stroke, Ui, vec2},
+    egui::{self, Align, Color32, Context, Rect, Sense, Stroke, Ui, vec2},
     files::picker::{Pick, Selection},
     locale::localize as l,
 };
@@ -26,23 +26,6 @@ fn parse(text: &str) -> Option<[u8; 3]> {
         6 => Some([(n >> 16) as u8, (n >> 8) as u8, n as u8]),
         _ => None,
     }
-}
-fn lens(ui: &Ui, r: Rect, c: Color32, t: f32) {
-    let p = ui.painter();
-    let radius = r.height() * 0.5;
-    p.rect_stroke(
-        r.expand(0.8),
-        radius + 1.,
-        Stroke::new(1.6_f32, Color32::from_black_alpha(80)),
-        egui::StrokeKind::Middle,
-    );
-    glass::thumb(ui, r, radius, c, t);
-    p.rect_stroke(
-        r,
-        radius,
-        Stroke::new(2_f32, Color32::WHITE),
-        egui::StrokeKind::Inside,
-    );
 }
 pub(crate) fn well(ui: &mut Ui, color: Color32, label: &str, active: bool) -> bool {
     let (r, hit) = ui.allocate_exact_size(vec2(34., 34.), Sense::click());
@@ -76,70 +59,124 @@ pub(crate) fn zoom(ui: &mut Ui, value: &mut u8) {
 fn percentage(ui: &mut Ui, label: &str, value: &mut u8, zoom: bool) {
     let max = 100;
     *value = (*value).min(max);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.;
-        let w = ui.available_width();
-        let label_w = (w * 0.31).min(116.);
-        ui.allocate_ui_with_layout(
-            vec2(label_w, 32.),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_min_width(label_w.min(100.));
-                ui.label(label);
-            },
-        );
-        let (area, hit) = ui.allocate_exact_size(
-            vec2((ui.available_width() - 56.).max(40.), 32.),
-            Sense::click_and_drag(),
-        );
-        let rail = area.shrink2(vec2(12., 0.));
-        if let Some(pos) = hit.interact_pointer_pos() {
-            *value =
-                (((pos.x - rail.left()) / rail.width()).clamp(0., 1.) * max as f32).round() as u8;
-            hit.request_focus();
+    // Reserve the whole row. Paint and hit-test independently, so changing
+    // numbers, raising the lens, or switching language never moves the rail.
+    let (row, slot) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+    let label_w = (row.width() * 0.23).clamp(72., 94.);
+    let area = Rect::from_min_max(row.min + vec2(label_w, 0.), row.max - vec2(50., 0.));
+    let mut hit = ui.interact(area, slot.id.with("level"), Sense::click_and_drag());
+    let rail = area.shrink2(vec2(10., 0.));
+    let before = *value;
+    let id = hit.id.with("contact");
+    let glass = glass::enabled(ui.ctx());
+    let prior = ui.data(|data| data.get_temp::<LevelDrag>(id));
+    let mut drag = prior.unwrap_or_default();
+    if let Some(pos) = hit.interact_pointer_pos() {
+        // Preserve the point grabbed on the thumb. A track click, on
+        // the other hand, seeks immediately even without a drag.
+        if !drag.contact.down || ui.input(|i| i.pointer.primary_pressed()) {
+            let center = rail.left() + rail.width() * f32::from(before) / f32::from(max);
+            let dx = pos.x - center;
+            drag.grab = if dx.abs() <= 9. { dx } else { 0. };
         }
-        if hit.has_focus() {
-            ui.input_mut(|i| {
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
-                    *value = value.saturating_sub(1)
-                }
-                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
-                    *value = value.saturating_add(1).min(max)
-                }
-            });
-        }
-        let f = *value as f32 / max as f32;
-        let t = motion(ui, hit.id, hit.is_pointer_button_down_on());
-        let p = ui.painter();
-        let c = colors(ui);
-        let center = rail.left_center() + vec2(rail.width() * f, 0.);
-        p.line_segment(
-            [rail.left_center(), rail.right_center()],
-            Stroke::new(5_f32, c.ink.gamma_multiply(0.19)),
-        );
-        p.line_segment([rail.left_center(), center], Stroke::new(5_f32, c.primary));
-        let knob = Color32::WHITE;
-        let knob_rect = Rect::from_center_size(center, vec2(26., 18.) + vec2(5., 5.) * t);
-        if hit.has_focus() && super::keyboard_focus(ui) {
-            p.rect_stroke(
-                knob_rect.expand(3.),
-                14.,
-                Stroke::new(2_f32, c.primary),
-                egui::StrokeKind::Outside,
-            );
-        }
-        lens(ui, knob_rect, knob, t);
-        hit.widget_info(|| egui::WidgetInfo::slider(hit.enabled(), *value as f64, label));
-        hit.on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let amount = if zoom {
-                100 + 3 * u16::from(*value)
-            } else {
-                u16::from(*value)
-            };
-            ui.label(format!("{amount}%"));
+        *value = (((pos.x - drag.grab - rail.left()) / rail.width().max(1.)).clamp(0., 1.)
+            * f32::from(max))
+        .round() as u8;
+        hit.request_focus();
+    }
+    let (t, stretch) = if glass {
+        let stretch = drag.contact.update(ui, &hit, false).x.abs();
+        (drag.contact.lift, stretch)
+    } else {
+        drag.contact.down = hit.is_pointer_button_down_on();
+        (0., 0.)
+    };
+    if drag.contact.down || t > 0. {
+        ui.data_mut(|data| data.insert_temp(id, drag));
+    } else if prior.is_some() {
+        ui.data_mut(|data| data.remove::<LevelDrag>(id));
+    }
+    if hit.has_focus() {
+        ui.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+                *value = 0;
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+                *value = max;
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                *value = value.saturating_sub(1)
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                *value = value.saturating_add(1).min(max)
+            }
         });
-    });
+    }
+    if before != *value {
+        hit.mark_changed();
+    }
+    let p = ui.painter();
+    let c = colors(ui);
+    let font = FontId::proportional(super::BODY);
+    p.text(
+        row.left_center(),
+        Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        c.ink,
+    );
+    let f = *value as f32 / max as f32;
+    let center = rail.left_center() + vec2(rail.width() * f, 0.);
+    // Scale the macOS 2x reference (48 by 40, 12-pixel track) to our
+    // compact desktop row. Only the moving lens changes shape.
+    let scale = ui.ctx().pixels_per_point();
+    let thickness = (4.5 * scale).round() / scale;
+    let track = Rect::from_center_size(rail.center(), vec2(rail.width() + thickness, thickness));
+    let muted = if ui.visuals().dark_mode {
+        Color32::from_white_alpha(45)
+    } else {
+        Color32::from_black_alpha(22)
+    };
+    p.rect_filled(track, thickness * 0.5, muted);
+    if f > 0. {
+        let mut fill = track;
+        fill.max.x = center.x + thickness * 0.5;
+        p.rect_filled(fill, thickness * 0.5, c.primary);
+    }
+    let size = vec2(18., 15.) + vec2(11. + 5. * stretch, 7. - stretch) * t;
+    let knob_rect = Rect::from_center_size(center, size);
+    let radius = size.y * 0.5;
+    let shadow = egui::epaint::Shadow {
+        offset: [0, (1. + 2. * t) as i8],
+        blur: (4. + 5. * t) as u8,
+        spread: 0,
+        color: Color32::from_black_alpha(47),
+    };
+    p.add(shadow.as_shape(knob_rect, radius));
+    glass::thumb(ui, knob_rect, radius, Color32::WHITE, t);
+    if hit.has_focus() && super::keyboard_focus(ui) {
+        p.rect_stroke(
+            knob_rect.expand(3.),
+            14.,
+            Stroke::new(2_f32, c.primary),
+            egui::StrokeKind::Outside,
+        );
+    }
+
+    hit.widget_info(|| egui::WidgetInfo::slider(hit.enabled(), *value as f64, label));
+    hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let amount = if zoom {
+        100 + 3 * u16::from(*value)
+    } else {
+        u16::from(*value)
+    };
+    p.text(
+        row.right_center(),
+        Align2::RIGHT_CENTER,
+        format!("{amount}%"),
+        font,
+        c.ink,
+    );
 }
 
 use egui::{Align2, FontId, Pos2, TextureHandle, Vec2, pos2};
@@ -174,7 +211,12 @@ fn smooth(t: f32) -> f32 {
     x * x * (3. - 2. * x)
 }
 // Contact stretch is visual only. The pointer is always sampled in logical coordinates.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
+struct LevelDrag {
+    contact: Contact,
+    grab: f32,
+}
+#[derive(Clone, Copy, Default)]
 struct Contact {
     down: bool,
     start: f64,
@@ -207,7 +249,10 @@ impl Contact {
             && p != self.last
         {
             let d = (p - self.last) / (((now - self.travel) * 1000.) as f32).max(7.);
-            self.velocity = vec2(d.x.tanh(), if vertical { d.y.tanh() } else { 0. });
+            let target = vec2(d.x.tanh(), if vertical { d.y.tanh() } else { 0. });
+            // Smooth the optical stretch, never the position or sampled value.
+            let blend = 1. - (-((now - self.travel) as f32) / 0.032).exp();
+            self.velocity += (target - self.velocity) * blend;
             self.last = p;
             self.travel = now;
         }
@@ -243,9 +288,11 @@ impl Panel {
         let p = ui.painter_at(r);
         let font = FontId::proportional(size);
         let galley = p.layout_no_wrap(text.to_string(), font, ink);
-        if galley.size().x > r.width() - 4. * self.k {
-            size *= ((r.width() - 4. * self.k) / galley.size().x).max(0.65);
+        if galley.size().x <= r.width() - 4. * self.k {
+            p.galley(r.center() - galley.size() * 0.5, galley, ink);
+            return;
         }
+        size *= ((r.width() - 4. * self.k) / galley.size().x).max(0.65);
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
@@ -309,29 +356,44 @@ impl Panel {
                 .clicked()
     }
     fn cursor(self, ui: &Ui, p: Pos2, lift: f32, v: Vec2, pad: bool, light: bool) {
-        let r = if pad {
-            5.1 + lift * 1.3
+        let glass = glass::enabled(ui.ctx());
+        let t = if glass { lift } else { 0. };
+        let r = if pad { 5.1 } else { 7.6 };
+        let base = Vec2::splat(r * 2.);
+        let raised = if pad {
+            Vec2::splat(32.)
         } else {
-            7.4 + lift * 2.3
+            vec2(39., 24.)
         };
-        if lift > 0.01 && glass::enabled(ui.ctx()) {
-            let size =
-                Vec2::splat(r * 2.) + (vec2(25., if pad { 25. } else { 9. }) + v.abs() * 9.) * lift;
-            glass::thumb(
-                ui,
-                Rect::from_center_size(p, size * self.k),
-                size.min_elem() * self.k * 0.5,
-                Color32::WHITE,
-                lift,
+        let size = (base + (raised - base + v.abs() * 4.) * t) * self.k;
+        let rect = Rect::from_center_size(p, size);
+        let radius = size.y * 0.5;
+        let painter = ui.painter();
+        let shadow = egui::epaint::Shadow {
+            offset: [0, (1. + 2. * t) as i8],
+            blur: (3. + 7. * t) as u8,
+            spread: 0,
+            color: Color32::from_black_alpha(60),
+        };
+        painter.add(shadow.as_shape(rect, radius));
+        if t > 0.01 {
+            glass::thumb(ui, rect, radius, Color32::WHITE, t);
+        }
+        // The resting white annulus opens into one clear lens. A second
+        // solid ring over the raised thumb hides the hue being inspected.
+        let rim = if pad { 1. - t * 0.56 } else { 1. - t };
+        if rim > 0.01 {
+            painter.circle_stroke(
+                p,
+                r * self.k,
+                Stroke::new(2.1 * self.k, Color32::WHITE.gamma_multiply(rim)),
             );
         }
-        ui.painter()
-            .circle_stroke(p, r * self.k, Stroke::new(2.1 * self.k, Color32::WHITE));
         if light {
-            ui.painter().circle_stroke(
+            painter.circle_stroke(
                 p,
                 (r - 1.5) * self.k,
-                Stroke::new(self.k, Color32::from_black_alpha(95)),
+                Stroke::new(self.k, Color32::from_black_alpha(95).gamma_multiply(rim)),
             );
         }
     }
@@ -395,7 +457,11 @@ impl Gradient {
                 let c = rgb(if let Some(h) = hue {
                     hsb(h, u, 1. - v)
                 } else {
-                    hsb(u, 0.87, 0.98)
+                    hsb(
+                        ((x - r) / (rect.width() - 2. * r)).clamp(0., 1.),
+                        0.94,
+                        0.99,
+                    )
                 });
                 let p = rect.min + vec2(x, y);
                 mesh.colored_vertex(p, c);
@@ -459,7 +525,10 @@ impl Sample {
                         .name("sample-picture".into())
                         .spawn(move || {
                             if tx
-                                .send(crate::raster::wallpaper(&paths[0], false, side))
+                                .send(
+                                    crate::raster::wallpaper(&paths[0], side)
+                                        .map(crate::raster::pixels),
+                                )
                                 .is_ok()
                             {
                                 wake.request_repaint();
@@ -549,7 +618,11 @@ impl Picker {
         self.text = hex(c);
     }
     fn update(&mut self) {
-        self.color = hsb(self.h, self.s, self.v);
+        let next = hsb(self.h, self.s, self.v);
+        if self.color == next {
+            return;
+        }
+        self.color = next;
         self.swatches[self.index] = self.color;
         self.text = hex(self.color);
     }
@@ -567,8 +640,7 @@ impl Picker {
                 self.set(self.swatches[i]);
             }
         } else if let Some((r, p)) = pointer("stripe-hue") {
-            self.h = ((p.x - r.left()) / (r.width() * 291. / 292.)).clamp(0., 1.);
-            self.update();
+            self.hue_at(r, p);
         } else if self.sample.image.is_none()
             && let Some((r, p)) = pointer("stripe-hsb-plane")
         {
@@ -576,6 +648,14 @@ impl Picker {
                 .clamp(Vec2::ZERO, Vec2::splat(1.));
             self.s = at.x;
             self.v = 1. - at.y;
+            self.update();
+        }
+    }
+    fn hue_at(&mut self, r: Rect, p: Pos2) {
+        let padding = r.width() * (6.5 / 292.);
+        let h = ((p.x - r.left() - padding) / (r.width() - 2. * padding)).clamp(0., 1.);
+        if self.h != h {
+            self.h = h;
             self.update();
         }
     }
@@ -719,8 +799,7 @@ impl Picker {
         }
         if let Some(p) = slider.interact_pointer_pos() {
             slider.request_focus();
-            self.h = ((p.x - hue.left()) / (291. * b.k)).clamp(0., 1.);
-            self.update();
+            self.hue_at(hue, p);
         } else if slider.has_focus() {
             let step = arrows(ui);
             if step != Vec2::ZERO {
@@ -751,7 +830,11 @@ impl Picker {
         } else {
             self.field.paint(ui, area, 17. * b.k, Some(self.h));
             let point = b.at(16. + 291. * self.s, 50. + 189. * (1. - self.v));
+            // Batch each row; the renderer can skip untouched rows during
+            // lens replay without locking the paint list for every dot.
+            let mut rows = Vec::with_capacity(15);
             for j in 0..15 {
+                let mut dots = Vec::with_capacity(23);
                 for i in 0..23 {
                     let mut q = b.at(24. + 12.5 * i as f32, 57.5 + 12.5 * j as f32);
                     let delta = (point - q) / b.k;
@@ -762,13 +845,15 @@ impl Picker {
                     let lum = brightness(hsb(self.h, loc.x, 1. - loc.y));
                     let tone =
                         Color32::WHITE.lerp_to_gamma(rgb([18, 24, 32]), smooth((lum - 0.6) / 0.22));
-                    p.circle_filled(
+                    dots.push(egui::Shape::circle_filled(
                         q,
                         (0.88 + 1.03 * axis + 0.74 * pull) * b.k,
                         tone.gamma_multiply((0.35 + axis * 0.63 + pull * 0.19).min(1.)),
-                    );
+                    ));
                 }
+                rows.push(egui::Shape::Vec(dots));
             }
+            p.extend(rows);
             b.cursor(
                 ui,
                 point,
@@ -780,7 +865,7 @@ impl Picker {
         }
         b.cursor(
             ui,
-            b.at(16. + 291. * self.h, 280.5),
+            b.at(22.5 + 279. * self.h, 280.5),
             self.hue.lift,
             dh,
             false,
@@ -924,8 +1009,23 @@ impl Picker {
             .min_elem()
             .clamp(0.55, 1.);
         let size = vec2(324., 400.) * k;
+        let mut frame = super::popup_frame(&ctx.style()).inner_margin(0);
+        if glass::enabled(ctx) {
+            frame = frame
+                .corner_radius(glass::WELL_RADIUS)
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 6],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if ctx.style().visuals.dark_mode {
+                        95
+                    } else {
+                        43
+                    }),
+                });
+        }
         let mut modal = super::dialog(ctx, id)
-            .frame(super::popup_frame(&ctx.style()).inner_margin(0))
+            .frame(frame)
             .backdrop_color(Color32::TRANSPARENT);
         if let Some(r) = self.anchor {
             let x = if r.left() - screen.left() > size.x + 10. {
@@ -993,4 +1093,50 @@ fn reading_palette_colors_roundtrip() {
         ],
         [228., 14., 15.]
     );
+}
+
+#[test]
+fn reading_slider_tracks_grab_and_releases() {
+    for liquid in [true, false] {
+        let ctx = crate::ui::ops_lab::scene();
+        glass::set_enabled(&ctx, liquid);
+        let mut value = 50;
+        let mut render = |events: Vec<egui::Event>| {
+            let mut row = Rect::NOTHING;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(346., 132.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let origin = ui.cursor().min;
+                    row = Rect::from_min_size(origin, vec2(ui.available_width(), 32.));
+                    slider(ui, "Opacity", &mut value);
+                });
+            });
+            (row, value)
+        };
+        let (row, _) = render(vec![]);
+        let start = row.left() + (row.width() * 0.23).clamp(72., 94.) + 10.;
+        let end = row.right() - 60.;
+        let at = |part: f32, dx: f32| pos2(start + (end - start) * part + dx, row.center().y);
+        let event = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let p = at(0.5, 7.);
+        render(vec![egui::Event::PointerMoved(p)]);
+        assert_eq!(render(vec![event(p, true)]).1, 50);
+        assert_eq!(render(vec![egui::Event::PointerMoved(at(0.75, 7.))]).1, 75);
+        assert_eq!(render(vec![event(at(0.75, 7.), false)]).1, 75);
+        assert_eq!(render(vec![]).1, 75);
+        let p = at(0.2, 0.);
+        render(vec![egui::Event::PointerMoved(p)]);
+        assert_eq!(render(vec![event(p, true)]).1, 20);
+        assert_eq!(render(vec![egui::Event::PointerMoved(at(1., 30.))]).1, 100);
+        assert_eq!(render(vec![event(at(1., 30.), false)]).1, 100);
+    }
 }

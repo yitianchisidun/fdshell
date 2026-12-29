@@ -226,7 +226,8 @@ fn task_line(ui: &mut Ui, line: Line<'_>) {
     );
     let mid = rect.center().y;
     let left = rect.left() + 40.;
-    let right = rect.right() - 5.;
+    // Leave room for the overlay thumb at its widest hover size.
+    let right = rect.right() - ui.spacing().scroll.bar_width.max(8.) - 4.;
     super::file_mark::paint(
         ui,
         line.name,
@@ -582,32 +583,38 @@ pub(super) fn status(ui: &mut Ui, state: &mut Transfer, history: &mut History, c
     }
     let screen = ui.ctx().content_rect();
     let width = (screen.width() - 52.).clamp(186., 432.);
-    egui::Popup::menu(&r)
-        .align(egui::RectAlign::TOP_END)
-        .gap(theme::GUTTER)
-        .frame(theme::popup(ui).inner_margin(14))
-        .width(width)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            theme::panel_body(ui, width);
-            panel_header(ui, Some((history, state)));
-            if !state.available()
-                || matches!(
-                    state,
-                    Transfer::Finished {
-                        attempted: false,
-                        ..
-                    }
-                )
-            {
-                ui.separator();
-                panel(ui, state);
-            }
-            if history.rows.is_empty() && !state.available() {
-                return;
-            }
-            history_list(ui, history, state.available(), width);
-        });
+    if history.reveal_drop && !matches!(state, Transfer::Gathering { .. }) {
+        history.reveal_drop = false;
+        if ui.is_enabled()
+            && !state.waiting()
+            && !matches!(state, Transfer::Idle)
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.ctx().memory(|m| m.top_modal_layer().is_none())
+        {
+            history.filter = 0;
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&r));
+        }
+    }
+    theme::anchored_panel(ui, egui::Popup::menu(&r), r.rect, width).show(|ui| {
+        theme::panel_body(ui, width);
+        panel_header(ui, Some((history, state)));
+        if !state.available()
+            || matches!(
+                state,
+                Transfer::Finished {
+                    attempted: false,
+                    ..
+                }
+            )
+        {
+            ui.separator();
+            panel(ui, state);
+        }
+        if history.rows.is_empty() && !state.available() {
+            return;
+        }
+        history_list(ui, history, state.available(), width);
+    });
 }
 
 fn history_list(ui: &mut Ui, history: &mut History, available: bool, width: f32) {
@@ -620,23 +627,45 @@ fn history_list(ui: &mut Ui, history: &mut History, available: bool, width: f32)
         &mut history.filter,
         &["全部", "已完成", "失败", "已取消"].map(l),
     );
+    let warn = theme::colors(ui).warn;
+    let classify = |row: &crate::files::send::Record| match row.result {
+        Ok(()) if row.tick.skipped > 0 => (1, warn, "有跳过项"),
+        Ok(()) => (1, green, "已完成"),
+        Err("已取消") => (3, warn, "已取消"),
+        Err(_) => (2, error, "失败"),
+    };
+    let mut rows = history
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let (filter, color, label) = classify(row);
+            (history.filter == 0 || filter == history.filter).then_some((row, color, label))
+        })
+        .peekable();
+    let height = list_heights(ui.ctx().content_rect().height(), !available).1;
+    if rows.peek().is_none() {
+        if available {
+            let (bounds, _) =
+                ui.allocate_exact_size(egui::vec2(width, height.min(96.)), egui::Sense::hover());
+            let center = bounds.center();
+            Rail::Transfer.paint(ui, center - egui::vec2(0., 13.), muted);
+            ui.painter().text(
+                center + egui::vec2(0., 13.),
+                egui::Align2::CENTER_CENTER,
+                l("暂无记录"),
+                egui::FontId::proportional(theme::CAPTION),
+                muted,
+            );
+        }
+        return;
+    }
     egui::ScrollArea::vertical()
         .id_salt(("history", history.filter))
-        .max_height(list_heights(ui.ctx().content_rect().height(), !available).1)
+        .min_scrolled_height(0.)
+        .max_height(height)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.set_min_width(width);
-            let mut empty = true;
-            for row in &history.rows {
-                let (filter, color, label) = match row.result {
-                    Ok(()) if row.tick.skipped > 0 => (1, theme::colors(ui).warn, "有跳过项"),
-                    Ok(()) => (1, green, "已完成"),
-                    Err("已取消") => (3, theme::colors(ui).warn, "已取消"),
-                    Err(_) => (2, error, "失败"),
-                };
-                if history.filter != 0 && filter != history.filter {
-                    continue;
-                }
-                empty = false;
+            for (row, color, label) in rows {
                 let message = row.result.err().filter(|e| *e != "已取消");
                 if message.is_none()
                     && !ui.is_rect_visible(egui::Rect::from_min_size(
@@ -680,23 +709,14 @@ fn history_list(ui: &mut Ui, history: &mut History, available: bool, width: f32)
                     ui.colored_label(error, l(e));
                 }
             }
-            if empty && available {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(24.);
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::hover());
-                    Rail::Transfer.paint(ui, rect.center(), muted);
-                    ui.caption(l("暂无记录"));
-                    ui.add_space(24.);
-                });
-            }
         });
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn frame_probe_transfers() {
+    use super::{History, Transfer, egui};
+    use crate::ui::{ops_lab::scene, test_frame::Capture};
+    fn samples() -> History {
         let rows = (0..128)
             .map(|i| crate::files::send::Record {
                 name: format!("log-{i}.txt"),
@@ -711,7 +731,14 @@ mod tests {
                 result: if i % 7 == 0 { Err("已取消") } else { Ok(()) },
             })
             .collect();
-        let mut history = super::History { rows, filter: 0 };
+        History {
+            rows,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn frame_probe_transfers() {
+        let mut history = samples();
         super::super::frame_tests::measure("transfer-128", |ui, i| {
             ui.set_width(392.);
             super::progress(ui, (i % 60) as f32 / 60., super::super::success(ui), true);
@@ -719,6 +746,163 @@ mod tests {
         });
     }
 
+    fn completed() -> Transfer {
+        Transfer::Finished {
+            path: "/tmp".into(),
+            result: Ok(()),
+            attempted: true,
+            report: None,
+            download: false,
+        }
+    }
+
+    #[test]
+    fn transfer_drop_opens_once_after_gathering() {
+        let ctx = scene();
+        let mut history = History {
+            reveal_drop: true,
+            filter: 2,
+            ..Default::default()
+        };
+        let mut state = Transfer::Idle;
+        assert!(state.gather(&ctx, "/tmp".into(), false, vec!["log.txt".into()]));
+        let frame = |history: &mut History, state: &mut Transfer| {
+            let _ = ctx.run(Default::default(), |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| super::status(ui, state, history, false));
+            });
+            egui::Popup::is_any_open(&ctx)
+        };
+        assert!(!frame(&mut history, &mut state));
+        assert!(history.reveal_drop);
+        state = completed();
+        assert!(frame(&mut history, &mut state));
+        assert!(!history.reveal_drop);
+        assert_eq!(history.filter, 0);
+        egui::Popup::close_all(&ctx);
+        assert!(!frame(&mut history, &mut state));
+    }
+
+    #[test]
+    #[ignore = "isolated GPU capture directory"]
+    fn transfer_gallery() -> Result<(), Box<dyn std::error::Error>> {
+        use egui::{Pos2, Rect, pos2, vec2};
+        crate::locale::Language::Simplified.activate();
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("FDSHELL_READING_SHOTS").ok_or("capture path")?,
+        );
+        let rt = tokio::runtime::Runtime::new()?;
+        for (mode, scale, label) in [
+            (egui::Theme::Light, 1.25, "light"),
+            (egui::Theme::Dark, 1.5, "dark"),
+        ] {
+            let ctx = scene();
+            ctx.set_theme(mode);
+            let mut cap = Capture::new(&rt, &ctx)?;
+            let mut state = completed();
+            let mut history = samples();
+            history.reveal_drop = true;
+            let mut empty_filter = None;
+            for (i, (filter, case)) in [
+                (0, "all"),
+                (2, "failed"),
+                (3, "cancelled"),
+                (1, "one"),
+                (0, "clear"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                history.filter = filter;
+                if i == 3 {
+                    history.rows.truncate(2);
+                }
+                if i == 4 {
+                    history.rows.clear();
+                    state = Transfer::Idle;
+                }
+                let path = dir.join(format!("transfer-{label}-{case}.png"));
+                for f in 0..6 {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(742., 480.))),
+                        time: Some((i * 6 + f) as f64 / 10.),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .native_pixels_per_point = Some(scale);
+                    let out = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            for (n, name) in [
+                                ".ssh",
+                                ".bash_history",
+                                ".editorconfig",
+                                ".gitignore",
+                                ".lesshst",
+                                ".mysql_history",
+                                ".viminfo",
+                                "server.log.2026122900",
+                                "server.log.1.gz",
+                                "example-webserver",
+                                "libssl.so.3",
+                                "nginx.conf",
+                                "authorized_keys",
+                                "compose.yaml",
+                                "app.sql",
+                                "archive.tar.zst",
+                                "deploy.sh",
+                                "Cargo.toml",
+                            ]
+                            .iter()
+                            .enumerate()
+                            {
+                                let pos = pos2(24., 18. + n as f32 * 26.);
+                                crate::ui::file_mark::paint_entry(
+                                    ui,
+                                    name,
+                                    n == 0,
+                                    n == 9,
+                                    Rect::from_center_size(pos, vec2(16., 16.)),
+                                );
+                                ui.painter().text(
+                                    pos + vec2(18., 0.),
+                                    egui::Align2::LEFT_CENTER,
+                                    name,
+                                    egui::FontId::proportional(14.),
+                                    ui.visuals().text_color(),
+                                );
+                            }
+                            ui.with_layout(egui::Layout::bottom_up(egui::Align::Max), |ui| {
+                                super::status(ui, &mut state, &mut history, false)
+                            });
+                        });
+                    });
+                    cap.push(&ctx, &out, (f == 5).then_some(path.as_path()))?;
+                }
+                assert!(egui::Popup::is_any_open(&ctx));
+                if matches!(case, "failed" | "clear") {
+                    // Switching from a full list must paint the same empty body
+                    // as clearing history, with no remnants of the scrollbar.
+                    let img = image::open(&path)?.to_rgb8();
+                    let px = |n: f32| (n * scale).round() as u32;
+                    let body =
+                        image::imageops::crop_imm(&img, px(284.), px(323.), px(438.), px(100.))
+                            .to_image();
+                    if case == "failed" {
+                        empty_filter = Some(body);
+                    } else {
+                        assert!(
+                            empty_filter.as_ref() == Some(&body),
+                            "empty body changed: {label}"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     use super::fraction;
     #[test]
     fn lists_fit_short_workspaces() {

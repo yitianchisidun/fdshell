@@ -300,6 +300,15 @@ pub(super) fn pointer(
     }
     v.selection = Some((start, view::first_cell(s) + index(end)));
     v.tools = hit.drag_stopped_by(button);
+    // Dragging on blank lines must not freeze new output or offer a copy
+    // action for a non-existent selection. Never scan offscreen scrollback.
+    if v.tools
+        && start >= view::first_cell(s)
+        && start < view::first_cell(s) + rows * cols
+        && !v.marks().contains(&3)
+    {
+        v.release();
+    }
 }
 fn drag_speed(rect: egui::Rect, y: f32, height: f32) -> isize {
     let edge = (height * 0.85).min(rect.height() * 0.25);

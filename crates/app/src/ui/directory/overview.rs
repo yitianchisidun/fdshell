@@ -34,7 +34,8 @@ fn button(ui: &Ui, r: Rect, db: u32, empty: bool) -> egui::Response {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
     });
     if empty {
-        ui.painter().rect_filled(r, theme::RADIUS, palette.side);
+        ui.painter()
+            .rect_filled(r, theme::RADIUS, crate::ui::rail_color(ui));
     }
     theme::surface(ui, r, &hit, None, hit.context_menu_opened(), theme::RADIUS);
     let glyph = Rect::from_center_size(r.left_center() + vec2(20., 0.), vec2(18., 18.));

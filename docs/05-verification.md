@@ -11,9 +11,12 @@
 - 将 `FDSHELL_GLASS_PATH` 指向空目录，运行 `cargo test --locked --bin fdshell-app filewindow_capture_rows -- --ignored`。同一编辑窗口依次显示两种自定义行色、关闭全部条纹、恢复默认。检查普通文件、分段编辑与日志，覆盖深浅色主题和 100%、125%、150%、175%、200% 缩放。按行对无文字区域连续 51 个像素分别取三个通道的中位数。
 - 使用隔离的已解锁设置库和示例连接拍摄主窗口。对照无图、仅工作区和整个应用，按相同坐标核对深浅色下侧栏、顶部栏和文件窗口的像素变化。避免禁用态的文字和图标误导评审。逐一检查三种数据库、Redis、MQTT、三种消息队列和 Docker 视图，独立文件窗口用相同位置和相同行号对比。
 - 设定 `FDSHELL_GLASS_PATH` 与 `FDSHELL_STRIP=wallpaper-scope`，运行 `module_strips_capture` 与 `scripts/check_strips.py`。再将 `FDSHELL_STRIP_WALLPAPER` 指向本地样图，改用空输出目录重跑。对有图帧运行检查时附加 `--baseline` 和无图帧目录，验证双向拖动时背景确实发生变化，镜片中心的各颜色通道差异不超过 2 级，同时核对文字与回落状态。
+- 使用 100%、125%、150%、175%、200% 缩放检查外观页左右列与裁切窗口的文字基线。玻璃开启和关闭分别测试按下滑块边缘不跳值、拖动到轨道外、松开、点击轨道定位。对比原生截图中 `slider-held` 与 `slider-dark` 的初始帧、按压帧、移动帧和回落帧。使用独立的空目录设置 `FDSHELL_DRAG_ROOT`，运行发布构建的忽略测试 `appearance_drag_probe`。每种材质、每个目标分别录制 80 帧。测试含 GPU 同步等待，不能代替窗口实际呈现帧率。
+- Windows 安装包使用随机测试标识验证升级、故障回滚、修复与卸载。分别记录 MSI 字节数、安装目录逻辑长度和文件实际磁盘占用。仅对本包交付的可执行文件尝试 [Windows 透明压缩](https://learn.microsoft.com/windows-server/administration/windows-commands/compact)，不支持时保持普通文件。复核安装前后摘要与第三方工具启动，检查安装目录中的无关文件未被改动。
 - 使用黑白棋盘壁纸，将两行的颜色设为黑白，把不透明度调到 100%。检查深浅色、语法高亮与 ANSI 文字。切换到备用屏幕后应保留程序指定的背景。
 
 - 运行 `cargo test --locked --bin fdshell-app reading` 覆盖旧设置、选色、保存和取消、默认色、布局、设置关闭与重复下载。用空目录设置 `FDSHELL_READING_SHOTS`，单独运行 `reading_settings_capture` 并传入 `--ignored`，检查深浅色、玻璃开关、窄窗口、单页取色板、图片裁切及终端画面。
+- `cargo test --locked --bin fdshell-app -- ui::transfer::tests common_types_are_case_insensitive` 检查拖放收集、自动展开、手动关闭和图标映射。指定独立的 `FDSHELL_READING_SHOTS` 目录后运行 `cargo test --locked --bin fdshell-app transfer_gallery -- --ignored`，检查 125% 浅色与 150% 深色下的 128 条记录、空筛选、已取消、单条和清空。用 `python scripts/test_ssh_loopback.py` 验证回环服务的多文件传输、冲突和取消。
 - 仅在独立的空 `LOCALAPPDATA` 下设置 `FDSHELL_TEST_VERSION`、`FDSHELL_TEST_DIGEST` 和 `FDSHELL_TEST_SIZE`，运行 `live_progress` 并传入 `--ignored --nocapture`。必须取得已公开的 Windows 安装包，关闭和重开设置期间字节数不回退，最终校验匹配。测试不安装下载的文件。
 
 ## 0.1.82 混合输入

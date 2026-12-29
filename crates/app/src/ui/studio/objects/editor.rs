@@ -440,7 +440,7 @@ impl Editor {
                     .resizable(false)
                     .frame(
                         egui::Frame::new()
-                            .fill(theme::colors(ui).side)
+                            .fill(crate::ui::rail_color(ui))
                             .inner_margin(14),
                     )
                     .show_inside(ui, |ui| {

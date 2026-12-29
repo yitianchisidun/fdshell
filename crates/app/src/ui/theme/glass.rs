@@ -241,6 +241,7 @@ pub fn install(
 
 // Sheet, child dialog, menu and flyout. Never allocate a texture for an
 // unused layer. Scrolling rows and form fields share the underlying material.
+pub(super) const WELL_RADIUS: f32 = 19.;
 const PANES: usize = 4;
 struct Glass {
     device: wgpu::Device,
@@ -493,7 +494,7 @@ impl Glass {
                             .into_iter()
                             .zip(bg.gamma_multiply(opacity).to_array())
                             .any(|(a, b)| a.abs_diff(b) > 1))
-                    || (radius != POPUP_RADIUS && radius != MODAL_RADIUS)
+                    || (radius != POPUP_RADIUS && radius != MODAL_RADIUS && radius != WELL_RADIUS)
                     || r.width() < 32.
                     || r.height() < 22.)
             {
@@ -618,7 +619,8 @@ impl Glass {
     ) -> Option<(Shape, bool, Vec<usize>)> {
         let renderer = self.renderer.as_mut()?;
         let r = lens.rect;
-        let popup = lens.panel && lens.radius == POPUP_RADIUS;
+        let well = lens.panel && lens.radius == WELL_RADIUS;
+        let popup = lens.panel && (lens.radius == POPUP_RADIUS || well);
         // Keep the full sampling area on small lenses, including their AA fringe.
         // Replay at native density. Bound the larger dimension on 4K displays.
         let moving = lens.navigation && lens.end.is_none() && self.atlas.is_some();
@@ -924,7 +926,13 @@ impl Glass {
                     .take(96)
                     .any(|s| matches!(&s.shape, Shape::Text(t) if r.contains(t.pos)))
                 {
-                    if popup { 0.61 } else { 0.74 }
+                    if well {
+                        0.36
+                    } else if popup {
+                        0.61
+                    } else {
+                        0.74
+                    }
                 } else {
                     0.38
                 }
@@ -933,7 +941,9 @@ impl Glass {
             },
             lens.radius * ppp,
             ppp,
-            if popup {
+            if well {
+                7.
+            } else if popup {
                 3.5
             } else if panel {
                 10.
@@ -955,7 +965,13 @@ impl Glass {
             if self.format.is_srgb() { 1. } else { 0. },
             light.x,
             light.y,
-            if panel { 1. } else { 0. },
+            if well {
+                2.
+            } else if panel {
+                1.
+            } else {
+                0.
+            },
             lens.opacity,
             if coverage {
                 if self.dark { 4. } else { 3. }

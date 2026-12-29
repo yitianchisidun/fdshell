@@ -25,8 +25,12 @@
                   ExeCommand='repair-stage "[REINSTALLMODE]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
     <CustomAction Id="CommitRepair" BinaryRef="UpgradeHelper" Execute="commit" Impersonate="yes"
                   ExeCommand='repair-commit "[REINSTALLMODE]" "[INSTALLFOLDER]fdshell.exe" "[ProductCode]" "[ProgramMenuFolder]$(var.Name).lnk" "[DesktopFolder]$(var.Name).lnk" "[DESKTOPLINK]"' Return="check" />
+    <!-- A missing utility, unsupported volume or busy file leaves ordinary executables. -->
+    <CustomAction Id="CompactPayload" BinaryRef="UpgradeHelper" Execute="deferred" Impersonate="yes"
+                  ExeCommand='compact "[#Executable]"' Return="ignore" />
     <!-- The full UI expands ALL to our feature id Main before Execute. -->
     <InstallExecuteSequence>
+      <Custom Action="CompactPayload" Before="CreateShortcuts" Condition="NOT REMOVE AND (NOT Installed OR REINSTALLMODE ~&gt;&lt; &quot;a&quot;)" />
       <Custom Action="RestorePrevious" Before="StagePrevious" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
       <Custom Action="StagePrevious" Before="RemoveShortcuts" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />
       <Custom Action="CommitUpgrade" After="CreateShortcuts" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT RollbackDisabled AND PREVIOUSFOLDER ~= INSTALLFOLDER" />

@@ -35,7 +35,7 @@ impl Workspace {
         };
         let pal = theme::colors(ui);
         egui::Frame::new()
-            .fill(pal.side)
+            .fill(crate::ui::rail_color(ui))
             .corner_radius(6.)
             .inner_margin(9)
             .show(ui, |ui| {

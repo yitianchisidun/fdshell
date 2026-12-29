@@ -118,7 +118,7 @@ pub(super) fn plan(ui: &mut Ui, v: &crate::catalog::Preview, raw: bool) {
     let w = ui.available_width();
     if raw || v.steps.is_empty() {
         egui::Frame::NONE
-            .fill(p.side)
+            .fill(crate::ui::rail_color(ui))
             .inner_margin(10)
             .corner_radius(theme::RADIUS)
             .show(ui, |ui| {
@@ -152,7 +152,8 @@ pub(super) fn plan(ui: &mut Ui, v: &crate::catalog::Preview, raw: bool) {
     let header = "步骤";
     let widths = spans.map(|s| s * (w - 12.));
     let (head, _) = ui.allocate_exact_size(vec2(w, 29.), egui::Sense::hover());
-    ui.painter().rect_filled(head, 0., p.side);
+    ui.painter()
+        .rect_filled(head, 0., crate::ui::rail_color(ui));
     let mut x = head.left();
     for (j, title) in [header, "估算行数", "估算成本"].iter().enumerate() {
         let r = head.with_min_x(x).with_max_x(x + widths[j]);
@@ -290,7 +291,7 @@ pub(super) fn plan(ui: &mut Ui, v: &crate::catalog::Preview, raw: bool) {
                 }
                 if open {
                     egui::Frame::NONE
-                        .fill(p.side)
+                        .fill(crate::ui::rail_color(ui))
                         .inner_margin(10)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -415,7 +416,7 @@ pub(super) fn summary(ui: &mut Ui, d: &Draft) {
                         egui::Frame::new()
                             .inner_margin(12)
                             .corner_radius(theme::RADIUS)
-                            .fill(p.side)
+                            .fill(crate::ui::rail_color(ui))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 let job = super::viewer::syntax_job(

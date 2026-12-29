@@ -432,7 +432,7 @@ impl eframe::App for Desktop {
         let mut side = theme::palette(ctx.style().visuals.dark_mode).side;
         if global {
             frame.fill = Color32::TRANSPARENT;
-            side = side.gamma_multiply(0.46);
+            side = theme::reading::rail(side, global);
         }
         let nav_limit = (ctx.content_rect().width() * 0.43).clamp(186., 4096.);
         let navigator = egui::SidePanel::left(layout::NAVIGATOR)
@@ -449,6 +449,8 @@ impl eframe::App for Desktop {
             .show(ctx, |ui| {
                 if !global {
                     theme::sidebar(ui);
+                } else {
+                    theme::reading::style_content(ui);
                 }
                 ui.spacing_mut().item_spacing = vec2(7., 4.);
                 theme::pane_body(ui, |ui| {
@@ -531,7 +533,11 @@ impl eframe::App for Desktop {
                     });
                 });
         }
-        if global || theme::reading::backdrop(ctx, theme::reading::Layer::Workspace) {
+        if self.shell.settings.is_some() {
+            theme::reading::remember_workspace(ctx);
+        }
+        let paper = global || theme::reading::backdrop(ctx, theme::reading::Layer::Workspace);
+        if paper {
             central.fill = Color32::TRANSPARENT;
         }
         egui::CentralPanel::default()
@@ -566,6 +572,9 @@ impl eframe::App for Desktop {
                 },
             ))
             .show(ctx, |ui| {
+                if paper {
+                    theme::reading::style_content(ui);
+                }
                 ui.spacing_mut().item_spacing = vec2(10., 6.);
                 ui.spacing_mut().interact_size.y = 28.;
                 let surface = ui.available_rect_before_wrap();

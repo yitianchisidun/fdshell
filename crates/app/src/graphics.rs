@@ -170,7 +170,14 @@ impl crate::egui::Plugin for FrameReuse {
         {
             return;
         }
-        let interval = ctx.input(|i| i.unstable_dt);
+        // Never wait on a submitted frame during direct manipulation.
+        let interval = ctx.input(|i| {
+            if i.pointer.any_down() {
+                0.
+            } else {
+                i.unstable_dt
+            }
+        });
         let budget = Self::budget(interval, self.started.elapsed());
         let mode = if budget.is_zero() {
             wgpu::PollType::Poll

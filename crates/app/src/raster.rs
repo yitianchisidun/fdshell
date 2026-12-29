@@ -76,7 +76,7 @@ pub(crate) fn decode(bytes: &[u8], format: ImageFormat) -> Option<ColorImage> {
 
 /// Local wallpaper decoder. Reject network/device paths and bound input as well
 /// as decoded pixels. Read via a buffer instead of retaining the encoded file.
-pub(crate) fn wallpaper(path: &std::path::Path, blur: bool, side: usize) -> Option<ColorImage> {
+pub(crate) fn wallpaper(path: &std::path::Path, side: usize) -> Option<image::DynamicImage> {
     use std::io::BufReader;
     if !path.is_absolute() {
         return None;
@@ -92,9 +92,21 @@ pub(crate) fn wallpaper(path: &std::path::Path, blur: bool, side: usize) -> Opti
     if !meta.is_file() || meta.len() > MAX {
         return None;
     }
-    let mut reader = ImageReader::new(BufReader::new(file))
-        .with_guessed_format()
-        .ok()?;
+    read_wallpaper(BufReader::new(file), side)
+}
+
+pub(crate) fn alpine(side: usize) -> Option<image::DynamicImage> {
+    read_wallpaper(
+        std::io::Cursor::new(&include_bytes!("../assets/alpine.jpg")[..]),
+        side,
+    )
+}
+
+fn read_wallpaper(
+    input: impl std::io::BufRead + std::io::Seek,
+    side: usize,
+) -> Option<image::DynamicImage> {
+    let mut reader = ImageReader::new(input).with_guessed_format().ok()?;
     if !matches!(
         reader.format()?,
         ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::Bmp
@@ -128,17 +140,35 @@ pub(crate) fn wallpaper(path: &std::path::Path, blur: bool, side: usize) -> Opti
         image
     };
     image.apply_orientation(rotation);
-    let image = if blur {
-        let reduced = image.thumbnail(640, 640);
-        reduced.fast_blur(4.)
-    } else {
-        image
-    };
+    Some(image)
+}
+
+pub(crate) fn pixels(image: image::DynamicImage) -> ColorImage {
     let rgba = image.into_rgba8();
-    Some(ColorImage::from_rgba_unmultiplied(
+    ColorImage::from_rgba_unmultiplied(
         [rgba.width() as usize, rgba.height() as usize],
         rgba.as_raw(),
-    ))
+    )
+}
+
+/// Precompute progressively softer, smaller textures once on the decode
+/// worker. Dragging only changes the mix of two adjacent levels.
+pub(crate) fn wallpaper_layers(
+    file: Option<&std::path::Path>,
+    side: usize,
+) -> Option<[ColorImage; 4]> {
+    let source = match file {
+        Some(path) => wallpaper(path, side)?,
+        None => alpine(side)?,
+    };
+    let layer = |side, sigma| {
+        let small = source.thumbnail(side, side);
+        pixels(small.fast_blur(sigma))
+    };
+    let soft = layer(720, 1.6);
+    let medium = layer(480, 4.);
+    let strong = layer(240, 7.);
+    Some([pixels(source), soft, medium, strong])
 }
 
 #[cfg(test)]

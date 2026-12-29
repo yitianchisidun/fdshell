@@ -1039,7 +1039,7 @@ impl Workspace {
 }
 fn code(ui: &mut Ui, text: &str) {
     Frame::NONE
-        .fill(theme::colors(ui).side)
+        .fill(crate::ui::rail_color(ui))
         .inner_margin(10)
         .corner_radius(6.)
         .show(ui, |ui| {

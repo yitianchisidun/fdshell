@@ -634,6 +634,18 @@ fn fs_main(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         let facing = dot(u.light_dir,n);
         col = mix(col,vec3<f32>(1.),lip*(0.20+0.34*abs(facing))*strength);
     }
+    if u.panel > 1.5 {
+        // Wider optical shoulder on the compact colour well. Keep the
+        // centre neutral and never transmit labels behind the popover.
+        let depth = max(0.,-d/u.density);
+        let shoulder = exp(-depth*0.32);
+        let facing=dot(n,u.light_dir);
+        let streak=pow(abs(facing),3.);
+        let side=0.5+0.5*facing;
+        col*=1.-strength*shoulder*(0.09+0.08*(1.-streak));
+        col=mix(col,vec3<f32>(1.),strength*shoulder*streak*(0.12+0.22*side));
+        col=mix(col,vec3<f32>(1.),strength*0.048*(0.5-0.5*(p.y-center.y)/half.y));
+    }
     if field {
         // This weight composites under the control's own content. Refract only
         // the incident scene, including on light, nearly white backgrounds.

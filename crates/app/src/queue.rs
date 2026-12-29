@@ -137,11 +137,122 @@ pub(crate) fn verified_bridge() -> io::Result<(std::path::PathBuf, fs::File)> {
         std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
             .join("fdshell")
             .join("protocols");
-    verified_in(&dir, hash)
+    let verified = verified_in(&dir, hash)?;
+    // Never put old-cache hashing on the connection path. Test binaries
+    // exercise the collector in an isolated directory only.
+    if !cfg!(test) {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("protocol-cache".into())
+                .spawn(move || {
+                    retire_old_images(&dir, hash, Duration::from_secs(86400));
+                });
+        });
+    }
+    Ok(verified)
+}
+
+fn retire_old_images(dir: &std::path::Path, current: &str, age: Duration) {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as URL};
+    let ordinary = |meta: &fs::Metadata| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return false;
+            }
+        }
+        !meta.is_symlink()
+    };
+    if dir.ancestors().take(2).any(|p| {
+        !p.symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && ordinary(&m))
+    }) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut images = Vec::new();
+    for file in entries.flatten() {
+        let name = file.file_name();
+        let Some(tag) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("queue-"))
+            .and_then(|n| n.strip_suffix(".exe"))
+        else {
+            continue;
+        };
+        if tag == current || tag.len() != 43 {
+            continue;
+        }
+        let mut digest = [0; 32];
+        if URL.decode_slice(tag, &mut digest) != Ok(32) {
+            continue;
+        }
+        let Ok(meta) = file.metadata() else {
+            continue;
+        };
+        if ordinary(&meta)
+            && meta.is_file()
+            && meta.len() <= 64 * 1024 * 1024
+            && let Ok(date) = meta.modified()
+        {
+            images.push((date, file.path(), digest));
+        }
+    }
+    if images.len() < 2 {
+        return;
+    }
+    images.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+    // Preserve one previous version for rollback, as well as recent images.
+    let mut reserved = false;
+    for (date, path, digest) in images {
+        let stale = date.elapsed().is_ok_and(|d| d >= age);
+        if reserved && !stale {
+            continue;
+        }
+        let mut opts = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.share_mode(0x1 | 0x4).custom_flags(0x00200000);
+        }
+        let Ok(file) = opts.read(true).open(&path) else {
+            continue;
+        };
+        if !file
+            .metadata()
+            .is_ok_and(|m| m.is_file() && ordinary(&m) && m.modified().ok() == Some(date))
+        {
+            continue;
+        }
+        if helper_digest(&file, 64 * 1024 * 1024).is_ok_and(|value| value == digest) {
+            if reserved && stale {
+                let _ = fs::remove_file(path);
+            }
+            reserved = true;
+        }
+    }
+}
+
+fn helper_digest(file: &fs::File, limit: u64) -> io::Result<[u8; 32]> {
+    use std::io::Read;
+    let mut hash = Sha256::new();
+    let mut reader = file.take(limit + 1);
+    let mut buf = [0u8; 32768];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash.finalize().into())
 }
 
 fn verified_in(dir: &std::path::Path, hash: &str) -> io::Result<(std::path::PathBuf, fs::File)> {
-    use std::io::Read;
     let path = dir.join(format!("queue-{hash}.exe"));
     if !path.try_exists()? {
         // All callers (terminal, installer, DM runtime and queue workers) share
@@ -174,17 +285,7 @@ fn verified_in(dir: &std::path::Path, hash: &str) -> io::Result<(std::path::Path
         options.share_mode(1);
     }
     let file = options.read(true).open(&path)?;
-    let mut hash = Sha256::new();
-    let mut reader = (&file).take(BRIDGE.len() as u64 + 1);
-    let mut buf = [0u8; 32768];
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-    }
-    if hash.finalize()[..] != BRIDGE_HASH[..] {
+    if helper_digest(&file, BRIDGE.len() as u64)? != *BRIDGE_HASH {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok((path, file))
@@ -326,6 +427,36 @@ pub async fn probe(p: &Profile, password: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protocol_cache_only_retires_verified_older_images() -> io::Result<()> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as URL};
+        let dir = std::env::temp_dir().join(format!(
+            "fdshell-cache-{}-{}",
+            std::process::id(),
+            getrandom::u64().map_err(|_| io::ErrorKind::Other)?
+        ));
+        fs::create_dir(&dir)?;
+        let tag = |content: &str| URL.encode(Sha256::digest(content.as_bytes()));
+        let path = |content: &str| dir.join(format!("queue-{}.exe", tag(content)));
+        for key in ["current", "stale", "previous", "older"] {
+            fs::write(path(key), key)?;
+        }
+        fs::write(path("changed"), "unrelated")?;
+        fs::write(dir.join("queue-other.exe"), "unrelated")?;
+        retire_old_images(&dir, &tag("current"), Duration::from_secs(86400));
+        assert_eq!(fs::read_dir(&dir)?.count(), 6);
+        retire_old_images(&dir, &tag("current"), Duration::ZERO);
+        assert!(
+            path("current").is_file()
+                && path("changed").is_file()
+                && dir.join("queue-other.exe").is_file()
+        );
+        assert_eq!(fs::read_dir(&dir)?.count(), 4);
+        for item in fs::read_dir(&dir)? {
+            fs::remove_file(item?.path())?;
+        }
+        fs::remove_dir(dir)
+    }
     #[tokio::test]
     async fn embedded_protocol_routes_virtual_host_and_blocks_writes()
     -> Result<(), Box<dyn std::error::Error>> {

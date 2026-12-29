@@ -90,7 +90,8 @@ pub(super) fn file_icon(ui: &Ui, e: &Entry, rect: egui::Rect) {
     let line = |x, y, a, b| {
         p.line_segment([pos(x, y), pos(a, b)], pen);
     };
-    let base = |dir| super::file_mark::paint(ui, &e.name, dir, rect);
+    let executable = e.kind() == Node::Regular && e.mode.is_some_and(|mode| mode & 0o111 != 0);
+    let base = |dir| super::file_mark::paint_entry(ui, &e.name, dir, executable, rect);
     match e.kind() {
         Node::Directory | Node::Regular => base(e.directory),
         Node::Link => {

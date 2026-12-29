@@ -750,7 +750,15 @@ pub(super) fn draw(
                 } else if i == 0 {
                     ui.painter().rect_filled(rect, 0., super::rail_color(ui));
                 } else if marked {
-                    ui.painter().rect_filled(rect, 0., p.selection);
+                    ui.painter().rect_filled(
+                        rect,
+                        0.,
+                        if ui.visuals().selection.bg_fill.is_opaque() {
+                            p.selection
+                        } else {
+                            ui.visuals().selection.bg_fill
+                        },
+                    );
                     ui.painter()
                         .rect_filled(rect.with_max_x(rect.left() + 2.), 0., p.focus);
                 } else {
