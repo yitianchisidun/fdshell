@@ -6,8 +6,8 @@ pub(crate) mod glass;
 #[cfg(test)]
 mod overlay_tests;
 pub(crate) use fields::{
-    disclosure, drag_open, entry, field_face, field_frame, key_recorder, line_edit, number,
-    picker_face, search_face, seconds,
+    disclosure, drag_open, embedded_edit, entry, field_face, field_frame, key_recorder, line_edit,
+    number, picker_face, search_face, seconds,
 };
 mod material;
 pub(super) use material::{SWITCH_TRAVEL, paint_switch, track_pointer};

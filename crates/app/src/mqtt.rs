@@ -267,7 +267,7 @@ pub async fn once(
         }
         Action::Unsubscribe(_) => return Err(INVALID),
     };
-    if !p.tls || !p.mcp_access || !action.valid(p.mcp_protected()) {
+    if !p.mcp_endpoint() || p.driver != "mqtt" || !action.valid(p.mcp_protected()) {
         return Err(INVALID);
     }
     let mut link = Link::open(p, secret, true, None).await?;

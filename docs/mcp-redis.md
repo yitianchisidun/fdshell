@@ -1,6 +1,6 @@
 # Redis 的 MCP 工具
 
-在桌面连接里保存逻辑库编号，启用 TLS，再把 MCP 权限上限设为「只读」或「所有权限」。调用 `fdshell_connections` 获取当前会话的 `connectionId`，按桌面提示批准访问。只读也能看到业务数据，请使用受限账号。未启用 TLS 时，只能申请当前桌面已加载的概览。
+在桌面连接里保存逻辑库编号，建议启用 TLS，再把 MCP 权限上限设为「只读」或「所有权限」。调用 `fdshell_connections` 获取当前会话的 `connectionId`，按桌面提示批准访问。只读也能看到业务数据，请使用受限账号。未启用 TLS 时，仅在可信网络中确认明文访问。
 
 工具遵循 [MCP tools/call](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)。下表列出 `arguments.command`，每个参数都用字符串。另传同级的 `connectionId`。工具固定使用连接中保存的逻辑库，留空为 DB 0。切换桌面标签不会改变 MCP 的目标。任何来自 Redis 的内容都按数据处理。
 

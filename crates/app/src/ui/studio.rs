@@ -255,7 +255,7 @@ pub(crate) struct Studio {
     pub(super) loading: HashMap<Key, (Task<Box<Browser>>, Intent)>,
     pub(super) objects: objects::State,
     pub(super) structures: HashMap<u64, structure::Sheet>,
-    copy_table: Option<Task<String>>,
+    copy_table: Option<(u64, Task<crate::catalog::DdlCopy>)>,
     dialog: Option<Dialog>,
     detail: Option<inspector::Detail>,
 }
@@ -264,6 +264,13 @@ impl Studio {
         self.dialog.is_some() || self.detail.is_some()
     }
     pub fn forget(&mut self, id: u64) {
+        if self
+            .copy_table
+            .as_ref()
+            .is_some_and(|(conn, _)| *conn == id)
+        {
+            self.copy_table = None;
+        }
         self.objects.forget(id);
         self.trees.retain(|k, _| k.0 != id);
         self.loading.retain(|k, _| k.0 != id);
@@ -344,18 +351,15 @@ impl Desktop {
                 if let Some(t) = table
                     && self.studio.copy_table.is_none()
                 {
-                    self.studio.copy_table = Some(Task::start(
-                        &self.runtime,
-                        ctx,
-                        manage::UNKNOWN,
-                        async move {
-                            tokio::time::timeout(
-                                Duration::from_secs(15),
-                                manage::schema::ddl(&p, &t),
-                            )
-                            .await
-                            .map_err(|_| crate::catalog::TIMEOUT)?
-                        },
+                    self.studio.copy_table = Some((
+                        id,
+                        Browser::copy_ddl(
+                            self.databases.get_mut(&id).map(Box::as_mut),
+                            p,
+                            t,
+                            &self.runtime,
+                            ctx,
+                        ),
                     ));
                 }
             }
@@ -366,6 +370,8 @@ impl Desktop {
             }
             Intent::Menu(op) if !append => {
                 let mut plan = Plan::new(op, table);
+                // Prefer the engine's DDL. The restricted importer is an explicit choice.
+                plan.native_ddl = op == Action::Export;
                 if op == Action::RenameSpace || op == Action::RenameSchema {
                     plan.schema = source_schema.unwrap_or_default();
                 }

@@ -185,7 +185,7 @@ impl Kind {
             ),
             Self::QueueProbe => (
                 "fdshell_queue_probe",
-                "Test the saved Kafka, RocketMQ or RabbitMQ TLS connection without reading messages.",
+                "Test the saved Kafka, RocketMQ or RabbitMQ connection without reading messages.",
                 |p, s, c| Box::pin(queue_call(p, s, c, Kind::QueueProbe, "probe")),
             ),
             Self::KafkaBrokers => (
@@ -393,7 +393,6 @@ impl Kind {
             name,
             description,
             handler,
-            tls: !self.ssh(),
             read_only: !matches!(
                 self,
                 Self::SshStop
@@ -910,7 +909,7 @@ async fn docker_call(
 async fn query_data(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'static str> {
     let args = Kind::Query.parse(line).ok_or(INVALID)?;
     let sql = args["sql"].as_str().ok_or(INVALID)?;
-    let mut link = ReadLease::sql(p, secret).await.map_err(|_| FAILED)?;
+    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
     // A number-only plan has no table references. The same parser builds
     // the plan and the normal executor still runs it on the authorized server.
     let plan = if let Ok(n @ query::read::Plan::Numbers(_)) =
@@ -998,6 +997,7 @@ async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'s
     let get = |k: &str| a[k].as_str().ok_or(INVALID);
     let schema = get("schema")?;
     let name = get("table")?;
+    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
     let schema = if p.driver == "dm" {
         if p.database.trim().is_empty() || (!schema.is_empty() && schema != p.database) {
             return Err(INVALID);
@@ -1006,7 +1006,6 @@ async fn update(p: &mut Profile, secret: &str, line: &str) -> Result<String, &'s
     } else {
         schema
     };
-    let mut link = adapter::sql_link(p, secret).await.map_err(|_| FAILED)?;
     let t = sql_ops::exact(&mut link, p, schema, name).await?;
     catalog::edit::update_one(
         &mut link,
@@ -1102,7 +1101,7 @@ async fn string(
 mod tests {
     use super::*;
     #[test]
-    fn sql_data_tools_require_an_explicit_workspace() -> Result<(), &'static str> {
+    fn sql_data_tools_require_an_explicit_or_resolvable_workspace() -> Result<(), &'static str> {
         let inspect = TOOLS.iter().find(|t| t.name == SQL).ok_or(INVALID)?;
         for driver in ["postgres", "mysql", "dm"] {
             let mut p = Profile::new(driver);
@@ -1110,7 +1109,7 @@ mod tests {
             p.protect = false;
             for scope in ["", "  ", "sales"] {
                 p.database = scope.into();
-                let allowed = !scope.trim().is_empty();
+                let allowed = scope == "sales" || (scope.is_empty() && driver != "mysql");
                 assert!(inspect.permitted(&p, "time"));
                 assert_eq!(inspect.describe(&p, "session".into())["readOnly"], !allowed);
                 for kind in [
@@ -1226,15 +1225,11 @@ mod tests {
                 .iter()
                 .find(|tool| tool.name == name)
                 .ok_or("missing tool")?;
-            if p.tls {
-                return tool.execute(p.clone(), cmd).await;
+            let mut profile = p.clone();
+            if !profile.has_password() {
+                profile.set_password(password)?;
             }
-            // The original plaintext fixture tests only the handlers. Verify the
-            // production entry rejects it before dispatch, with no policy bypass.
-            if tool.permitted(p, cmd) {
-                return Err("plaintext enabled");
-            }
-            (tool.handler)(&mut p.clone(), password, cmd).await
+            tool.execute(profile, cmd).await
         }
         if invoke(p, password, SQL, "time").await?.is_empty()
             || invoke(p, password, SQL, "databases").await?.is_empty()
@@ -1345,9 +1340,8 @@ mod tests {
                 command(&mut link,format!("INSERT INTO {table} VALUES(1,'before')")).await?;
                 let read = json!({"sql":format!("SELECT label FROM {table} WHERE id=1 LIMIT 1")}).to_string();
                 let write = json!({"schema":schema,"table":table,"primaryKey":"id","id":"1","field":"label","expected":"before","value":"after"}).to_string();
-                // Production dispatch must reject non-TLS fixtures before touching the driver.
-                assert!(!Kind::Query.tool().permitted(&p,&read));
-                assert!(!Kind::Update.tool().permitted(&p,&write));
+                assert!(Kind::Query.tool().permitted(&p,&read));
+                assert_eq!(Kind::Update.tool().permitted(&p,&write), !p.mcp_protected());
                 assert_eq!(query_data(&mut p,&secret,&read).await?, "label\nbefore");
                 p.protect = true;
                 assert_eq!(update(&mut p,&secret,&write).await,Err(INVALID));
@@ -1438,7 +1432,9 @@ fn mqtt_permissions_and_audit_do_not_include_payloads() {
     }
     assert!(!read.permitted(&p, r#"{"filter":"$share/g/#"}"#));
     p.tls = false;
-    assert!(!read.permitted(&p, sub) && !write.permitted(&p, body));
+    assert!(read.permitted(&p, sub) && write.permitted(&p, body));
+    p.mcp_read_only = true;
+    assert!(read.permitted(&p, sub) && !write.permitted(&p, body));
 }
 
 #[test]
@@ -1476,7 +1472,7 @@ fn queue_authorization_and_audit_are_protocol_specific() {
                 .is_some_and(|v| !v.contains("secret") && !v.contains("events"))
         );
         p.tls = false;
-        assert!(!t.permitted(&p, command));
+        assert!(t.permitted(&p, command));
         p.tls = true;
         p.driver = "mqtt".into();
         assert!(!t.permitted(&p, command));

@@ -261,9 +261,12 @@ impl Editor {
                 ui.ctx(),
                 crate::catalog::CLOSED,
                 async move {
-                    tokio::time::timeout(Duration::from_secs(15), db::view_rows(&p, &t, index))
-                        .await
-                        .map_err(|_| crate::catalog::CLOSED)?
+                    tokio::time::timeout(
+                        crate::catalog::metadata_timeout(&p, 15),
+                        db::view_rows(&p, &t, index),
+                    )
+                    .await
+                    .map_err(|_| crate::catalog::CLOSED)?
                 },
             ));
         }
@@ -526,16 +529,7 @@ impl Desktop {
             if ui::secondary(ui, l("重试")) {
                 let (p, o) = (e.target.clone(), e.object.clone());
                 e.error = None;
-                e.read = Some(Task::start(
-                    &self.runtime,
-                    ui.ctx(),
-                    crate::catalog::CLOSED,
-                    async move {
-                        tokio::time::timeout(Duration::from_secs(15), db::definition(&p, &o))
-                            .await
-                            .map_err(|_| crate::catalog::CLOSED)?
-                    },
-                ));
+                e.read = Some(read_task(&self.runtime, ui.ctx(), p, o));
             }
             return;
         }

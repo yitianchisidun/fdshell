@@ -45,6 +45,7 @@ pub(crate) fn page_sizes(columns: usize) -> [usize; 3] {
     }
 }
 const ROWS: usize = paging::DEFAULT;
+mod counts;
 pub(crate) mod directory;
 pub(crate) mod edit;
 pub(crate) mod paging;
@@ -578,6 +579,35 @@ pub(crate) struct Tree {
     pub routines: Option<Result<std::sync::Arc<Vec<manage::objects::Object>>>>,
     pub routines_loading: bool,
 }
+/// Copying a definition is a catalog read. Keep the lease with the task
+/// until completion and return it only to the very same idle browser.
+pub(crate) struct DdlCopy {
+    pub sql: String,
+    returned: Option<(Instant, Instant, Link)>,
+}
+impl DdlCopy {
+    pub fn finish(self, browser: Option<&mut Browser>) -> String {
+        if let Some(b) = browser
+            && let Some((created, stamp, link)) = self.returned
+            && b.created == created
+            && b.stamp == stamp
+            && b.available()
+            && b.link.is_none()
+        {
+            b.link = Some(link);
+            b.stamp = Instant::now();
+        }
+        self.sql
+    }
+}
+pub(crate) fn metadata_timeout(p: &Profile, seconds: u64) -> Duration {
+    if p.driver == "dm" {
+        dm::SESSION_TIMEOUT
+    } else {
+        Duration::from_secs(seconds)
+    }
+}
+
 pub(crate) struct Browser {
     pub tree: Tree,
     pub editor: Option<edit::Editor>,
@@ -586,7 +616,7 @@ pub(crate) struct Browser {
     pub reply: Option<(u64, Result<Preview>)>,
     pub operation: &'static str,
     current_slot: Option<u64>,
-    totals: std::collections::BTreeMap<u64, u64>,
+    totals: counts::Counts,
     pub(crate) reload_prompt: Option<u64>,
     created: Instant,
     invalidated: std::collections::BTreeSet<u64>,
@@ -809,7 +839,7 @@ impl Browser {
         }
     }
     pub fn total(&self) -> Option<u64> {
-        self.totals.get(&self.current_slot?).copied()
+        self.totals.get(self.current_slot?).map(|p| p.rows)
     }
     pub fn estimate(&self, table: &Table) -> Option<u64> {
         let n = self
@@ -857,6 +887,37 @@ impl Browser {
     pub fn loading(&self) -> bool {
         self.pending.is_some()
     }
+    pub fn copy_ddl(
+        browser: Option<&mut Self>,
+        p: Profile,
+        t: Table,
+        rt: &Runtime,
+        ctx: &egui::Context,
+    ) -> crate::task::Task<DdlCopy> {
+        let deadline = metadata_timeout(&p, 15);
+        let loan = browser
+            .filter(|b| b.target.same_target(&p) && b.available() && b.active())
+            .map(|b| (b.created, b.stamp, b.lease(false)));
+        crate::task::Task::start(rt, ctx, CLOSED, async move {
+            tokio::time::timeout(deadline, async move {
+                if let Some((created, stamp, lease)) = loan {
+                    let mut link = lease.acquire().await?;
+                    let sql = manage::schema::definition(&mut link, &t).await?;
+                    Ok(DdlCopy {
+                        sql,
+                        returned: Some((created, stamp, link)),
+                    })
+                } else {
+                    Ok(DdlCopy {
+                        sql: manage::schema::ddl(&p, &t).await?,
+                        returned: None,
+                    })
+                }
+            })
+            .await
+            .map_err(|_| TIMEOUT)?
+        })
+    }
     fn lease(&mut self, write: bool) -> Lease {
         Lease {
             link: self.link.take(),
@@ -878,6 +939,8 @@ impl Browser {
             .chain(self.parked.values().map(|v| &v.preview.table))
     }
     pub fn stop(&mut self) {
+        self.stamp = Instant::now();
+        self.totals.cancel();
         if let Some(id) = self.pending.as_ref().and_then(|v| v.query) {
             self.reply = Some((id, Err(CLOSED)));
         }
@@ -982,8 +1045,8 @@ impl Browser {
                 Task::Preview(v.table.clone(), Window::ordered(v.size, order))
             }
             Request::Count => {
-                let Some(v) = &self.preview else { return };
-                Task::Count(v.table.clone())
+                self.count_rows(rt, ctx, true);
+                return;
             }
             Request::Jump(index) => {
                 let Some(v) = &self.preview else { return };
@@ -994,18 +1057,8 @@ impl Browser {
                 {
                     return;
                 }
-                let adjacent = index.abs_diff(v.index) == 1;
-                let reverse = index < v.index;
-                let jump = if adjacent {
-                    match &self.bounds {
-                        Some(edges) => edges[usize::from(reverse)].clone(),
-                        None => Window::from_page(v, reverse),
-                    }
-                } else {
-                    None
-                };
-                let mut window = jump.unwrap_or_else(|| Window::ordered(v.size, v.order.clone()));
-                window.index = index;
+                let positions = self.slot().and_then(|slot| self.totals.get(slot));
+                let window = Window::jump(v, index, self.bounds.as_ref(), positions);
                 Task::Preview(v.table.clone(), window)
             }
             Request::Turn(reverse) => {
@@ -1068,8 +1121,6 @@ impl Browser {
         let lease = self.lease(false);
         self.operation = if query.is_some() {
             "执行只读查询"
-        } else if matches!(task, Task::Count(_)) {
-            "统计总行数"
         } else if matches!(task, Task::List { .. }) {
             "读取表清单"
         } else {
@@ -1154,6 +1205,7 @@ impl Browser {
                 self.stop();
             }
         }
+        self.poll_count();
         let pending = self.pending.as_mut()?;
         let result = match pending.rx.try_recv() {
             Ok(value) => value,
@@ -1189,13 +1241,7 @@ impl Browser {
                 self.link = Some(link);
                 let mut opened = None;
                 match out {
-                    Ok(Data::Count(total)) => {
-                        if let Some(slot) = refreshing
-                            && self.table(slot).is_some()
-                        {
-                            self.totals.insert(slot, total);
-                        }
-                    }
+                    Ok(Data::Count(_)) => return Some((false, None)),
                     Ok(Data::Tables(list, schema, names)) => {
                         if let Some(names) = names {
                             self.tree.schemas = names;
@@ -1217,7 +1263,7 @@ impl Browser {
                             self.display(*data);
                             if let Some(slot) = self.slot() {
                                 if last {
-                                    self.totals.insert(slot, end);
+                                    self.totals.end(slot, end);
                                 } else if self.total().is_some_and(|n| n <= end) {
                                     self.totals.remove(&slot);
                                 }

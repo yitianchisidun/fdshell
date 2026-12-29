@@ -5,20 +5,75 @@ use crate::catalog::dm;
 
 pub const DM_RULES: &[&str] = &["NO ACTION", "SET DEFAULT", "CASCADE", "SET NULL"];
 
+const INDEXES: &str = r#"SELECT i.INDEX_NAME,DBMS_METADATA.GET_DDL('INDEX',i.INDEX_NAME,i.OWNER)
+            FROM ALL_INDEXES i WHERE i.TABLE_OWNER=? AND i.TABLE_NAME=? AND i.OWNER=i.TABLE_OWNER
+            AND i.GENERATED='N' AND NOT EXISTS (SELECT 1 FROM ALL_CONSTRAINTS k WHERE k.OWNER=i.OWNER
+                AND k.TABLE_NAME=i.TABLE_NAME AND k.INDEX_NAME=i.INDEX_NAME AND k.CONSTRAINT_TYPE IN ('P','U'))
+            ORDER BY i.INDEX_NAME"#;
+
+// The same index text feeds the standalone copy action, table definition
+// and dump. Preserve all index modifiers and quoted identifiers verbatim.
+fn index_sql(raw: &str) -> Result<String> {
+    fn after<'a>(sql: &'a str, keyword: &str) -> Option<&'a str> {
+        let (token, rest) = sql.split_once(char::is_whitespace)?;
+        token
+            .eq_ignore_ascii_case(keyword)
+            .then(|| rest.trim_start())
+    }
+    let sql = raw.trim().trim_end_matches(';').trim_end();
+    let mut body = after(sql, "CREATE").ok_or(INVALID)?;
+    if let Some(rest) = after(body, "OR") {
+        body = after(rest, "REPLACE").ok_or(INVALID)?;
+    }
+    if body.is_empty() || after(body, "OR").is_some() {
+        return Err(INVALID);
+    }
+    Ok(format!("CREATE {body}"))
+}
+
+// DM8 includes table constraints but leaves out independent indexes and
+// descriptions. Never copy the server's OR REPLACE onto a destination index.
+pub(in crate::catalog) async fn dm_definition(c: &mut dm::Session, t: &Table) -> Result<String> {
+    let table = source(t, true)?;
+    let create = c
+        .rows(
+            "SELECT DBMS_METADATA.GET_DDL('TABLE',?,?) FROM DUAL",
+            &[&t.name, &t.schema],
+        )
+        .await?;
+    let mut sql = dm::at(create.first().ok_or(INVALID)?, 0)
+        .trim_end()
+        .trim_end_matches(';')
+        .trim_end()
+        .to_owned();
+    if sql.is_empty() {
+        return Err(INVALID);
+    }
+    for item in c.rows(INDEXES, &[&t.schema, &t.name]).await? {
+        sql += ";\n";
+        sql += &index_sql(dm::at(&item, 1))?;
+    }
+    let notes=c.rows(r#"SELECT NULL AS NAME,COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL
+        UNION ALL SELECT COLUMN_NAME AS NAME,COMMENTS FROM ALL_COL_COMMENTS WHERE OWNER=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL
+        ORDER BY NAME NULLS FIRST"#, &[&t.schema,&t.name,&t.schema,&t.name]).await?;
+    for note in notes {
+        let target = match note.first().ok_or(INVALID)? {
+            None => format!("TABLE {table}"),
+            Some(col) => format!("COLUMN {table}.{}", ident(col, true)?),
+        };
+        let text = note.get(1).and_then(Option::as_deref).ok_or(INVALID)?;
+        sql += &format!(";\nCOMMENT ON {target} IS {}", dm_literal(text)?);
+    }
+    Ok(sql)
+}
+
 pub(super) async fn metadata(
     c: &mut dm::Session,
     t: &Table,
 ) -> Result<Vec<(String, String, String)>> {
     let mut items = dm::structure(c, t).await?;
     for (group, sql) in [
-        (
-            "1",
-            r#"SELECT i.INDEX_NAME,DBMS_METADATA.GET_DDL('INDEX',i.INDEX_NAME,i.OWNER)
-            FROM ALL_INDEXES i WHERE i.TABLE_OWNER=? AND i.TABLE_NAME=? AND i.OWNER=i.TABLE_OWNER
-            AND i.GENERATED='N' AND NOT EXISTS (SELECT 1 FROM ALL_CONSTRAINTS k WHERE k.OWNER=i.OWNER
-                AND k.TABLE_NAME=i.TABLE_NAME AND k.INDEX_NAME=i.INDEX_NAME AND k.CONSTRAINT_TYPE IN ('P','U'))
-            ORDER BY i.INDEX_NAME"#,
-        ),
+        ("1", INDEXES),
         (
             "2",
             r#"SELECT CONSTRAINT_NAME,DBMS_METADATA.GET_DDL('CONSTRAINT',CONSTRAINT_NAME,OWNER)
@@ -36,7 +91,12 @@ pub(super) async fn metadata(
             if name.is_empty() || definition.is_empty() {
                 return Err(INVALID);
             }
-            items.push((group.into(), name.into(), definition.into()));
+            let text = if group == "1" {
+                index_sql(definition)?
+            } else {
+                definition.to_owned()
+            };
+            items.push((group.into(), name.into(), text));
         }
     }
     Ok(items)
@@ -155,6 +215,18 @@ fn sample() -> (Profile, Plan) {
     (p, plan)
 }
 #[test]
+fn dm_index_copy_never_replaces_an_existing_index() -> Result<()> {
+    let body = r#"UNIQUE  INDEX "S"."OR REPLACE" ON "S"."T"("C" DESC)"#;
+    for prefix in ["CREATE ", "CREATE OR REPLACE  ", " create\nOR   replace\t"] {
+        let normalized = index_sql(&format!("{prefix}{body} ;\n"))?;
+        assert_eq!(normalized, format!("CREATE {body}"));
+        assert_eq!(index_sql(&normalized)?, normalized);
+    }
+    assert!(index_sql("CREATE OR DROP INDEX I").is_err());
+    assert!(index_sql("ALTER INDEX I").is_err());
+    Ok(())
+}
+#[test]
 fn dm_designer_validation() -> Result<()> {
     let (p, mut plan) = sample();
     let steps = plan.dm_create(&p)?;
@@ -191,6 +263,12 @@ async fn dm_loopback_designer() -> Result<()> {
             c.exec(step, &[]).await?;
         }
         let rows = metadata(&mut c, &table).await?;
+        let definition = dm_definition(&mut c, &table).await?;
+        if !rows.iter().any(|(kind, _, index)| {
+            kind == "1" && index.starts_with("CREATE UNIQUE") && definition.contains(index)
+        }) {
+            return Err("DM index definition");
+        }
         if !rows.iter().any(|(kind, name, definition)| {
             kind == "0" && name == "ID" && definition.contains("  ·  PK")
         }) || rows.len() != 6

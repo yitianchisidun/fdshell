@@ -387,7 +387,10 @@ mod tests {
             p.mcp_read_only = false;
             assert!(tool.permitted(&p, &line));
             p.tls = false;
-            assert!(!tool.permitted(&p, &line));
+            assert!(tool.permitted(&p, &line));
+            p.mcp_read_only = true;
+            assert_eq!(tool.permitted(&p, &line), tool.read_only);
+            p.mcp_read_only = false;
             p.tls = true;
             p.protect = true;
             let mut extra = args;

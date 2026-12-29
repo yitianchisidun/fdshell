@@ -8,6 +8,8 @@ use crate::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 #[cfg(test)]
+mod queue_lab;
+#[cfg(test)]
 mod tests;
 
 // filtered() adds a truncation marker at 5800 bytes. Do not split structured
@@ -275,8 +277,8 @@ pub(super) async fn queue_call(
 ) -> Result<String, &'static str> {
     let args = kind.parse(line).ok_or(INVALID)?;
     let r = request(kind, op, &args).ok_or(INVALID)?;
-    if !p.mcp_access
-        || !p.tls
+    if !p.mcp_endpoint()
+        || !p.queue()
         || (r.write() && p.mcp_protected())
         || p.rocket_proxy && op == "publish" && (r.broker != "auto" || r.partition != 0)
     {

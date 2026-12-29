@@ -392,9 +392,8 @@ pub(crate) async fn add_column(
     if plan.op != Action::Alter
         || plan.change != 0
         || plan.columns.len() != 1
-        || !p.mcp_access
+        || !p.mcp_endpoint()
         || p.mcp_protected()
-        || !p.tls
         || p.database.trim().is_empty()
     {
         return Err(INVALID);

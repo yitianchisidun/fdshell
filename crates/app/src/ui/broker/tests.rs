@@ -1160,6 +1160,123 @@ fn preview_mqtt() -> std::result::Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn remove_local_preserves_filters_and_updates_comparison_details() {
+    let mut h = History::default();
+    for text in ["sensor a", "hidden", "sensor b", "sensor c"] {
+        h.push(
+            Message {
+                topic: "lab".into(),
+                body: text.as_bytes().to_vec(),
+                ..Default::default()
+            },
+            false,
+        );
+    }
+    h.search = "sensor".into();
+    h.paused = Some(3);
+    h.select(3, 4);
+    assert!(h.rendered.contains("sensor a"));
+    h.remove_local(1);
+    assert_eq!(h.selected, Some(3));
+    assert_eq!(h.rendered, l("没有上一条消息"));
+    assert_eq!(h.counts(), [1, 0]);
+    h.find = Some(Box::default());
+    h.remove_local(3);
+    h.remove_local(3);
+    assert!(h.find.is_none() && h.selected.is_none() && h.rendered.is_empty());
+    assert_eq!(h.counts(), [0, 0]);
+    assert_eq!(h.size, h.rows.iter().map(Record::size).sum::<usize>());
+    assert_eq!(h.rows.len(), 2);
+    assert_eq!(h.paused, Some(3));
+    assert_eq!(h.seq, 4);
+}
+
+#[test]
+fn row_menu_copies_exact_wire_text_or_binary_without_changing_selection()
+-> std::result::Result<(), &'static str> {
+    use crate::ui::ops_lab::{frame, scene};
+    use egui::{Event, OutputCommand, PointerButton, pos2};
+    for (body, expected) in [
+        (&b"  {\"x\":1}\r\n"[..], "  {\"x\":1}\r\n"),
+        (b"\0a", "AGE="),
+        (b"\xff\x80", "/4A="),
+        (b"", ""),
+    ] {
+        let ctx = scene();
+        let mut h = History::default();
+        h.push(
+            Message {
+                topic: "lab".into(),
+                body: body.to_vec(),
+                ..Default::default()
+            },
+            true,
+        );
+        let label = h.rows[0].copy_label();
+        let draw = |h: &mut History, events| {
+            frame(&ctx, events, |ui| {
+                h.list(ui, 240.);
+            })
+        };
+        let press = |pos, button, pressed| {
+            vec![Event::PointerButton {
+                pos,
+                button,
+                pressed,
+                modifiers: Default::default(),
+            }]
+        };
+        let at = pos2(28., 30.);
+        draw(&mut h, vec![]);
+        draw(&mut h, vec![Event::PointerMoved(at)]);
+        for down in [true, false] {
+            draw(&mut h, press(at, PointerButton::Secondary, down));
+        }
+        assert_eq!(h.menu_row, Some(1));
+        for _ in 0..10 {
+            h.push(
+                Message {
+                    topic: "lab".into(),
+                    body: b"new".to_vec(),
+                    ..Default::default()
+                },
+                true,
+            );
+        }
+        draw(&mut h, vec![]);
+        let out = draw(&mut h, vec![]);
+        let find = |label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let delete = find(l("删除本地记录")).ok_or("local delete action")?;
+        if body.is_empty() {
+            assert!(find(label).is_none());
+        }
+        let pos = find(label).unwrap_or(delete);
+        draw(&mut h, vec![Event::PointerMoved(pos)]);
+        draw(&mut h, press(pos, PointerButton::Primary, true));
+        let out = draw(&mut h, press(pos, PointerButton::Primary, false));
+        let copied = out
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|cmd| match cmd {
+                OutputCommand::CopyText(s) => Some(s.as_str()),
+                _ => None,
+            });
+        assert_eq!(copied, (!body.is_empty()).then_some(expected));
+        assert!(h.selected.is_none());
+        assert_eq!(h.rows[0].seq, if body.is_empty() { 2 } else { 1 });
+    }
+    Ok(())
+}
+
+#[test]
 fn filtered_comparison_and_selection_exclude_hidden_messages() {
     let mut h = History::default();
     for text in ["sensor 1", "hidden", "sensor 3"] {

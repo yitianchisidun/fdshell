@@ -4,7 +4,7 @@ use crate::mcp::{consent, detail};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
-fn mutations_need_tls_writable_profile_and_matching_target() -> TestResult {
+fn mutations_need_writable_profile_and_matching_target_on_both_transports() -> TestResult {
     for (kind, driver, input) in [
         (
             Kind::KafkaCreate,
@@ -66,7 +66,10 @@ fn mutations_need_tls_writable_profile_and_matching_target() -> TestResult {
         }
         assert!(!tool.permitted(&p, &changed.to_string()));
         p.tls = false;
+        assert!(tool.permitted(&p, &line));
+        p.mcp_read_only = true;
         assert!(!tool.permitted(&p, &line));
+        p.mcp_read_only = false;
         p.tls = true;
         p.mcp_access = false;
         assert!(!tool.permitted(&p, &line));
@@ -76,7 +79,7 @@ fn mutations_need_tls_writable_profile_and_matching_target() -> TestResult {
         p.mcp_access = true;
         assert!(Kind::QueueProbe.tool().permitted(&p, "{}"));
         p.tls = false;
-        assert!(!Kind::QueueProbe.tool().permitted(&p, "{}"));
+        assert!(Kind::QueueProbe.tool().permitted(&p, "{}"));
     }
     Ok(())
 }
@@ -246,14 +249,33 @@ fn mqtt_rejects_implicit_clear_and_masks_private_properties() -> TestResult {
 #[tokio::test]
 #[ignore = "only a fresh loopback Mosquitto from scripts/test_mqtt.py"]
 async fn local_broker() -> TestResult {
+    for tls in [true, false] {
+        exercise_broker(tls).await?;
+    }
+    Ok(())
+}
+async fn exercise_broker(tls: bool) -> TestResult {
     let ports = std::env::var("FDSHELL_MQTT_PORTS")?;
     let mut p = Profile::new("mqtt");
     p.name = "mcp-messages".into();
     p.host = "127.0.0.1".into();
-    p.port = ports.split(',').nth(2).ok_or("TLS listener")?.parse()?;
+    p.tls = tls;
+    p.port = ports
+        .split(',')
+        .nth(if tls { 2 } else { 0 })
+        .ok_or("listener")?
+        .parse()?;
     p.mcp_access = true;
     p.protect = false;
-    p.mqtt.as_mut().ok_or("mqtt")?.ca = std::fs::read_to_string(std::env::var("FDSHELL_TEST_CA")?)?;
+    if tls {
+        p.mqtt.as_mut().ok_or("mqtt")?.ca =
+            std::fs::read_to_string(std::env::var("FDSHELL_TEST_CA")?)?;
+    }
+    let probe = super::super::super::TOOLS
+        .iter()
+        .find(|t| t.name == "fdshell_mqtt_inspect")
+        .ok_or("inspect")?;
+    assert_eq!(probe.execute(p.clone(), "connect").await?, "CONNACK");
     let send=json!({"topic":"mcp/test","confirmTopic":"mcp/test","payload":"/wA=","encoding":"base64","qos":"2",
         "properties":r#"[["color","red"],["color","blue"]]"#,"responseTopic":"mcp/response",
         "correlationBase64":"AAE=","contentType":"application/octet-stream","expiry":"90"}).to_string();

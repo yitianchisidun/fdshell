@@ -540,13 +540,20 @@ impl Glass {
         }
     }
 
-    fn release(&mut self) {
-        self.renderer = None;
-        self.views.clear();
+    fn clear_frame(&mut self) {
+        self.active = false;
         self.atlas = None;
         self.marks.0.clear();
         self.targets = Default::default();
         self.control = None;
+        self.pointer = None;
+        self.speed = 0.;
+    }
+
+    fn release(&mut self) {
+        self.clear_frame();
+        self.renderer = None;
+        self.views.clear();
         self.pipeline = None;
         self.failed = false;
         if self
@@ -943,12 +950,19 @@ impl egui::Plugin for Glass {
         "fdshell/egui-glass"
     }
     fn on_end_pass(&mut self, ctx: &egui::Context) {
-        if !enabled(ctx) || ctx.input(|i| i.viewport().minimized == Some(true)) {
-            self.active = false;
+        if !enabled(ctx) {
             self.release();
             if self.preparing.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
             }
+            return;
+        }
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            // A hidden viewport is not a device loss. Release the backing
+            // surfaces, but keep compiled shaders and the renderer. Otherwise
+            // the first restored frame uses flat controls until recompilation.
+            self.clear_frame();
+            ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("fdshell.ink.pass")));
             return;
         }
         // Until ready, the original opaque egui widget remains operable.

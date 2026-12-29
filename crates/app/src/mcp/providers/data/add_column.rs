@@ -6,8 +6,7 @@ pub(super) fn plan(p: &Profile, args: &Value) -> Result<Plan, &'static str> {
     let get = |k: &str| args[k].as_str().ok_or(INVALID);
     let (schema_name, table, field) = (get("schema")?, get("table")?, get("field")?);
     let pg = p.driver == "postgres";
-    if !p.tls
-        || !p.mcp_access
+    if !p.mcp_endpoint()
         || p.mcp_protected()
         || p.database.trim().is_empty()
         || (!pg && schema_name != p.database)
@@ -86,10 +85,14 @@ pub(super) fn plan(p: &Profile, args: &Value) -> Result<Plan, &'static str> {
     Ok(plan)
 }
 
-pub(super) async fn execute(p: &Profile, secret: &str, line: &str) -> Result<String, &'static str> {
+pub(super) async fn execute(
+    p: &mut Profile,
+    secret: &str,
+    line: &str,
+) -> Result<String, &'static str> {
     let a = Kind::AddColumn.parse(line).ok_or(INVALID)?;
+    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
     let plan = plan(p, &a)?;
-    let mut link = adapter::sql_link(p, secret).await.map_err(|_| FAILED)?;
     let preview = a["confirmTable"] == "";
     manage::add_column(&mut link, p, plan, preview)
         .await

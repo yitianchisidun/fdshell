@@ -78,8 +78,9 @@ impl Client {
                 let pending = session.pending().ok_or("no prompt")?;
                 let expected = match name {
                     SUMMARY => Scope::Snapshot,
+                    "fdshell_mqtt_subscribe" => Scope::Subscribe,
                     "fdshell_sql_query" => Scope::Query,
-                    SQL if scopes.contains(&Scope::Directory) => Scope::Directory,
+                    SQL if args["command"] == "loaded_databases" => Scope::Directory,
                     SQL => Scope::Inspect,
                     _ => return Err("unexpected first tool"),
                 };
@@ -220,8 +221,7 @@ async fn sql_inspect_loopback_handlers() -> Check {
     let secret = zeroize::Zeroizing::new(std::env::var("LOOP_PASS")?);
     let inspect = TOOLS.iter().find(|t| t.name == SQL).ok_or("inspect")?;
     for command in ["time", "databases"] {
-        assert!(!inspect.permitted(&p, command));
-        assert!(inspect.execute(p.clone(), command).await.is_err());
+        assert!(inspect.permitted(&p, command));
         let output = (inspect.handler)(&mut p.clone(), &secret, command).await?;
         if command == "time" {
             assert!(output.contains(':') && output.contains('-'))
@@ -362,6 +362,59 @@ async fn dm_calls(link: &mut crate::catalog::Link, table: &str, p: &Profile) -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires the isolated broker in test_mqtt.py"]
+async fn local_broker_plain_rpc() -> Check {
+    let mut c = Client::open()?;
+    let mut p = profile("mqtt", 77);
+    p.tls = false;
+    p.user.clear();
+    p.database.clear();
+    p.port = std::env::var("FDSHELL_MQTT_PORTS")?
+        .split(',')
+        .next()
+        .ok_or("port")?
+        .parse()?;
+    c.access.refresh(std::slice::from_ref(&p), |_| None);
+    let listing = c.discover().await?;
+    let handle = &listing[0]["connectionId"];
+    let tools = listing[0]["tools"].as_array().ok_or("MQTT unavailable")?;
+    assert_eq!(listing[0]["transport"], "plaintext");
+    assert!(tools.contains(&json!("fdshell_mqtt_subscribe")));
+    assert!(!tools.contains(&json!("fdshell_mqtt_publish")));
+    let write =
+        json!({"connectionId":handle, "command":{"topic":"rpc/test","payload":"test","qos":"1"}});
+    c.call("fdshell_mqtt_publish", write, None, false).await?;
+    let read = json!({"connectionId":handle, "command":{"filter":"rpc/+"}});
+    let mut producer = p.clone();
+    producer.protect = false;
+    let publisher = TOOLS
+        .iter()
+        .find(|t| t.name == "fdshell_mqtt_publish")
+        .ok_or("publisher")?;
+    let (result, ack) = tokio::join!(
+        c.call(
+            "fdshell_mqtt_subscribe",
+            read,
+            Some(vec![Scope::Subscribe]),
+            true
+        ),
+        async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            publisher
+                .execute(
+                    producer,
+                    r#"{"topic":"rpc/test","payload":"hello","qos":"1"}"#,
+                )
+                .await
+        }
+    );
+    assert_eq!(ack?, "BROKER_ACK");
+    assert_eq!(serde_json::from_str::<Value>(&result?)?["payload"], "hello");
+    c.audited("fdshell_mqtt_subscribe(…)", p.id, true, "执行完成")?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn approved_local_directory_never_executes_sql() -> Check {
     let mut c = Client::open()?;
     let mut p = profile("postgres", 19);
@@ -377,7 +430,7 @@ async fn approved_local_directory_never_executes_sql() -> Check {
     );
     let ls = c.discover().await?;
     assert!(!ls.to_string().contains("project"));
-    let args = json!({"connectionId":ls[0]["connectionId"],"command":"databases"});
+    let args = json!({"connectionId":ls[0]["connectionId"],"command":"loaded_databases"});
     let answer = c
         .call(SQL, args.clone(), Some(vec![Scope::Directory]), true)
         .await?;
@@ -385,7 +438,12 @@ async fn approved_local_directory_never_executes_sql() -> Check {
         serde_json::from_str::<Value>(&answer)?["databases"],
         json!(["postgres", "project"])
     );
-    c.audited("fdshell_sql_inspect(databases)", 19, true, "工具调用")?;
+    c.audited(
+        "fdshell_sql_inspect(loaded_databases)",
+        19,
+        true,
+        "工具调用",
+    )?;
     let time = json!({"connectionId":ls[0]["connectionId"],"command":"time"});
     c.call(SQL, time, None, false).await?;
     c.access.refresh(&profiles, |_| None);
@@ -763,5 +821,174 @@ async fn namespace_lab(p: &Profile, location: &str) -> Check {
         }
         _ => return Err("driver".into()),
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "disposable plain SQL loopback only, uses data73 or a fresh in-memory DM guest"]
+async fn sql_plaintext_discovery_and_approval() -> Check {
+    use crate::catalog::Link;
+    use sqlx::AssertSqlSafe;
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    let mut p = profile(&driver, 73);
+    p.port = std::env::var("LOOP_PORT")?.parse()?;
+    p.tls = false;
+    p.protect = false;
+    let default_scope = std::env::var_os("FDSHELL_SQL_DEFAULT_SCOPE").is_some();
+    match driver.as_str() {
+        "postgres" if default_scope => p.database.clear(),
+        "postgres" | "mysql" => p.database = "data73".into(),
+        "dm" => {
+            p.user = "SYSDBA".into();
+            p.database = p.user.clone();
+            if default_scope {
+                p.database.clear();
+            }
+        }
+        _ => return Err("driver".into()),
+    }
+    let key = std::env::var_os("LOOP_PASS_FILE").ok_or("fixture password file")?;
+    let secret = zeroize::Zeroizing::new(fs::read_to_string(key)?);
+    p.set_password(secret.trim())?;
+    let mut link = adapter::sql_link(&p, &p.password()?).await?;
+    let scope = match &mut link {
+        Link::Dm(c) if default_scope => c.current_schema().await?,
+        Link::Pg(_) if default_scope => "postgres".into(),
+        _ => p.database.clone(),
+    };
+    let mut table = format!("data73_{:016x}", getrandom::u64().map_err(|_| "nonce")?);
+    if driver == "dm" {
+        table.make_ascii_uppercase();
+    }
+    async fn run(link: &mut Link, sql: String) -> Check {
+        match link {
+            Link::Pg(c) => {
+                sqlx::query(AssertSqlSafe(sql)).execute(c).await?;
+            }
+            Link::My(c) => {
+                sqlx::query(AssertSqlSafe(sql)).execute(c).await?;
+            }
+            Link::Dm(c) => {
+                c.exec(&sql, &[]).await?;
+            }
+        }
+        Ok(())
+    }
+    let create = format!("CREATE TABLE {table} (id INT PRIMARY KEY, title VARCHAR(40))");
+    run(&mut link, create).await?;
+    let result: Check = async {
+        run(
+            &mut link,
+            format!("INSERT INTO {table} VALUES(1, 'before')"),
+        )
+        .await?;
+        plain_grants(&p, &table, &scope).await
+    }
+    .await;
+    run(&mut link, format!("DROP TABLE {table}")).await?;
+    result
+}
+
+async fn plain_grants(p: &Profile, table: &str, scope: &str) -> Check {
+    const READ: &str = "fdshell_sql_query";
+    const WRITE: &str = "fdshell_sql_update";
+    let schema = if p.driver == "postgres" {
+        "public"
+    } else {
+        scope
+    };
+    let (id, field, limit) = if p.driver == "dm" {
+        ("ID", "TITLE", "FETCH FIRST 1 ROWS ONLY")
+    } else {
+        ("id", "title", "LIMIT 1")
+    };
+    for write in [false, true] {
+        let mut c = Client::open()?;
+        c.access.refresh(std::slice::from_ref(p), |_| None);
+        let items = c.discover().await?;
+        let item = &items[0];
+        assert_eq!(item["transport"], "plaintext");
+        assert_eq!(item["driver"], p.driver);
+        let tools = item["tools"].as_array().ok_or("tools")?;
+        for tool in [
+            SQL,
+            READ,
+            WRITE,
+            "fdshell_sql_catalog",
+            "fdshell_sql_insert",
+        ] {
+            assert!(tools.contains(&json!(tool)), "{tool}");
+        }
+        let args = |command: Value| json!({"connectionId":item["connectionId"], "command":command});
+        let mut scopes = crate::mcp::consent::options(p);
+        if !write {
+            scopes.retain(|s| s.read());
+        }
+        assert_eq!(scopes.contains(&Scope::Update), write);
+        let list = c
+            .call(SQL, args(json!("databases")), Some(scopes), true)
+            .await?;
+        assert!(list.lines().any(|row| row == scope));
+        let catalog = args(json!({"action":"tables","schema":"","table":table,"page":"1"}));
+        let page: Value =
+            serde_json::from_str(&c.call("fdshell_sql_catalog", catalog, None, true).await?)?;
+        assert_eq!(page["rows"][0]["schema"], schema);
+        assert_eq!(page["rows"][0]["table"], table);
+        let sql = format!("SELECT {field} FROM {table} WHERE {id}=1 {limit}");
+        let read = args(json!({"sql":sql,"schema":schema,"table":table}));
+        assert_eq!(
+            c.call(READ, read.clone(), None, true).await?,
+            format!("{field}\nbefore")
+        );
+        let update = args(
+            json!({"schema":schema, "table":table, "primaryKey":id, "id":"1",
+            "field":field, "expected":"before", "value":"after"}),
+        );
+        if write && p.driver != "postgres" {
+            let mut outside = update.clone();
+            outside["command"]["schema"] = json!("UNAPPROVED_SCHEMA");
+            assert!(
+                c.call(WRITE, outside, None, false)
+                    .await?
+                    .starts_with("INVALID_ARGUMENTS:")
+            );
+            let mut outside = read.clone();
+            outside["command"]["schema"] = json!("UNAPPROVED_SCHEMA");
+            assert!(
+                c.call(READ, outside, None, false)
+                    .await?
+                    .starts_with("INVALID_ARGUMENTS:")
+            );
+        }
+        let output = c.call(WRITE, update, None, write).await?;
+        if write {
+            assert_eq!(output, "UPDATED 1");
+        } else {
+            assert!(output.starts_with("ACCESS_DENIED:"));
+        }
+        let expected = if write { "after" } else { "before" };
+        assert_eq!(
+            c.call(READ, read, None, true).await?,
+            format!("{field}\n{expected}")
+        );
+        c.audited(
+            "fdshell_sql_update(…)",
+            p.id,
+            write,
+            if write {
+                "执行完成"
+            } else {
+                "拒绝调用"
+            },
+        )?;
+    }
+    let mut restricted = p.clone();
+    restricted.mcp_read_only = true;
+    let mut c = Client::open()?;
+    c.access.refresh(&[restricted], |_| None);
+    let items = c.discover().await?;
+    assert_eq!(items[0]["readOnly"], true);
+    let tools = items[0]["tools"].as_array().ok_or("tools")?;
+    assert!(tools.contains(&json!(READ)) && !tools.contains(&json!(WRITE)));
     Ok(())
 }

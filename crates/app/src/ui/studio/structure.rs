@@ -76,11 +76,16 @@ impl Desktop {
         self.focus_query(k);
     }
     pub(super) fn poll_structures(&mut self, ctx: &Context) {
-        if let Some(res) = self.studio.copy_table.as_mut().and_then(Task::poll) {
+        if let Some((id, res)) = self
+            .studio
+            .copy_table
+            .as_mut()
+            .and_then(|(id, t)| t.poll().map(|res| (*id, res)))
+        {
             self.studio.copy_table = None;
             match res {
                 Ok(s) => {
-                    ctx.copy_text(s);
+                    ctx.copy_text(s.finish(self.databases.get_mut(&id).map(Box::as_mut)));
                     feedback::success(ctx, "已复制表结构 SQL");
                 }
                 Err(msg) => feedback::post(ctx, feedback::Tone::Failure, msg),
@@ -162,9 +167,12 @@ impl Sheet {
                 ctx,
                 manage::UNKNOWN,
                 async move {
-                    tokio::time::timeout(Duration::from_secs(20), schema::snapshot(&p, &t))
-                        .await
-                        .map_err(|_| crate::catalog::TIMEOUT)?
+                    tokio::time::timeout(
+                        crate::catalog::metadata_timeout(&p, 20),
+                        schema::snapshot(&p, &t),
+                    )
+                    .await
+                    .map_err(|_| crate::catalog::TIMEOUT)?
                 },
             ));
         }
@@ -490,7 +498,11 @@ impl Sheet {
                 }
             });
             if sql.is_empty() {
-                ui.caption("填写表名和字段后预览 SQL");
+                if let Some(err) = self.data.ddl_error {
+                    ui.colored_label(theme::colors(ui).failure, l(err));
+                } else {
+                    ui.caption("填写表名和字段后预览 SQL");
+                }
             } else {
                 ScrollArea::vertical()
                     .id_salt("sql-preview")

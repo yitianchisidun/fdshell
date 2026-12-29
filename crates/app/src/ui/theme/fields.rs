@@ -279,6 +279,11 @@ pub(crate) fn line_edit(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
         .margin(egui::Margin::symmetric(9, 2))
 }
 
+/// Single-line input inside an already painted compound field.
+pub(crate) fn embedded_edit(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    line_edit(text).frame(false).margin(0)
+}
+
 pub(crate) struct Entry<'a>(egui::TextEdit<'a>);
 
 pub(crate) fn entry(edit: egui::TextEdit<'_>) -> Entry<'_> {

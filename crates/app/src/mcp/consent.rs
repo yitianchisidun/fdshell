@@ -170,6 +170,7 @@ pub(super) fn scope(tool: &super::providers::Tool, line: &str) -> Option<Scope> 
         "fdshell_rabbitmq_publish" => Scope::Publish,
         "fdshell_rabbitmq_requeue" => Scope::Requeue,
         "fdshell_rabbitmq_ack" => Scope::Acknowledge,
+        SQL if line == "loaded_databases" => Scope::Directory,
         SQL | REDIS | "fdshell_mqtt_inspect" | "fdshell_queue_probe" => Scope::Inspect,
         "fdshell_mqtt_subscribe" => Scope::Subscribe,
         "fdshell_mqtt_publish" => Scope::Publish,
@@ -198,7 +199,7 @@ pub fn options(p: &crate::Profile) -> Vec<Scope> {
     } else {
         Vec::new()
     };
-    if p.mcp_access && !p.tls && matches!(p.driver.as_str(), "postgres" | "mysql" | "dm") {
+    if p.mcp_access && matches!(p.driver.as_str(), "postgres" | "mysql" | "dm") {
         all.push(Scope::Directory);
     }
     for t in super::providers::TOOLS.iter().filter(|t| t.eligible(p)) {
@@ -262,12 +263,14 @@ pub(super) use reads::ReadLease;
 struct Slot {
     prompt: Prompt,
     tx: watch::Sender<State>,
+    dm_schema: Option<Arc<std::sync::OnceLock<String>>>,
 }
 #[derive(Default, Clone)]
 pub struct Session(Arc<Mutex<BTreeMap<u64, Slot>>>, reads::Cache);
 pub struct Permit {
     rx: watch::Receiver<State>,
     scope: Scope,
+    dm_schema: Option<Arc<std::sync::OnceLock<String>>>,
 }
 impl Permit {
     pub fn audit(&self, profile: &crate::Profile) -> &'static str {
@@ -400,7 +403,7 @@ impl Session {
         ctx: &eframe::egui::Context,
     ) -> Result<(Permit, bool), &'static str> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let mut rx = {
+        let (mut rx, dm_schema) = {
             let mut slots = self.0.lock().map_err(|_| DENIED)?;
             if let Some(v) = slots.get(&p.id).filter(|v| v.prompt.revision == revision) {
                 match &*v.tx.borrow() {
@@ -413,6 +416,7 @@ impl Session {
                             Permit {
                                 rx: v.tx.subscribe(),
                                 scope: need,
+                                dm_schema: v.dm_schema.clone(),
                             },
                             false,
                         ));
@@ -433,17 +437,29 @@ impl Session {
                 wait: Window::new(DECIDE),
             };
             let (tx, rx) = watch::channel(State::Pending);
-            if let Some(old) = slots.insert(p.id, Slot { prompt, tx }) {
+            let dm_schema = (p.driver == "dm" && p.database.is_empty()).then(Arc::default);
+            if let Some(old) = slots.insert(
+                p.id,
+                Slot {
+                    prompt,
+                    tx,
+                    dm_schema: dm_schema.clone(),
+                },
+            ) {
                 self.1.clear_for(&old.tx);
             }
-            rx
+            (rx, dm_schema)
         };
         ctx.request_repaint();
         tokio::time::timeout(DECIDE, rx.changed())
             .await
             .map_err(|_| WAIT)?
             .map_err(|_| ENDED)?;
-        let permit = Permit { rx, scope: need };
+        let permit = Permit {
+            rx,
+            scope: need,
+            dm_schema,
+        };
         if !permit.valid() {
             return Err(DENIED);
         }
@@ -476,18 +492,24 @@ mod tests {
                 .iter()
                 .all(|tool| !tool.eligible(&p))
         );
-        for driver in ["mysql", "postgres"] {
-            let mut p = target(driver, false);
-            p.database.clear();
-            assert_eq!(options(&p), vec![Scope::Snapshot, Scope::Inspect]);
-        }
+        let mut mysql = target("mysql", false);
+        mysql.database.clear();
+        assert_eq!(
+            options(&mysql),
+            vec![Scope::Snapshot, Scope::Directory, Scope::Inspect]
+        );
         let mut dm = target("dm", false);
-        assert_eq!(options(&dm), vec![Scope::Snapshot, Scope::Inspect]);
+        let implicit = options(&dm);
+        let mut pg = target("postgres", false);
+        pg.database.clear();
+        assert_eq!(options(&pg), implicit);
         dm.database = "FDS_LAB".into();
+        assert_eq!(options(&dm), implicit);
         assert_eq!(
             options(&dm),
             vec![
                 Scope::Snapshot,
+                Scope::Directory,
                 Scope::Inspect,
                 Scope::Query,
                 Scope::Update,
@@ -502,13 +524,15 @@ mod tests {
             options(&dm),
             vec![
                 Scope::Snapshot,
+                Scope::Directory,
                 Scope::Inspect,
                 Scope::Query,
                 Scope::SqlCatalog
             ]
         );
+        let authorized = options(&dm);
         dm.tls = false;
-        assert_eq!(options(&dm), vec![Scope::Snapshot, Scope::Directory]);
+        assert_eq!(options(&dm), authorized);
         dm.mcp_access = false;
         assert!(options(&dm).is_empty());
         let mut disabled = target("mysql", false);
@@ -557,18 +581,39 @@ mod tests {
                 assert_eq!(tool.and_then(|t| scope(t, "ls -la")), Some(Scope::Shell));
             } else {
                 p.tls = false;
-                assert_eq!(
-                    options(&p),
-                    if driver == "mqtt" {
-                        vec![]
-                    } else if driver != "redis" {
-                        vec![Scope::Snapshot, Scope::Directory]
-                    } else {
-                        vec![Scope::Snapshot]
-                    }
-                );
+                assert_eq!(options(&p), all);
+                p.protect = true;
+                assert_eq!(options(&p), readonly);
             }
         }
+    }
+    #[tokio::test]
+    async fn default_dm_schema_is_pinned_only_for_one_grant() -> Result<(), &'static str> {
+        let p = target("dm", false);
+        let session = Session::default();
+        let ctx = Context::default();
+        for revision in [1, 2] {
+            let (result, decision) = tokio::join!(biased;
+                session.authorize(&p, revision, Scope::Query, &ctx),
+                async {
+                    let q = session.pending().ok_or("prompt")?;
+                    assert!(session.decide(&q, Some((vec![Scope::Query, Scope::Update], 15))));
+                    Ok::<_, &'static str>(q)
+                }
+            );
+            let prompt = decision?;
+            let (read, fresh) = result?;
+            assert!(fresh);
+            let slot = read.dm_schema.as_ref().ok_or("missing pin")?;
+            assert!(slot.set("FIRST".into()).is_ok());
+            let (write, fresh) = session.authorize(&p, revision, Scope::Update, &ctx).await?;
+            assert!(!fresh);
+            let slot = write.dm_schema.as_ref().ok_or("missing pin")?;
+            assert_eq!(slot.get_or_init(|| "SECOND".into()), "FIRST");
+            assert!(session.revoke(p.id, prompt.id, false));
+            assert!(!read.valid() && !write.valid());
+        }
+        Ok(())
     }
     #[tokio::test]
     async fn dm_read_grant_never_entitles_a_conditioned_write() -> Result<(), &'static str> {

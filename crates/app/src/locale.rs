@@ -278,6 +278,13 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "发送" => ["傳送", "送信", "Sent"],
         "MQTT 语法" => ["MQTT 語法", "MQTT 構文", "MQTT reference"],
         "空载荷" => ["空載荷", "空のペイロード", "Empty payload"],
+        "复制正文" => ["複製內文", "本文をコピー", "Copy Body"],
+        "复制为 Base64" => ["複製為 Base64", "Base64 でコピー", "Copy as Base64"],
+        "删除本地记录" => [
+            "刪除本機記錄",
+            "ローカル履歴から削除",
+            "Delete Local Record",
+        ],
         "主机和端口必填，账号与密码按服务端要求填写" => [
             "主機與連接埠必填，帳密依伺服器要求填寫",
             "ホストとポートは必須、認証情報は必要に応じて入力",
@@ -605,6 +612,20 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "刷新表" => ["重新整理資料表", "テーブルを更新", "Refresh tables"],
         "压缩" => ["壓縮", "圧縮", "Compact"],
         "原文" => ["原文", "元のテキスト", "Original"],
+        "现在" => ["現在", "現在", "Now"],
+        "今天" => ["今天", "今日", "Today"],
+        "原生 SQL" => ["原生 SQL", "ネイティブ SQL", "Native SQL"],
+        "应用回导" => ["應用程式匯回", "アプリで復元", "In-app restore"],
+        "导出所选表的原生定义，请用数据库工具恢复。" => [
+            "匯出所選資料表的原生定義，請用資料庫工具還原。",
+            "選択したテーブルの定義を出力します。データベースツールで復元してください。",
+            "Exports native definitions for the selected tables. Restore with database tools.",
+        ],
+        "仅导出应用可回导的结构，遇到不支持的定义会停止。" => [
+            "僅匯出應用程式可還原的結構，遇到不支援的定義會停止。",
+            "アプリで復元できない定義があると、出力を中止します。",
+            "Export stops if the app can’t restore a definition.",
+        ],
         "原生 SQL（可能无法在此回导）" => [
             "原生 SQL（可能無法在此匯回）",
             "ネイティブ SQL（ここで再インポートできない場合があります）",
@@ -978,16 +999,22 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "客户端接入" => ["用戶端接入", "クライアント接続", "Client connected"],
         "工具调用" => ["工具呼叫", "ツール呼び出し", "Tool call"],
         "拒绝调用" => ["拒絕呼叫", "呼び出し拒否", "Denied call"],
-        "MCP 仅可查看本地摘要。远程查询需开启 TLS，不影响手动连接。" => [
-            "MCP 僅可查看本機摘要。遠端查詢需開啟 TLS，不影響手動連線。",
-            "MCP はローカル概要のみ。リモート照会には TLS が必要です。手動接続には影響しません。",
-            "MCP can read local summaries only. Live queries require TLS. Manual connections are unchanged.",
+        "选择 .keystore 文件后，输入密钥库密码。" => [
+            "選擇 .keystore 檔案後，輸入金鑰庫密碼。",
+            "ローカルの .keystore ファイルを選択し、キーストアのパスワードを入力します。",
+            "Choose a .keystore file, then enter its keystore password.",
         ],
-        "MCP 访问此服务需开启 TLS，不影响手动连接。" => [
-            "MCP 存取此服務需開啟 TLS，不影響手動連線。",
-            "MCP からのアクセスには TLS が必要です。手動接続には影響しません。",
-            "MCP access requires TLS. Manual connections are unchanged.",
+        "MCP 将沿用非 TLS 连接，仅限可信网络。" => [
+            "MCP 將沿用非 TLS 連線，僅限可信網路。",
+            "MCP も TLS なしで接続します。信頼できるネットワークでのみ使用してください。",
+            "MCP will also connect without TLS. Use only on trusted networks.",
         ],
+        "服务端连接未启用 TLS，凭据和数据可能被截获。" => [
+            "伺服器連線未啟用 TLS，憑據和資料可能被截取。",
+            "サーバー接続は TLS なしです。認証情報やデータが傍受されるおそれがあります。",
+            "The server connection does not use TLS. Credentials and data could be intercepted.",
+        ],
+        "允许非 TLS 访问" => ["允許非 TLS 存取", "TLS なしで許可", "Allow without TLS"],
         "自定义 SSH 命令可能包含密钥或密码，未保存原文。" => [
             "自訂 SSH 命令可能包含金鑰或密碼，未保存原文。",
             "機密情報を含む可能性があるため、カスタム SSH コマンドの原文は保存されません。",
@@ -1881,11 +1908,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "読み込み済みのデータベース名またはスキーマ名",
             "Read loaded database or schema names",
         ],
-        "可授权查看已加载的库列表和摘要。远程查询需开启 TLS。" => [
-            "可授權檢視已載入的資料庫清單和摘要。遠端查詢需要 TLS。",
-            "読み込み済みの一覧と概要のみ許可できます。リモート照会には TLS が必要です。",
-            "Approve access to the loaded database list and summary. Live queries require TLS.",
-        ],
         "操作详情已脱敏，未保存返回内容。" => [
             "操作詳情已遮蔽敏感值，未儲存回傳內容。",
             "操作の詳細はマスク済みです。応答は保存されません。",
@@ -1933,11 +1955,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "この接続では読み取りのみ可能です。",
             "Only read operations are available on this connection.",
         ],
-        "未启用 TLS，仅可读取本机已加载的信息。" => [
-            "未啟用 TLS，僅可讀取本機已載入的資訊。",
-            "TLS が無効です。読み込み済みの情報のみ参照できます。",
-            "TLS is off. Only information already loaded locally is available.",
-        ],
         "已加载的 CPU 核数和内存容量" => [
             "已載入的 CPU 核數和記憶體容量",
             "取得済みの CPU コア数とメモリ容量",
@@ -1970,16 +1987,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "测试 MQTT 连接" => ["測試 MQTT 連線", "MQTT 接続テスト", "Test MQTT connection"],
         "不可用" => ["無法使用", "利用不可", "Unavailable"],
-        "仅可读取已加载的库或模式名和表数量。远程查询需启用 TLS。" => [
-            "僅可讀取已載入的資料庫或結構描述名稱和資料表數量。遠端查詢需啟用 TLS。",
-            "読み込んだデータベース名またはスキーマ名とテーブル数のみ参照できます。リモート照会には TLS が必要です。",
-            "Only loaded database or schema names and table counts are available. Remote queries require TLS.",
-        ],
-        "仅可读取当前 DB 编号和已加载的键数量。远程查询需启用 TLS。" => [
-            "僅可讀取目前 DB 編號和已載入的鍵數量。遠端查詢需啟用 TLS。",
-            "現在の DB 番号と読み込んだキー数のみ参照できます。リモート照会には TLS が必要です。",
-            "Only the current DB index and loaded key count are available. Remote queries require TLS.",
-        ],
         "读取已加载的连接信息" => [
             "讀取已載入的連線資訊",
             "読み込み済みの接続情報を参照",
@@ -2691,6 +2698,12 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
                 "Secure DM connection failed. Check encryption mode, certificate, hostname and credentials.",
             ]
         }
+        "服务端默认模式" => [
+            "伺服器預設綱要",
+            "サーバーの既定スキーマ",
+            "Server default schema",
+        ],
+        "筛选本页" => ["篩選本頁", "このページを絞り込み", "Filter this page"],
         "MCP 模式（可选）" => [
             "MCP 綱要（選填）",
             "MCP スキーマ（任意）",

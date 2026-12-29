@@ -33,11 +33,16 @@ impl Route {
         }
     }
 }
+struct Cached {
+    item: Item,
+    size: usize,
+    row: Option<u64>,
+}
 struct Watch {
     route: Route,
     due: Instant,
     offset: i64,
-    cache: VecDeque<(Item, usize)>,
+    cache: VecDeque<Cached>,
     bytes: usize,
 }
 impl Watch {
@@ -73,10 +78,14 @@ impl Watch {
                         .sum::<usize>()
             });
         self.bytes += size;
-        self.cache.push_back((item, size));
+        self.cache.push_back(Cached {
+            item,
+            size,
+            row: None,
+        });
         while (self.cache.len() > RECENT || self.bytes > PAYLOAD_BYTES) && self.cache.len() > 1 {
-            if let Some((_, size)) = self.cache.pop_front() {
-                self.bytes -= size;
+            if let Some(old) = self.cache.pop_front() {
+                self.bytes -= old.size;
             }
         }
     }
@@ -88,6 +97,29 @@ pub(super) struct Monitors {
     shown: Option<Route>,
 }
 impl Monitors {
+    // Only incoming records for this exact route can be restored by show_cached.
+    // Never rewind the cursor, even if the last displayed record is removed.
+    pub(super) fn bind(&mut self, request: &Request, offset: i64, seq: u64) {
+        if let Some(i) = self.index(request)
+            && let Some(cached) = self.active[i]
+                .cache
+                .iter_mut()
+                .rev()
+                .find(|c| c.item.offset == offset)
+        {
+            cached.row = Some(seq);
+        }
+    }
+    pub(super) fn forget(&mut self, seq: u64) {
+        for w in &mut self.active {
+            if let Some(i) = w.cache.iter().position(|c| c.row == Some(seq))
+                && let Some(cached) = w.cache.remove(i)
+            {
+                w.bytes -= cached.size;
+                return;
+            }
+        }
+    }
     #[cfg(test)]
     pub(super) fn settled(&self) -> bool {
         self.flight.is_none()
@@ -272,10 +304,17 @@ impl Workspace {
         self.remember(&route.target);
         self.show_cached();
     }
+    pub(super) fn replace_history(&mut self) {
+        // Keep row identities unique across reads, partitions and topic changes.
+        self.history = History {
+            seq: self.history.seq,
+            ..Default::default()
+        };
+        self.inspect_next = None;
+    }
     // The inspector and the cache marker belong to the same route as the rows.
     pub(super) fn reset_feed(&mut self) {
-        self.history = History::default();
-        self.inspect_next = None;
+        self.replace_history();
         self.monitors.shown = None;
         self.status = "";
     }
@@ -296,10 +335,9 @@ impl Workspace {
             let batch = w
                 .cache
                 .iter()
-                .map(|(item, _)| item.clone())
+                .map(|cached| cached.item.clone())
                 .collect::<Vec<_>>();
-            self.history = History::default();
-            self.inspect_next = None;
+            self.replace_history();
             for item in batch {
                 self.append(item, false);
             }
@@ -450,6 +488,41 @@ mod tests {
         assert_eq!(w.history.rows[0].msg.body, b"west");
         w.stop_current();
         assert_eq!(w.monitors.active[0].route.broker, "east");
+    }
+    #[test]
+    fn local_removal_does_not_rewind_or_cross_routes_or_erase_a_sent_echo() {
+        let mut w = Workspace::default();
+        w.request.op = "kafka".into();
+        w.request.target = "topic".into();
+        let item = |partition| Item {
+            name: "topic".into(),
+            partition,
+            offset: 78,
+            body: Some(STANDARD.encode("same")),
+            ..Default::default()
+        };
+        for partition in [0, 1] {
+            w.request.partition = partition;
+            w.start_current();
+            w.show_cached();
+            w.receive_watch(Route::from(&w.request), Ok(vec![item(partition as i32)]));
+        }
+        let incoming = w.history.seq;
+        w.append(item(1), true);
+        let sent = w.history.seq;
+        w.history.remove_local(sent);
+        w.monitors.forget(sent);
+        assert_eq!(w.monitors.active[1].cache.len(), 1);
+        w.history.remove_local(incoming);
+        w.monitors.forget(incoming);
+        assert_eq!(w.monitors.active[1].bytes, 0);
+        assert_eq!(w.monitors.active[1].offset, 79);
+        w.receive_watch(Route::from(&w.request), Ok(vec![item(1)]));
+        w.view_watch(w.monitors.active[0].route.clone());
+        assert_eq!(w.history.rows.len(), 1);
+        assert!(w.history.rows[0].seq > sent);
+        w.view_watch(w.monitors.active[1].route.clone());
+        assert!(w.history.rows.is_empty());
     }
     #[test]
     fn rabbit_watch_never_gets_or_acknowledges_deliveries() {

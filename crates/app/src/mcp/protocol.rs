@@ -10,7 +10,7 @@ const REDIS: &str = "fdshell_redis_summary";
 fn tools() -> Value {
     let mut tools = [
         (STATUS,"Check this session and its idle timeout"),
-        (operation::LIST,"List enabled connection handles and policy ceilings. First use per connection requires temporary approval in fdshell. Never retry denied writes. Only SSH connections with null commands allow general shell access. DM8 data tools require TLS and a configured schema. Refresh on CONNECTION_EXPIRED. Use nextOffset for more."),
+        (operation::LIST,"List enabled connection handles and policy ceilings. First use per connection requires temporary approval in fdshell. Never retry denied writes. Only SSH connections with null commands allow general shell access. Use the configured transport. Plaintext connections require informed desktop approval. Table scope uses the configured target, else PostgreSQL postgres or the DM8 login schema. MySQL requires a configured database. Refresh on CONNECTION_EXPIRED. Use nextOffset for more."),
         (SSH,"Read cached core count and memory usage in KiB"),
         (SQL,"Read the cached MySQL, PostgreSQL or DM8 table count without a remote query"),
         (REDIS,"Read loaded key count"),

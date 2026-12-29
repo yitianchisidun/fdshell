@@ -11,6 +11,7 @@ struct Screen {
     root: PathBuf,
     clicks: usize,
     shots: usize,
+    copied: Option<String>,
 }
 impl Screen {
     fn new(rt: &Runtime, dark: bool) -> Check<Self> {
@@ -28,6 +29,7 @@ impl Screen {
             root,
             clicks: 0,
             shots: 0,
+            copied: None,
         })
     }
     fn render(
@@ -37,6 +39,11 @@ impl Screen {
         shot: Option<&str>,
     ) -> Check<egui::FullOutput> {
         let out = frame(&self.ctx, events, paint);
+        for command in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = Some(text.clone());
+            }
+        }
         let path = shot.map(|name| self.root.join(format!("{name}.png")));
         self.capture.push(&self.ctx, &out, path.as_deref())?;
         Ok(out)
@@ -58,6 +65,12 @@ impl Screen {
         if key.is_empty() {
             return Ok(());
         }
+        let button = if key.starts_with('!') {
+            egui::PointerButton::Secondary
+        } else {
+            egui::PointerButton::Primary
+        };
+        let key = key.trim_start_matches('!');
         let out = self.render(vec![], &mut paint, None)?;
         let icon = key.trim_start_matches(['<', '^']).strip_prefix('@');
         let symbol = if let Some(name) = icon {
@@ -112,12 +125,20 @@ impl Screen {
             self.render(vec![], &mut paint, Some("failure"))?;
             return Err(format!("missing visible target {key}").into());
         };
+        self.click_at(pos, button, paint)
+    }
+    fn click_at(
+        &mut self,
+        pos: egui::Pos2,
+        button: egui::PointerButton,
+        mut paint: impl FnMut(&mut Ui),
+    ) -> TestResult {
         self.render(vec![egui::Event::PointerMoved(pos)], &mut paint, None)?;
         for pressed in [true, false] {
             self.render(
                 vec![egui::Event::PointerButton {
                     pos,
-                    button: egui::PointerButton::Primary,
+                    button,
                     pressed,
                     modifiers: Default::default(),
                 }],
@@ -415,11 +436,28 @@ fn mqtt_service_views() -> TestResult {
             "#mqtt-fields",
             "voltage",
             "#mqtt-trend",
-            l("断开"),
         ],
     )?;
     assert_eq!(mqtt.history.trend.field.as_deref(), Some("voltage"));
     assert_eq!(mqtt.history.trend.values, [212., 208.]);
+    let selected = mqtt.history.selected;
+    steps(
+        &mut mqtt,
+        &["!?reading\": 15", "#mqtt-row-menu", l("复制正文")],
+    )?;
+    assert_eq!(mqtt.history.selected, selected);
+    steps(
+        &mut mqtt,
+        &["!?reading\": 15", l("删除本地记录"), "#mqtt-row-deleted"],
+    )?;
+    assert_eq!(mqtt.history.counts(), [1, 2]);
+    assert_eq!(mqtt.history.selected, selected);
+    assert_eq!(mqtt.history.rows.len(), 3);
+    steps(&mut mqtt, &[l("断开")])?;
+    assert_eq!(
+        screen.copied.as_deref(),
+        Some(r#"{"reading":15,"voltage":212}"#)
+    );
     assert!(mqtt.session.is_none());
     screen.report("mqtt");
     Ok(())
@@ -782,6 +820,62 @@ fn local_broker_history() -> TestResult {
 }
 
 #[test]
+#[ignore = "Loopback RabbitMQ, disposable lab- queue with a single synthetic message"]
+fn queue_lab_local_delete() -> TestResult {
+    let rt = Runtime::new()?;
+    let name = resource()?;
+    let mut screen = Screen::new(&rt, false)?;
+    let mut p = fixture("rabbitmq", 15673);
+    p.user = "guest".into();
+    p.management = "15674".into();
+    p.protect = false;
+    let mut w = Workspace::default();
+    w.open(&Zeroizing::new("guest".into()));
+    let read = label("requeue");
+    queue_steps(&mut screen, &mut w, &p, &rt, &[""])?;
+    assert!(w.resources.iter().any(|item| item.name == name));
+    // The filter and the target must not have identical hit-test labels.
+    w.filter = name[4..12].to_owned();
+    queue_steps(
+        &mut screen,
+        &mut w,
+        &p,
+        &rt,
+        &[&format!("?{}", &name[..12])],
+    )?;
+    assert_eq!(w.request.target, name);
+    queue_steps(&mut screen, &mut w, &p, &rt, &[read, read])?;
+    assert_eq!(w.history.rows.len(), 1);
+    assert_eq!(w.history.rows[0].msg.body, b"sample-local");
+    queue_steps(
+        &mut screen,
+        &mut w,
+        &p,
+        &rt,
+        &[
+            "!sample-local",
+            "#menu-rabbitmq",
+            l("复制正文"),
+            "!sample-local",
+            l("删除本地记录"),
+            "#deleted-rabbitmq",
+        ],
+    )?;
+    assert_eq!(screen.copied.as_deref(), Some("sample-local"));
+    assert!(w.history.rows.is_empty() && w.confirm.is_none() && w.pending.is_none());
+    queue_steps(
+        &mut screen,
+        &mut w,
+        &p,
+        &rt,
+        &[read, read, "#reloaded-rabbitmq"],
+    )?;
+    assert_eq!(w.history.rows.len(), 1);
+    assert_eq!(w.history.rows[0].msg.body, b"sample-local");
+    Ok(())
+}
+
+#[test]
 #[ignore = "Loopback mq/start.ps1, isolated read-only resources and GPU"]
 fn queue_lab_watches() -> TestResult {
     let rt = Runtime::new()?;
@@ -837,27 +931,33 @@ fn queue_lab_watches() -> TestResult {
                     _ => None,
                 })
                 .ok_or("missing bubble")?;
-            screen.render(
-                vec![egui::Event::PointerMoved(pos)],
-                &mut |ui| w.show(ui, &p, &rt),
-                None,
-            )?;
-            for pressed in [true, false] {
-                screen.render(
-                    vec![egui::Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: Default::default(),
-                    }],
-                    &mut |ui| w.show(ui, &p, &rt),
-                    None,
-                )?;
-            }
+            screen.click_at(pos, egui::PointerButton::Primary, |ui| w.show(ui, &p, &rt))?;
             assert!(w.history.selected.is_some(), "{driver} {pos:?}");
             screen.step(&format!("#detail-{driver}"), |ui| w.show(ui, &p, &rt))?;
             assert!(egui::Popup::is_any_open(&screen.ctx));
             egui::Popup::close_all(&screen.ctx);
+            let selected = w.history.current().ok_or("missing selection")?;
+            let expected = selected.msg.body.clone();
+            let before = w.history.rows.len();
+            screen.click_at(pos, egui::PointerButton::Secondary, |ui| {
+                w.show(ui, &p, &rt)
+            })?;
+            screen.step(&format!("#menu-{driver}"), |ui| w.show(ui, &p, &rt))?;
+            screen.step(l("复制正文"), |ui| w.show(ui, &p, &rt))?;
+            assert_eq!(
+                screen.copied.as_deref().map(str::as_bytes),
+                Some(expected.as_slice())
+            );
+            screen.click_at(pos, egui::PointerButton::Secondary, |ui| {
+                w.show(ui, &p, &rt)
+            })?;
+            screen.step(l("删除本地记录"), |ui| w.show(ui, &p, &rt))?;
+            assert_eq!(w.history.rows.len(), before - 1);
+            assert!(w.history.selected.is_none() && w.pending.is_none());
+            w.reset_feed();
+            w.show_cached();
+            assert_eq!(w.history.rows.len(), before - 1);
+            screen.step(&format!("#deleted-{driver}"), |ui| w.show(ui, &p, &rt))?;
         }
         // Pause must stay operable while a separate request is pending.
         let (tx, rx) = oneshot::channel();

@@ -53,6 +53,7 @@ pub(in crate::mcp) struct ReadLease {
     cache: Cache,
     grant: watch::Receiver<State>,
     scope: Scope,
+    dm_schema: Option<Arc<std::sync::OnceLock<String>>>,
 }
 
 impl Session {
@@ -61,6 +62,7 @@ impl Session {
             cache: self.1.clone(),
             grant: permit.rx.clone(),
             scope: permit.scope,
+            dm_schema: permit.dm_schema.clone(),
         }
     }
 }
@@ -119,6 +121,41 @@ impl ReadLease {
             return Ok(*link);
         }
         crate::adapter::sql_link(p, password).await
+    }
+    /// Only for table operations on a request-local profile. Directory and
+    /// clock probes never establish the target of a subsequent write.
+    pub(in crate::mcp) async fn table_sql(
+        p: &mut crate::Profile,
+        password: &str,
+    ) -> Result<catalog::Link, &'static str> {
+        if p.database.is_empty() {
+            match p.driver.as_str() {
+                "postgres" => p.database = "postgres".into(),
+                "dm" => {
+                    let pin = CURRENT
+                        .try_with(|lease| lease.dm_schema.clone())
+                        .ok()
+                        .flatten()
+                        .ok_or(super::DENIED)?;
+                    if let Some(name) = pin.get() {
+                        p.database.clone_from(name);
+                    } else {
+                        let mut c = catalog::dm::Session::open(p, password).await?;
+                        let name = c.current_schema().await?;
+                        // Two simultaneous first requests may see different login
+                        // defaults. Only the winning schema is authorized.
+                        if pin.get_or_init(|| name.clone()) != &name {
+                            return Err(super::DENIED);
+                        }
+                        p.database.clone_from(&name);
+                        c.schema = name;
+                        return Ok(catalog::Link::Dm(c));
+                    }
+                }
+                _ => return Err(super::DENIED),
+            }
+        }
+        Self::sql(p, password).await
     }
     pub(in crate::mcp) fn release_sql(p: &crate::Profile, link: catalog::Link) {
         if !matches!(link, catalog::Link::Dm(_)) {

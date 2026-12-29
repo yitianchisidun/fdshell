@@ -35,6 +35,18 @@ impl<'a> Encoder<'a> {
         dialect: Dialect,
         prefix: &str,
     ) -> Result<Self> {
+        // Never export a driver-specific object through a fallback string
+        // conversion when the same column is excluded from the data grid.
+        if fields.iter().any(|f| match dialect {
+            Dialect::Mysql => !crate::catalog::types::mysql_builtin(&f.ty),
+            Dialect::Dm => !crate::catalog::dm::transferable(&f.ty),
+            Dialect::Postgres => {
+                !crate::catalog::types::pg_builtin(&f.ty)
+                    && crate::catalog::types::named(&f.ty).is_none()
+            }
+        }) {
+            return Err("表含不支持无损传输的字段类型。");
+        }
         let keys = if json {
             let mut keys = Vec::with_capacity(fields.len());
             for (i, field) in fields.iter().enumerate() {
@@ -121,6 +133,9 @@ impl<'a> Encoder<'a> {
                             &field.ty
                         });
                     }
+                    Dialect::Mysql if field.ty == "timestamp" => {
+                        crate::catalog::clipboard::literal(line, v, "mysql", &field.ty)?;
+                    }
                     Dialect::Mysql if binary(field) => {
                         if !valid_hex(v) {
                             return Err(FORMAT);
@@ -168,6 +183,21 @@ impl<'a> Encoder<'a> {
         }
         line.push_str(");\n");
         Ok(line.as_bytes())
+    }
+}
+
+#[test]
+fn unsupported_objects_never_turn_into_strings_even_in_jsonl() {
+    let fields = [Field {
+        name: "v".into(),
+        ty: "unsupported".into(),
+        generated: false,
+        nullable: true,
+    }];
+    for json in [true, false] {
+        for dialect in [Dialect::Mysql, Dialect::Dm, Dialect::Postgres] {
+            assert!(Encoder::new(&fields, json, dialect, "").is_err());
+        }
     }
 }
 

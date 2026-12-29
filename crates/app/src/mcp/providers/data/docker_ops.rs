@@ -312,6 +312,9 @@ mod tests {
             p.protect = false;
             assert!(t.permitted(&p, &line));
             p.tls = false;
+            p.host = "localhost".into();
+            assert!(t.permitted(&p, &line));
+            p.host = "remote".into();
             assert!(!t.permitted(&p, &line));
             p.tls = true;
             p.protect = true;

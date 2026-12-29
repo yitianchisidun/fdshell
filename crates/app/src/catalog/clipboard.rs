@@ -5,6 +5,12 @@ use std::fmt::Write as _;
 const NO_TARGET: &str = "结果没有唯一的目标表或字段，无法生成 INSERT。";
 const PARTIAL: &str = "包含截断或未读取的字段，请改用完整导出。";
 
+// MySQL before 8.0.19 doesn't accept a UTC offset in a datetime literal.
+// Multiplication by a fixed-point decimal keeps all six fractional digits.
+pub(super) const UTC_PREFIX: &str =
+    "FROM_UNIXTIME(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', '";
+pub(super) const UTC_SUFFIX: &str = "') * 0.000001)";
+
 fn quote(out: &mut String, value: &str, pg: bool) {
     if !pg && value.contains(['\\', '\0', '\r', '\n', '\x1a']) {
         // Portable across both MySQL backslash modes.
@@ -38,6 +44,15 @@ pub(in crate::catalog) fn literal(
     ty: &str,
 ) -> Result<()> {
     if driver == "mysql" {
+        // The connection reads TIMESTAMP in UTC. A plain datetime spelling
+        // would silently change the instant in a non-UTC client. DATETIME
+        // is a wall clock and must not receive a zone.
+        if ty == "timestamp" && mysql_utc(value) {
+            out.push_str(UTC_PREFIX);
+            out.push_str(value);
+            out.push_str(UTC_SUFFIX);
+            return Ok(());
+        }
         if super::types::mysql_bytes(ty) {
             if !super::types::valid_hex(value) {
                 return Err(super::UNSUPPORTED);
@@ -67,12 +82,12 @@ pub(in crate::catalog) fn literal(
             return Ok(());
         }
     }
+    if driver != "mysql" && value.contains('\0') {
+        return Err(super::UNSUPPORTED);
+    }
     if driver != "dm" {
         quote(out, value, driver == "postgres");
         return Ok(());
-    }
-    if value.contains('\0') {
-        return Err(super::UNSUPPORTED);
     }
     let base = ty
         .split('(')
@@ -135,6 +150,24 @@ pub(in crate::catalog) fn literal(
     out.push('\'');
     Ok(())
 }
+
+pub(super) fn mysql_utc(s: &str) -> bool {
+    // Also used for pending edits. Never interpolate free-form input.
+    let (clock, fraction) = s.split_once('.').unwrap_or((s, ""));
+    let mask = b"####-##-## ##:##:##";
+    !clock.starts_with("0000")
+        && clock.len() == mask.len()
+        && clock.bytes().zip(mask).all(|(b, &m)| {
+            if m == b'#' {
+                b.is_ascii_digit()
+            } else {
+                b == m
+            }
+        })
+        && (clock.len() == s.len() || (1..=6).contains(&fraction.len()))
+        && fraction.bytes().all(|b| b.is_ascii_digit())
+}
+
 impl Preview {
     pub fn can_insert_sql(&self) -> bool {
         self.table.base
@@ -210,7 +243,13 @@ impl Preview {
             .map(|(_, name)| name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = writeln!(out, "INSERT INTO {target} ({cols})\nVALUES");
+        let override_id =
+            if driver == "postgres" && self.info.iter().flatten().any(|info| info.automatic) {
+                " OVERRIDING SYSTEM VALUE"
+            } else {
+                ""
+            };
+        let _ = writeln!(out, "INSERT INTO {target} ({cols}){override_id}\nVALUES");
         let mut empty = true;
         for r in rows {
             if explicit(r) != set_identity {
@@ -264,6 +303,40 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mysql_timestamp_includes_utc_but_datetime_remains_local() -> Result<()> {
+        for (ty, value, expected) in [
+            (
+                "timestamp",
+                "2026-02-01 02:03:04",
+                "FROM_UNIXTIME(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', '2026-02-01 02:03:04') * 0.000001)",
+            ),
+            (
+                "timestamp",
+                "2026-02-01 02:03:04.123456",
+                "FROM_UNIXTIME(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', '2026-02-01 02:03:04.123456') * 0.000001)",
+            ),
+            (
+                "datetime",
+                "2026-02-01 02:03:04.123456",
+                "'2026-02-01 02:03:04.123456'",
+            ),
+            ("timestamp", "0000-00-00 00:00:00", "'0000-00-00 00:00:00'"),
+            (
+                "timestamp",
+                "2026-02-01 02:03:04+02:00",
+                "'2026-02-01 02:03:04+02:00'",
+            ),
+            ("timestamp", "2026-02-01 02:03:0'", "'2026-02-01 02:03:0'''"),
+        ] {
+            let mut sql = String::new();
+            literal(&mut sql, value, "mysql", ty)?;
+            assert_eq!(sql, expected);
+        }
+        assert!(literal(&mut String::new(), "a\0b", "postgres", "text").is_err());
+        Ok(())
+    }
+
     #[test]
     fn dm_sql_keeps_qualified_names_literal_backslashes_and_typed_values() -> Result<()> {
         let mut v = Preview::fixture();

@@ -222,25 +222,7 @@ fn precision(ty: &str, value: &str, declared: Option<u8>) -> usize {
         .min(9)
 }
 
-fn clock_value(ty: &str, t: &winsafe::SYSTEMTIME, scale: usize) -> String {
-    let day = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
-    if ty == "date" {
-        return day;
-    }
-    let mut clock = format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond);
-    if scale > 0 {
-        clock.push('.');
-        clock.push_str(&format!("{:03}000000", t.wMilliseconds)[..scale]);
-    }
-    if matches!(ty, "timetz" | "timestamptz") {
-        clock.push_str("+00:00");
-    }
-    if matches!(ty, "time" | "timetz") {
-        clock
-    } else {
-        format!("{day} {clock}")
-    }
-}
+mod clock;
 
 pub(super) fn time_picker(
     ui: &mut Ui,
@@ -252,43 +234,30 @@ pub(super) fn time_picker(
 ) -> Option<String> {
     let scale = precision(ty, value, info.and_then(|i| i.time_precision));
     let kind = base_type(ty);
-    let ty = kind.as_ref();
-    let utc = info.is_some_and(|i| i.utc) || matches!(ty, "timetz" | "timestamptz");
-    let now = if utc {
-        winsafe::GetSystemTime()
-    } else {
-        winsafe::GetLocalTime()
-    };
-    let today = format!("{:04}-{:02}-{:02}", now.wYear, now.wMonth, now.wDay);
-    let mut next = None;
-    let date = value
-        .get(..10)
-        .filter(|v| v.as_bytes()[4] == b'-' && v.as_bytes()[7] == b'-')
-        .unwrap_or(&today);
-    let time_only = matches!(ty, "time" | "timetz");
+    let time_only = matches!(kind.as_ref(), "time" | "timetz");
     let time = if time_only {
         value
     } else {
         value.get(11..).unwrap_or("")
     };
-    let zone = if utc && ty == "timestamp" { " UTC" } else { "" };
-    let show_detail = ty != "date" && (scale > 0 || utc || time.len() > 8);
+    let now = clock::Clock::at(
+        winsafe::GetSystemTimePreciseAsFileTime().into(),
+        ty,
+        time,
+        info.is_some_and(|i| i.utc),
+    )?;
+    let ty = kind.as_ref();
+    let today = now.day();
+    let mut next = None;
+    let date = value
+        .get(..10)
+        .filter(|v| v.as_bytes()[4] == b'-' && v.as_bytes()[7] == b'-')
+        .unwrap_or(&today);
+    let zone = if now.utc { " UTC" } else { "" };
+    let show_detail = ty != "date" && (scale > 0 || now.zoned() || time.len() > 8);
     let space = space - if show_detail { 21. } else { 0. };
     let blank = if time.is_empty() && ty != "date" {
-        let mut midnight = now;
-        midnight.wHour = 0;
-        midnight.wMinute = 0;
-        midnight.wSecond = 0;
-        midnight.wMilliseconds = 0;
-        Some(clock_value(
-            if matches!(ty, "timetz" | "timestamptz") {
-                "timetz"
-            } else {
-                "time"
-            },
-            &midnight,
-            scale,
-        ))
+        Some(now.midnight(scale))
     } else {
         None
     };
@@ -309,10 +278,17 @@ pub(super) fn time_picker(
         let label = egui::RichText::new(format!("{time}{zone}"))
             .monospace()
             .size(12.);
-        ui.add_sized(
+        let hit = ui.add_sized(
             [ui.available_width(), 17.],
             egui::Label::new(label).truncate(),
         );
+        if now.utc
+            && !time_only
+            && hit.hovered()
+            && let Some(local) = clock::local_equivalent(date, time)
+        {
+            hit.on_hover_text(format!("{} {local}", l("本机")));
+        }
     }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.;
@@ -346,7 +322,7 @@ pub(super) fn time_picker(
             })
             .inner
         {
-            next = Some(clock_value(ty, &now, scale));
+            next = Some(now.value(ty, scale));
         }
     });
     next
@@ -556,21 +532,6 @@ mod tests {
     }
     #[test]
     fn time_values_match_column_scale_and_preserve_zone() {
-        let mut t = winsafe::GetLocalTime();
-        t.wYear = 2026;
-        t.wMonth = 12;
-        t.wDay = 27;
-        t.wHour = 14;
-        t.wMinute = 46;
-        t.wSecond = 4;
-        t.wMilliseconds = 7;
-        assert_eq!(clock_value("datetime", &t, 3), "2026-12-27 14:46:04.007");
-        assert_eq!(clock_value("timestamp", &t, 0), "2026-12-27 14:46:04");
-        assert_eq!(clock_value("time", &t, 6), "14:46:04.007000");
-        assert_eq!(
-            clock_value("timestamptz", &t, 9),
-            "2026-12-27 14:46:04.007000000+00:00"
-        );
         assert_eq!(precision("datetime", "2026-05-22 09:12:25.000", None), 3);
         assert_eq!(precision("TIME(5) WITH TIME ZONE", "", None), 5);
         assert_eq!(precision("datetime", "01:00:00.1", Some(0)), 0);
@@ -698,6 +659,7 @@ mod capture {
             let mut cap = crate::ui::test_frame::Capture::new(&rt, &ctx)?;
             for scale in [100, 125, 150, 175, 200] {
                 for (kind, ty, space) in [
+                    ("instant", "timestamptz", 410.),
                     ("calendar", "timestamp", 410.),
                     ("compact", "datetime", 242.),
                     ("day", "DATE", 340.),
@@ -731,7 +693,9 @@ mod capture {
                                     .show(&mut popup, |ui| {
                                         ui.set_width(256.);
                                         ui.spacing_mut().item_spacing = vec2(4., 4.);
-                                        let text = if kind == "time" {
+                                        let text = if kind == "instant" {
+                                            "2026-11-23 10:32:18.941+00"
+                                        } else if kind == "time" {
                                             "23:59:59+08:00"
                                         } else {
                                             "2026-08-31 02:49:58.215+08:00"

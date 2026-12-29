@@ -67,6 +67,29 @@ fn redis_mcp_tls() -> TestResult<()> {
         .build()?;
     rt.block_on(check(&rt))
 }
+#[test]
+#[ignore = "empty disposable plaintext Redis on loopback"]
+fn redis_mcp_plain() -> TestResult<()> {
+    let mut p = Profile::new("redis");
+    p.id = 81;
+    p.name = "Redis test".into();
+    p.host = "127.0.0.1".into();
+    p.port = env::var("FDSHELL_REDIS_PLAIN_PORT")?.parse()?;
+    p.database = "4".into();
+    p.tls = false;
+    p.protect = false;
+    p.mcp_access = true;
+    let secret = zeroize::Zeroizing::new(fs::read_to_string(env::var(
+        "FDSHELL_REDIS_TEST_SECRET_FILE",
+    )?)?);
+    assert!(!secret.is_empty());
+    p.set_password(&secret)?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    rt.block_on(exercise(p, &secret, &rt))
+}
 async fn check(rt: &tokio::runtime::Runtime) -> TestResult<()> {
     let mut p = Profile::new("redis");
     p.id = 81;

@@ -1383,3 +1383,89 @@ fn endcap_capture() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
+
+/// Compare the actual submitted pixels of a static scene before and after
+/// changing activation. The first frame matters, not a later steady state.
+#[test]
+#[ignore = "native GPU and FDSHELL_GLASS_PATH"]
+fn first_frame_after_restore() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+    std::fs::create_dir_all(&root)?;
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    let rt = tokio::runtime::Runtime::new()?;
+    let mut cap = rt.block_on(Capture::with_compiler(&ctx, true))?;
+    let mut failures = vec![];
+    for glass in [false, true] {
+        theme::glass::set_enabled(&ctx, glass);
+        for (label, scheme) in [("light", egui::Theme::Light), ("dark", egui::Theme::Dark)] {
+            ctx.set_theme(scheme);
+            let mut render = |minimized: bool,
+                              focused: bool,
+                              shot: Option<&str>|
+             -> Result<bool, Box<dyn std::error::Error>> {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(340., 100.))),
+                    focused,
+                    events: vec![Event::WindowFocused(focused)],
+                    ..Default::default()
+                };
+                let vp = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+                vp.minimized = Some(minimized);
+                vp.focused = Some(focused);
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let p = theme::colors(ui);
+                        ui.painter().circle_filled(pos2(240., 51.), 37., p.blue);
+                        ui.painter().text(
+                            pos2(26., 50.),
+                            egui::Align2::LEFT_CENTER,
+                            "Connections   |   Query",
+                            egui::FontId::proportional(15.),
+                            p.ink,
+                        );
+                        theme::glass::thumb(
+                            ui,
+                            Rect::from_center_size(pos2(190., 50.), vec2(110., 44.)),
+                            22.,
+                            p.selection,
+                            0.85,
+                        );
+                    });
+                });
+                let ready=out.shapes.iter().any(|entry| matches!(&entry.shape,egui::Shape::Vec(v) if matches!(v.get(1),Some(egui::Shape::Callback(_)))));
+                let path = shot.map(|name| root.join(format!("{glass}-{label}-{name}.png")));
+                cap.push(&ctx, &out, path.as_deref())?;
+                Ok(ready)
+            };
+            for _ in 0..400 {
+                if render(false, true, None)? == glass {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            assert_eq!(render(false, true, Some("before"))?, glass);
+            let original = std::fs::read(root.join(format!("{glass}-{label}-before.png")))?;
+            for (name, minimized) in [("focus", false), ("restore", true)] {
+                render(minimized, false, None)?;
+                let ready = render(false, true, Some(name))?;
+                let same =
+                    original == std::fs::read(root.join(format!("{glass}-{label}-{name}.png")))?;
+                println!("glass={glass} {label} {name} rendered={ready} identical={same}");
+                if ready != glass || !same {
+                    failures.push((glass, label, name));
+                }
+                if !same {
+                    for _ in 0..400 {
+                        if render(false, true, None)? == glass {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(8));
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    Ok(())
+}

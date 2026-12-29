@@ -19,6 +19,13 @@ struct Notice {
 fn key(ctx: &Context) -> Id {
     Id::new(("feedback", ctx.viewport_id()))
 }
+#[cfg(test)]
+pub(crate) fn failure(ctx: &Context) -> Option<&'static str> {
+    let id = key(ctx);
+    ctx.data(|d| d.get_temp::<Notice>(id))
+        .filter(|n| n.tone == Tone::Failure)
+        .map(|n| n.label)
+}
 pub(crate) fn success(ctx: &Context, label: &'static str) {
     post(ctx, Tone::Success, label);
 }

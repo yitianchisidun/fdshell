@@ -31,8 +31,19 @@ pub(super) struct Window {
     pub size: usize,
     pub index: usize,
     pub edge: Option<Edge>,
+    seek: Option<Seek>,
     order: Option<Order>,
 }
+#[derive(Clone)]
+struct Seek {
+    skip: usize,
+    // Reverse ranges end at a known row. A partial final page must not
+    // include rows from the preceding one.
+    backwards: bool,
+    take: usize,
+    more: bool,
+}
+
 #[derive(Clone)]
 pub(super) struct Edge {
     keys: Vec<usize>,
@@ -111,7 +122,9 @@ impl Window {
             values.push(value.clone());
         }
         let mut boundary = None;
-        if let Some(order) = &page.order {
+        if let Some(order) = &page.order
+            && page.pk.as_slice() != [order.column]
+        {
             let i = if reverse { 0 } else { page.rows.len() - 1 };
             if !*page.nulls.get(i)?.get(order.column)? {
                 let text = row.get(order.column)?;
@@ -122,6 +135,7 @@ impl Window {
             }
         }
         Some(Self {
+            seek: None,
             order: page.order.clone(),
             size: page.size,
             index: if reverse {
@@ -139,8 +153,115 @@ impl Window {
             }),
         })
     }
+    pub fn jump(
+        v: &Preview,
+        index: usize,
+        bounds: Option<&[Option<Window>; 2]>,
+        positions: Option<&super::counts::Positions>,
+    ) -> Self {
+        let start = index * v.size;
+        let finish = start.saturating_add(v.size);
+        let mut w = Self::ordered(v.size, v.order.clone());
+        w.index = index;
+        let mut best = start;
+        let reverse = index < v.index;
+        let near = match bounds {
+            Some(edges) => edges[usize::from(reverse)].clone(),
+            None => Self::from_page(v, reverse),
+        };
+        if let Some(mut near) = near {
+            let skip = index.abs_diff(v.index).saturating_sub(1) * v.size;
+            if skip == 0 {
+                return near;
+            }
+            if skip < best {
+                best = skip;
+                near.index = index;
+                near.seek = Some(Seek {
+                    skip,
+                    backwards: reverse,
+                    take: v.size,
+                    more: true,
+                });
+                w = near;
+            }
+        }
+        let Some(p) = positions else { return w };
+        let Ok(rows) = usize::try_from(p.rows) else {
+            return w;
+        };
+        if start >= rows {
+            return w;
+        }
+        let end = finish.min(rows);
+        if rows - end < best {
+            best = rows - end;
+            w.edge = None;
+            w.seek = Some(Seek {
+                skip: best,
+                backwards: true,
+                take: end - start,
+                more: end < rows,
+            });
+        }
+        // Only a snapshot of exactly the same single primary key permits a
+        // rank lookup. Gaps, negative keys and UUIDs need no interpolation.
+        let [col] = v.pk.as_slice() else { return w };
+        if v.columns.get(*col) != p.key.as_ref()
+            || v.order.as_ref().is_some_and(|o| o.column != *col)
+        {
+            return w;
+        }
+        let desc = v.order.as_ref().is_some_and(|o| o.descending);
+        let mut closest = None;
+        for (pos, key) in &p.marks {
+            let rank = if desc {
+                rows - *pos as usize + 1
+            } else {
+                *pos as usize
+            };
+            let (backwards, skip) = if rank <= start {
+                (false, start - rank)
+            } else if rank > end {
+                (true, rank - end - 1)
+            } else {
+                continue;
+            };
+            if skip >= best {
+                continue;
+            }
+            best = skip;
+            closest = Some((key, backwards, skip));
+            if best == 0 {
+                break;
+            }
+        }
+        if let Some((key, backwards, skip)) = closest {
+            w.edge = Some(Edge {
+                keys: v.pk.clone(),
+                values: vec![key.clone()],
+                pg: matches!(
+                    v.columns[*col].1.as_str(),
+                    "uuid" | "int2" | "int4" | "int8"
+                ),
+                reverse: backwards,
+                boundary: None,
+                columns: v.columns.clone(),
+            });
+            w.seek = Some(Seek {
+                skip,
+                backwards,
+                take: end - start,
+                more: end < rows,
+            });
+        }
+        w
+    }
     pub fn reverse(&self) -> bool {
-        self.edge.as_ref().is_some_and(|e| e.reverse)
+        self.seek.as_ref().map_or_else(
+            || self.edge.as_ref().is_some_and(|e| e.reverse),
+            |s| s.backwards,
+        )
     }
     pub fn sql(
         &self,
@@ -199,7 +320,11 @@ impl Window {
             if data.columns.get(order.column) != Some(&order.field) || data.excluded[order.column] {
                 return Err(FAIL);
             }
-            sort = Some(ident(&order.field.0, pg || dm)?);
+            // A primary key is already unique and non-null. Extra null
+            // ordering and a redundant tie-break disqualify index scans.
+            if data.pk.as_slice() != [order.column] {
+                sort = Some(ident(&order.field.0, pg || dm)?);
+            }
             data.order = Some(order.clone());
         }
         let mut ordering = Vec::new();
@@ -211,7 +336,15 @@ impl Window {
             };
             ordering.push(format!("{col} {dir}{nulls}"));
         }
+        let mut skip = if let Some(s) = &self.seek {
+            s.skip
+        } else if self.edge.is_some() {
+            0
+        } else {
+            self.index.checked_mul(data.size).ok_or(FAIL)?
+        };
         if !data.pk.is_empty() {
+            let predicate_start = sql.len();
             let ids = keys
                 .iter()
                 .map(|k| ident(k, pg || dm))
@@ -273,6 +406,25 @@ impl Window {
                     sql.push_str(&keys);
                 }
             }
+            // For long jumps, find just one index key first. Only project
+            // and fetch wide rows in the outer, page-sized range scan.
+            if skip >= 2048
+                && !dm
+                && sort.is_none()
+                && data.table.base
+                && let [id] = ids.as_slice()
+            {
+                let predicate = sql.split_off(predicate_start);
+                let source = format!(
+                    "{}{}.{}",
+                    if pg { "ONLY " } else { "" },
+                    ident(&data.table.schema, pg)?,
+                    ident(&data.table.name, pg)?
+                );
+                let op = if descending { "<=" } else { ">=" };
+                sql.push_str(&format!(" WHERE {id} {op} (SELECT src.{id} FROM {source} AS src{predicate} ORDER BY src.{id} {dir} LIMIT 1 OFFSET {skip})"));
+                skip = 0;
+            }
             for id in ids {
                 if Some(&id) != sort.as_ref() {
                     ordering.push(format!("{id} {dir}"));
@@ -282,19 +434,21 @@ impl Window {
         if !ordering.is_empty() {
             sql.push_str(&format!(" ORDER BY {}", ordering.join(", ")));
         }
-        sql.push_str(&format!(" LIMIT {}", data.size + 1));
-        // Adjacent pages use keyset predicates. Only an explicit random seek (or
-        // a view) uses OFFSET. Never fall back to unordered offsets for base tables.
-        if self.edge.is_none() && self.index != 0 {
-            if self.index > MAX_INDEX
-                || (data.table.base && (data.pk.is_empty() || self.size != data.size))
-            {
-                return Err(FAIL);
-            }
-            sql.push_str(&format!(
-                " OFFSET {}",
-                self.index.checked_mul(data.size).ok_or(FAIL)?
-            ));
+        let take = self
+            .seek
+            .as_ref()
+            .filter(|s| s.backwards)
+            .map_or(data.size + 1, |s| s.take);
+        sql.push_str(&format!(" LIMIT {take}"));
+        if self.index > MAX_INDEX
+            || (self.index != 0
+                && data.table.base
+                && (data.pk.is_empty() || self.size != data.size))
+        {
+            return Err(FAIL);
+        }
+        if skip > 0 {
+            sql.push_str(&format!(" OFFSET {skip}"));
         }
         Ok(())
     }
@@ -308,7 +462,7 @@ impl Window {
         if self.reverse() {
             data.rows.reverse();
             data.nulls.reverse();
-            data.more = true;
+            data.more = self.seek.as_ref().is_none_or(|s| s.more);
         }
         Ok(())
     }
@@ -345,5 +499,38 @@ fn page_turn_rejects_missing_rows_and_reverses_nulls_with_values() -> Result<()>
             assert_eq!(page.more, reverse);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn sparse_rank_seeks_and_partial_tail_use_bounded_ranges() -> Result<()> {
+    use super::counts::Positions;
+    let mut data = Preview::fixture();
+    data.more = true;
+    let mut p = Positions {
+        rows: 2_000_017,
+        key: Some(data.columns[0].clone()),
+        marks: vec![(1_000_000, "4000003".into())],
+    };
+    for (index, back, skip) in [(9950, true, 4899), (10050, false, 5000), (20000, true, 0)] {
+        let w = Window::jump(&data, index, None, Some(&p));
+        let mut page = Preview::fixture();
+        let mut sql = String::new();
+        w.sql(&mut sql, &mut page, &["field_0".into()], true)?;
+        assert_eq!(w.reverse(), back);
+        if skip != 0 {
+            assert!(sql.contains(&format!("LIMIT 1 OFFSET {skip})")));
+            assert!(!sql.contains("4000003"));
+        } else {
+            assert!(sql.ends_with("DESC LIMIT 17"));
+            page.rows.truncate(17);
+            page.nulls.truncate(17);
+            w.finish(&mut page)?;
+            assert!(!page.more);
+        }
+    }
+    p.key = Some(("not_the_key".into(), "int4".into()));
+    let w = Window::jump(&data, 10050, None, Some(&p));
+    assert!(w.edge.is_none());
     Ok(())
 }

@@ -206,6 +206,9 @@ impl Desktop {
                                 p.host = "localhost".into();
                                 p.port = 2376;
                                 port_text = p.port.to_string();
+                            }
+                            if original.tls != p.tls {
+                                // Switching between a remote daemon and the local pipe changes the target.
                                 p.mcp_access = false;
                             }
                             ui.add_space(8.);
@@ -562,15 +565,13 @@ impl Desktop {
                             ));
                         }
                         ui.separator();
-                        if !docker || p.tls {
-                            // Removing local protection must not lift an existing agent limit.
-                            if !ssh && original.protect && !p.protect && p.mcp_access {
-                                p.mcp_read_only = true;
-                            }
-                            mcp_level(ui, p, &mut self.check.confirm_full);
+                        // Removing local protection must not lift an existing agent limit.
+                        if !ssh && original.protect && !p.protect && p.mcp_access {
+                            p.mcp_read_only = true;
                         }
+                        mcp_level(ui, p, &mut self.check.confirm_full);
                         if p.mcp_access {
-                            if p.tls && matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
+                            if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
                                 // A saved scope is explicit. Browsing an unrelated tab never changes it.
                                 let page = stored
                                     .filter(|s| {
@@ -581,52 +582,80 @@ impl Desktop {
                                     })
                                     .and_then(|s| self.db_lists.get(&s.id))
                                     .filter(|page| !page.rows.is_empty());
-                                ui.horizontal(|ui| {
-                                    ui.label(localize(if dm {
-                                        "MCP 模式（可选）"
-                                    } else {
-                                        "MCP 数据库（可选）"
-                                    }));
-                                    let width = (ui.available_width()
-                                        - if page.is_some() { 52. } else { 0. })
-                                    .max(50.);
-                                    ui.allocate_ui(vec2(width, 32.), |ui| {
-                                        check::input(
-                                            ui,
-                                            &mut p.database,
-                                            localize("留空仅允许 MCP 查看元数据"),
-                                            false,
-                                        );
-                                    });
-                                    if let Some(page) = page {
-                                        theme::combo("mcp-workspace")
-                                            .width(32.)
-                                            .selected_text("")
-                                            .show_ui(ui, |ui| {
-                                                ui.set_max_width(240.);
-                                                for (name, _, _) in &page.rows {
-                                                    if theme::compact_option(
-                                                        ui,
-                                                        p.database == *name,
-                                                        name,
-                                                        None,
-                                                        true,
-                                                    )
-                                                    .on_hover_text(name)
-                                                    .clicked()
-                                                    {
-                                                        p.database.clone_from(name);
-                                                    }
-                                                }
-                                            })
-                                            .response
-                                            .on_hover_text(localize(if dm {
-                                                "模式名称"
-                                            } else {
-                                                "数据库名称"
-                                            }));
-                                    }
+                                ui.add_space(4.);
+                                let title = localize(if dm {
+                                    "MCP 模式（可选）"
+                                } else {
+                                    "MCP 数据库（可选）"
                                 });
+                                let mysql = p.driver == "mysql";
+                                let custom = !p.database.is_empty();
+                                let salt = ("mcp-scope", p.id, p.driver.clone());
+                                let mut scope = |ui: &mut egui::Ui| {
+                                    theme::control_row(ui, |ui| {
+                                        let extra = if page.is_some() {
+                                            32. + ui.spacing().item_spacing.x
+                                        } else {
+                                            0.
+                                        };
+                                        let width = (ui.available_width() - extra).max(50.);
+                                        ui.allocate_ui(vec2(width, 32.), |ui| {
+                                            check::input(
+                                                ui,
+                                                &mut p.database,
+                                                localize(if dm {
+                                                    "模式名称"
+                                                } else {
+                                                    "数据库名称"
+                                                }),
+                                                false,
+                                            );
+                                        });
+                                        if let Some(page) = page {
+                                            theme::combo("mcp-workspace")
+                                                .width(32.)
+                                                .selected_text("")
+                                                .show_ui(ui, |ui| {
+                                                    ui.set_max_width(240.);
+                                                    for (name, _, _) in &page.rows {
+                                                        if theme::compact_option(
+                                                            ui,
+                                                            p.database == *name,
+                                                            name,
+                                                            None,
+                                                            true,
+                                                        )
+                                                        .on_hover_text(name)
+                                                        .clicked()
+                                                        {
+                                                            p.database.clone_from(name);
+                                                        }
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(localize(if dm {
+                                                    "模式名称"
+                                                } else {
+                                                    "数据库名称"
+                                                }));
+                                        }
+                                    });
+                                };
+                                if mysql {
+                                    ui.label(title);
+                                    scope(ui);
+                                } else {
+                                    theme::disclosure(title)
+                                        .id_salt(salt)
+                                        .default_open(custom)
+                                        .show(ui, scope);
+                                }
+                            }
+                            if p.mcp_unencrypted() {
+                                ui.colored_label(
+                                    theme::colors(ui).warn,
+                                    localize("MCP 将沿用非 TLS 连接，仅限可信网络。"),
+                                );
                             }
                             if ssh {
                                 if p.mcp_protected() {
@@ -645,27 +674,12 @@ impl Desktop {
                                         ),
                                     );
                                 }
-                            } else if !p.tls {
-                                ui.caption(localize(
-                                    if crate::mcp::consent::options(p).is_empty() {
-                                        "MCP 访问此服务需开启 TLS，不影响手动连接。"
-                                    } else if matches!(
-                                        p.driver.as_str(),
-                                        "postgres" | "mysql" | "dm"
-                                    ) {
-                                        "仅可读取已加载的库或模式名和表数量。远程查询需启用 TLS。"
-                                    } else {
-                                        "仅可读取当前 DB 编号和已加载的键数量。远程查询需启用 TLS。"
-                                    },
-                                ));
-                            } else if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
-                                && p.database.trim().is_empty()
+                            } else if p.driver == "mysql" && !p.has_mcp_sql_scope() {
+                                ui.caption(localize("未选择数据库，仅可查看元数据。"));
+                            } else if matches!(p.driver.as_str(), "postgres" | "dm")
+                                && p.mcp_protected()
                             {
-                                ui.caption(localize(if dm {
-                                    "未选择模式，仅可查看元数据。"
-                                } else {
-                                    "未选择数据库，仅可查看元数据。"
-                                }));
+                                // Read-only is already explicit in the permission selector.
                             } else if p.mcp_protected() {
                                 ui.caption(localize(if p.protect {
                                     "只读保护已开启，不能授予写入权限。"

@@ -22,10 +22,7 @@ pub(super) const LIST: &str = "fdshell_connections";
 const PAGE: usize = 16;
 
 pub(crate) fn discoverable(p: &crate::Profile) -> bool {
-    p.mcp_access
-        && p.valid()
-        && (super::providers::snapshot_tool(&p.driver).is_some()
-            || TOOLS.iter().any(|t| t.drivers.contains(&p.driver.as_str())))
+    p.mcp_access && p.valid() && TOOLS.iter().any(|t| t.eligible(p))
 }
 struct Catalog {
     revision: u64,
@@ -93,7 +90,7 @@ impl Access {
         let dirs = catalog
             .profiles
             .iter()
-            .filter(|p| !p.tls && matches!(p.driver.as_str(), "postgres" | "mysql" | "dm"))
+            .filter(|p| matches!(p.driver.as_str(), "postgres" | "mysql" | "dm"))
             .filter_map(|p| Some((p.id, (now, directory(p.id)?))))
             .collect();
         if let Ok(mut cache) = catalog.directories.write() {
@@ -193,23 +190,9 @@ impl Request {
                 .iter()
                 .skip(offset)
                 .take(PAGE)
-                .map(|p| {
-                    let handle = format!("{prefix}{}", p.id);
-                    if let Some(tool) = TOOLS.iter().find(|t| t.eligible(p)) {
-                        return tool.describe(p, handle);
-                    }
-                    let mut tools: Vec<_>=super::providers::snapshot_tool(&p.driver).into_iter().collect();
-                    let mut commands=vec![];
-                    if tools.contains(&"fdshell_sql_summary") {
-                        tools.push(super::providers::SQL);
-                        commands.push("databases");
-                    }
-                    json!({
-                        "approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,
-                        "driver":p.driver,"readOnly":true,"tool":tools.last(),
-                        "commands":commands,"tools":tools,"source":"desktop",
-                        "restriction":"TLS_REQUIRED: only advertised desktop tools are available. Enable verified TLS in the desktop connection for live access."
-                    })
+                .filter_map(|p| {
+                    let tool = TOOLS.iter().find(|t| t.eligible(p))?;
+                    Some(tool.describe(p, format!("{prefix}{}", p.id)))
                 })
                 .collect();
             let next = offset.saturating_add(items.len());
@@ -236,9 +219,8 @@ impl Request {
         match &self.action {
             Action::Run(t, line)
                 if t.name == super::providers::SQL
-                    && line == "databases"
-                    && !p.tls
-                    && t.drivers.contains(&p.driver.as_str()) =>
+                    && line == "loaded_databases"
+                    && t.permitted(p, line) =>
             {
                 Ok(Plan::Directory(p))
             }
@@ -394,7 +376,8 @@ impl Request {
                     | (
                         super::providers::SQL | "fdshell_sql_query" | "fdshell_sql_catalog",
                         "postgres" | "mysql",
-                    ) => Some(session.reads(grant)),
+                    )
+                    | (_, "dm") => Some(session.reads(grant)),
                     _ => None,
                 };
                 let execution = async {
@@ -490,7 +473,10 @@ mod tests {
             assert!(t.eligible(&p));
             if t.schema()["inputSchema"]["properties"]["command"]["type"] == "object" {
                 p.tls = false;
-                assert_eq!(t.eligible(&p), p.driver == "ssh");
+                assert_eq!(
+                    t.eligible(&p),
+                    !matches!(p.driver.as_str(), "ssh" | "docker")
+                );
                 assert!(t.audit_command("invalid").is_none());
             } else if t.name != EXEC {
                 for driver in t.drivers {
@@ -517,7 +503,7 @@ mod tests {
                     }
                 }
                 p.tls = false;
-                assert!(!t.eligible(&p));
+                assert!(t.eligible(&p));
                 p.tls = true;
                 p.protect = false;
                 assert!(!t.permitted(&p, "unregistered"));
@@ -638,6 +624,14 @@ mod tests {
                     let items = page["connections"].as_array().ok_or("items")?;
                     assert_eq!(items.len(), 1);
                     assert_eq!(items[0]["driver"], driver);
+                    let transport = match (driver, tls) {
+                        ("ssh", _) => "ssh",
+                        ("docker", false) => "local-pipe",
+                        (_, true) => "tls",
+                        _ => "plaintext",
+                    };
+                    assert_eq!(items[0]["transport"], transport);
+                    assert_eq!(p.mcp_unencrypted(), transport == "plaintext");
                     let advertised = items[0]["tools"].as_array().ok_or("tools")?;
                     if protect {
                         assert_eq!(items[0]["readOnly"], true, "{driver}");
@@ -652,12 +646,9 @@ mod tests {
                         let available = tool.eligible(&p)
                             && (tool.name == EXEC
                                 || consent::scope(tool, "").is_some_and(|s| !protect || s.read()));
-                        let cached = !tls
-                            && tool.name == super::super::providers::SQL
-                            && tool.drivers.contains(&driver);
                         assert_eq!(
                             advertised.contains(&json!(tool.name)),
-                            available || cached,
+                            available,
                             "{driver} {tls} {}",
                             tool.name
                         );
@@ -668,7 +659,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn discovery_explains_missing_scope_and_local_only_services() -> Result<(), &'static str> {
+    fn discovery_explains_missing_scope_without_requiring_tls() -> Result<(), &'static str> {
         let client = "Codex #17";
         let list = request(&json!({"name":LIST}), client).ok_or("list")?;
         for driver in ["postgres", "mysql", "redis", "dm"] {
@@ -695,22 +686,16 @@ mod tests {
             };
             let item = &r["connections"][0];
             assert_eq!(item["driver"], driver);
-            assert_eq!(item["readOnly"], true);
-            assert_eq!(
-                item["tools"],
-                if driver == "redis" {
-                    json!(["fdshell_redis_summary"])
-                } else {
-                    json!(["fdshell_sql_summary", "fdshell_sql_inspect"])
-                }
-            );
-            assert!(
-                item["restriction"]
-                    .as_str()
-                    .is_some_and(|v| v.starts_with("TLS_REQUIRED"))
-            );
+            assert_eq!(item["readOnly"], driver == "mysql");
+            assert_eq!(item["transport"], "plaintext");
+            let names = item["tools"].as_array().ok_or("tools")?;
+            assert!(names.contains(&json!(if driver == "redis" {
+                "fdshell_redis_get"
+            } else {
+                "fdshell_sql_inspect"
+            })));
             assert!(!r.to_string().contains("example.org"));
-            assert!(!TOOLS.iter().any(|t| t.eligible(&p)));
+            assert!(TOOLS.iter().any(|t| t.eligible(&p)));
             if driver != "redis" {
                 p.tls = true;
                 let entry = TOOLS
@@ -718,10 +703,11 @@ mod tests {
                     .find(|t| t.eligible(&p))
                     .ok_or("inspect")?
                     .describe(&p, "handle".to_owned());
-                assert!(
+                assert_eq!(
                     entry["restriction"]
                         .as_str()
-                        .is_some_and(|v| v.starts_with("MCP_SCOPE_UNSET"))
+                        .is_some_and(|v| v.starts_with("MCP_SCOPE_UNSET")),
+                    driver == "mysql"
                 );
             }
         }
@@ -729,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn dm_without_tls_is_snapshot_only_even_for_writable_connections() -> Result<(), &'static str> {
+    fn dm_without_tls_advertises_the_default_schema_and_snapshots() -> Result<(), &'static str> {
         let mut p = profile();
         p.driver = "dm".into();
         p.port = 5236;
@@ -744,11 +730,16 @@ mod tests {
             return Err("list");
         };
         let item = &r["connections"][0];
-        assert_eq!(item["readOnly"], true);
-        assert_eq!(
-            item["tools"],
-            json!(["fdshell_sql_summary", "fdshell_sql_inspect"])
-        );
+        assert_eq!(item["readOnly"], false);
+        let names = item["tools"].as_array().ok_or("tools")?;
+        for name in [
+            "fdshell_sql_inspect",
+            "fdshell_sql_summary",
+            "fdshell_sql_query",
+            "fdshell_sql_update",
+        ] {
+            assert!(names.contains(&json!(name)));
+        }
         let handle = &item["connectionId"];
         let summary = request(
             &json!({"name":"fdshell_sql_summary","arguments":{"connectionId":handle}}),
@@ -760,7 +751,7 @@ mod tests {
             Ok(Plan::Snapshot(..))
         ));
         let query=request(&json!({"name":"fdshell_sql_inspect","arguments":{"connectionId":handle,"command":"time"}}),client).ok_or("inspect")?;
-        assert!(matches!(query.plan(&c, &mut None), Err(DENIED)));
+        assert!(matches!(query.plan(&c, &mut None), Ok(Plan::Execute(..))));
         Ok(())
     }
     #[test]
@@ -781,10 +772,13 @@ mod tests {
                 return Err("list");
             };
             let item = &r["connections"][0];
-            let write = !protected && !schema.is_empty();
+            let write = !protected;
             assert_eq!(item["readOnly"], !write);
             assert_eq!(item["driver"], "dm");
-            assert_eq!(item["commands"], json!(["databases", "time"]));
+            assert_eq!(
+                item["commands"],
+                json!(["databases", "time", "loaded_databases"])
+            );
             assert!(!r.to_string().contains("PRIVATE_NAME"));
             assert!(!r.to_string().contains("SALES"));
             let tools = item["tools"].as_array().ok_or("tools")?;
@@ -800,7 +794,7 @@ mod tests {
                 (
                     "fdshell_sql_query",
                     json!({"sql":"SELECT ID FROM ORDERS LIMIT 1"}),
-                    !schema.is_empty(),
+                    true,
                     Scope::Query,
                     "fdshell_sql_query(…)",
                 ),

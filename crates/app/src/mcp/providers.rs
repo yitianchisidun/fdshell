@@ -28,7 +28,6 @@ pub struct Tool {
     pub name: &'static str,
     pub drivers: &'static [&'static str],
     description: &'static str,
-    tls: bool,
     read_only: bool,
     commands: Commands,
     handler: Handler,
@@ -48,7 +47,6 @@ pub static TOOLS: &[Tool] = &[
         name: EXEC,
         drivers: &["ssh"],
         description: "Run a single non-interactive sh command using a handle from fdshell_connections. Respect its command list. Never replay automatically.",
-        tls: false,
         read_only: false,
         commands: Commands::Shell {
             known: &[
@@ -74,20 +72,19 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: SQL,
         drivers: &["mysql", "postgres", "dm"],
-        description: "List databases or read server time over verified TLS. Without TLS, databases returns only the approved, currently loaded desktop directory page. DM8 lists schemas.",
-        tls: true,
+        description: "List live databases (DM8 schemas) or server time using the saved transport. loaded_databases reads only the current desktop directory page.",
         read_only: true,
         commands: Commands::Closed(&[
             ("databases", "fdshell_sql_inspect(databases)"),
             ("time", "fdshell_sql_inspect(time)"),
+            ("loaded_databases", "fdshell_sql_inspect(loaded_databases)"),
         ]),
         handler: |p, password, line| Box::pin(sql(p, password, line)),
     },
     Tool {
         name: REDIS,
         drivers: &["redis"],
-        description: "Run diagnostics on TLS Redis listed by fdshell_connections.",
-        tls: true,
+        description: "Run diagnostics on Redis listed by fdshell_connections.",
         read_only: true,
         commands: Commands::Closed(&[
             ("PING", "fdshell_redis_inspect(PING)"),
@@ -98,8 +95,7 @@ pub static TOOLS: &[Tool] = &[
     Tool {
         name: "fdshell_mqtt_inspect",
         drivers: &["mqtt"],
-        description: "Check TLS MQTT authentication with a unique temporary client. No subscriptions or Will.",
-        tls: true,
+        description: "Check MQTT authentication with a unique temporary client. No subscriptions or Will.",
         read_only: true,
         commands: Commands::Closed(&[("connect", "fdshell_mqtt_inspect(connect)")]),
         handler: |p, password, _| {
@@ -175,12 +171,21 @@ impl Tool {
     }
 
     pub fn eligible(&self, p: &Profile) -> bool {
-        p.mcp_access && self.drivers.contains(&p.driver.as_str()) && (!self.tls || p.tls)
+        p.mcp_endpoint()
+            && self.drivers.contains(&p.driver.as_str())
             && !(matches!(self.commands, Commands::Data(data::Kind::Shared))
                 && p.mqtt.as_deref().is_some_and(|cfg| !cfg.v5))
-            // The metadata connection may use a server default. Never inherit it for table access.
-            && !(p.database.trim().is_empty()
-                && matches!(self.commands, Commands::Data(data::Kind::Query | data::Kind::Update | data::Kind::AddColumn | data::Kind::SqlCatalog | data::Kind::SqlManage | data::Kind::SqlInsert)))
+            && (!matches!(
+                self.commands,
+                Commands::Data(
+                    data::Kind::Query
+                        | data::Kind::Update
+                        | data::Kind::AddColumn
+                        | data::Kind::SqlCatalog
+                        | data::Kind::SqlManage
+                        | data::Kind::SqlInsert
+                )
+            ) || p.has_mcp_sql_scope())
     }
     pub fn permitted(&self, p: &Profile, line: &str) -> bool {
         self.eligible(p)
@@ -212,9 +217,14 @@ impl Tool {
         let read_only = p.mcp_protected()
             || (matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
                 && !tools.contains(&"fdshell_sql_update"));
-        let mut item = json!({"approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,"driver":p.driver,"readOnly":read_only,"tool":self.name,"commands":commands,"tools":tools});
-        if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") && p.database.trim().is_empty()
-        {
+        let transport = match p.driver.as_str() {
+            "ssh" => "ssh",
+            "docker" if !p.tls => "local-pipe",
+            _ if p.tls => "tls",
+            _ => "plaintext",
+        };
+        let mut item = json!({"transport":transport,"approval":"desktop-on-first-use","connectionId":handle,"ref":p.id,"driver":p.driver,"readOnly":read_only,"tool":self.name,"commands":commands,"tools":tools});
+        if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") && !p.has_mcp_sql_scope() {
             item["restriction"] = json!(
                 "MCP_SCOPE_UNSET: select a database or schema in the desktop connection settings to enable table access."
             );
@@ -266,7 +276,10 @@ impl Tool {
             "annotations":{"readOnlyHint":self.read_only,"openWorldHint":true}})
     }
     pub async fn execute(&self, p: Profile, command: &str) -> Result<String, &'static str> {
-        if !p.valid() || !self.permitted(&p, command) {
+        if !p.valid()
+            || !self.permitted(&p, command)
+            || (self.name == SQL && command == "loaded_databases")
+        {
             return Err(FAILED);
         }
         let (mut p, password) = tokio::task::spawn_blocking(move || {

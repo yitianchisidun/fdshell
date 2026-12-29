@@ -330,16 +330,14 @@ impl Workspace {
                 _ => {
                     let sent = req.op == "publish";
                     if !sent {
-                        self.history = History {
-                            search_field: self.history.search_field,
-                            // Never hide the one message just removed by an explicit ACK.
-                            search: if req.op == "ack" {
-                                String::new()
-                            } else {
-                                std::mem::take(&mut self.history.search)
-                            },
-                            ..Default::default()
-                        };
+                        let filter = std::mem::take(&mut self.history.search);
+                        let field = self.history.search_field;
+                        self.replace_history();
+                        self.history.search_field = field;
+                        // Never hide the one message just removed by an explicit ACK.
+                        if req.op != "ack" {
+                            self.history.search = filter;
+                        }
                     }
                     for item in items {
                         // Only filter the fetched batch. Never hide an acknowledged delivery.
@@ -364,6 +362,11 @@ impl Workspace {
         }
     }
     fn append(&mut self, item: Item, sent: bool) {
+        let from_route = !sent
+            && !self.rabbit()
+            && item.name == self.request.target
+            && item.partition >= 0
+            && item.partition as u32 == self.request.partition;
         // Observing a record outside a cached broker range disproves that
         // snapshot. Only a fresh broker query can provide a new end offset.
         if !self.rabbit()
@@ -462,6 +465,10 @@ impl Workspace {
             sent,
             packet,
         );
+        if from_route {
+            self.monitors
+                .bind(&self.request, item.offset, self.history.seq);
+        }
         if item.time > 0
             && let Some(last) = self.history.rows.back_mut()
         {
@@ -1067,11 +1074,8 @@ impl Workspace {
                         self.replay = Some(Box::new(draft));
                         self.compose = true;
                     }
-                    if icon(ui, "copy", "复制") {
-                        ui.ctx().copy_text(
-                            String::from_utf8(r.msg.body.clone())
-                                .unwrap_or_else(|_| STANDARD.encode(&r.msg.body)),
-                        );
+                    if !r.msg.body.is_empty() && icon(ui, "copy", r.copy_label()) {
+                        r.copy_body(ui);
                     }
                     if !p.protect
                         && self.replay.is_none()
@@ -1240,9 +1244,16 @@ impl Workspace {
             if blocked && self.pending.is_some() && self.history.rows.is_empty() {
                 loading_panel(ui, log, false);
             } else {
-                if self.history.list(ui, log.height().max(1.)) {
-                    self.inspect_next = self.history.selected;
-                    ui.ctx().request_repaint();
+                match self.history.list(ui, log.height().max(1.)) {
+                    feed::Change::Selected => {
+                        self.inspect_next = self.history.selected;
+                        ui.ctx().request_repaint();
+                    }
+                    feed::Change::Removed(seq) => {
+                        self.monitors.forget(seq);
+                        self.inspect_next = None;
+                    }
+                    feed::Change::None => {}
                 }
             }
         });

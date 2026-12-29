@@ -529,8 +529,7 @@ impl Desktop {
 mod tests {
     use super::*;
     #[test]
-    fn dm_form_defaults_to_tls_and_limits_preview_to_metadata()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn dm_form_defaults_to_tls_and_server_schema() -> Result<(), Box<dyn std::error::Error>> {
         for (width, scale, theme) in [
             (490., 1.5, egui::Theme::Dark),
             (528., 1., egui::Theme::Light),
@@ -568,19 +567,39 @@ mod tests {
                     _ => None,
                 })
             };
-            frame(&mut app, vec![]);
-            let first = frame(&mut app, vec![]);
+            let root = std::env::var_os("FDSHELL_DM_FORM_SHOTS").map(std::path::PathBuf::from);
+            let renderer = root
+                .as_ref()
+                .map(|_| tokio::runtime::Runtime::new())
+                .transpose()?;
+            let mut capture = renderer
+                .as_ref()
+                .map(|rt| crate::ui::test_frame::Capture::new(rt, &ctx))
+                .transpose()?;
+            let mut render = |app: &mut Desktop,
+                              events,
+                              name: &str|
+             -> Result<egui::FullOutput, Box<dyn std::error::Error>> {
+                let output = frame(app, events);
+                if let (Some(cap), Some(root)) = (&mut capture, &root) {
+                    let path = root.join(format!("dm-{width}-{name}.png"));
+                    cap.push(&ctx, &output, (!name.is_empty()).then_some(path.as_path()))?;
+                }
+                Ok(output)
+            };
+            render(&mut app, vec![], "")?;
+            let first = render(&mut app, vec![], "tls")?;
             assert!(locate(&first, l("达梦密钥库")).is_some());
             assert!(locate(&first, l("密钥库密码")).is_some());
-            assert!(locate(&first, l("未选择模式，仅可查看元数据。")).is_some());
+            assert!(locate(&first, l("模式名称")).is_none());
             assert!(locate(&first, l("MCP 模式（可选）")).is_some());
             let mut stored = app.draft.as_ref().ok_or("draft")?.clone();
             stored.id = 18;
             app.book.profiles.push(stored.clone());
             stored.database = "SALES".into();
             app.draft = Some(stored);
-            frame(&mut app, vec![]);
-            let first = frame(&mut app, vec![]);
+            render(&mut app, vec![], "")?;
+            let first = render(&mut app, vec![], "")?;
             assert!(locate(&first, l("未选择模式，仅可查看元数据。")).is_none());
             assert_eq!(app.draft.as_ref().ok_or("scope")?.database, "SALES");
             assert!(app.draft.as_ref().is_some_and(|p| p.tls));
@@ -595,23 +614,25 @@ mod tests {
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             };
-            frame(&mut app, vec![egui::Event::PointerMoved(pos), press(true)]);
-            frame(&mut app, vec![press(false)]);
-            let updated = frame(&mut app, vec![]);
+            render(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos), press(true)],
+                "",
+            )?;
+            render(&mut app, vec![press(false)], "")?;
+            for _ in 0..18 {
+                render(&mut app, vec![], "")?;
+            }
+            let updated = render(&mut app, vec![], "plain")?;
+            assert!(locate(&updated, l("MCP 模式（可选）")).is_some());
             assert!(
                 app.draft
                     .as_ref()
                     .is_some_and(|p| !p.tls && p.protect && p.mcp_access)
             );
-            assert!(locate(&updated, l("未启用 TLS，请仅在可信网络使用。")).is_some());
+            assert!(locate(&updated, l("未启用 TLS，请仅在可信网络使用。")).is_none());
             assert!(locate(&updated, l("达梦密钥库")).is_none());
-            assert!(
-                locate(
-                    &updated,
-                    l("仅可读取已加载的库或模式名和表数量。远程查询需启用 TLS。")
-                )
-                .is_some()
-            );
+            assert!(locate(&updated, l("MCP 将沿用非 TLS 连接，仅限可信网络。")).is_some());
             assert!(!app.check.running());
         }
         Ok(())

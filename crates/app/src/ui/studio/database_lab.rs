@@ -119,7 +119,7 @@ fn sql_form_shows_scope_before_data_access() -> Result<(), Box<dyn std::error::E
                 .shapes
                 .iter()
                 .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==hint));
-            assert_eq!(has, db.is_empty());
+            assert_eq!(has, driver == "mysql" && db.is_empty());
         }
     }
     Ok(())

@@ -7,6 +7,8 @@ pub(super) struct Schema {
     keys: Vec<String>,
     options: String,
     indexes: Vec<String>,
+    comments: Vec<Comment>,
+    dm_indexes: Vec<DmIndex>,
 }
 impl Schema {
     pub(super) fn preflight_fields(&self) -> Vec<Field> {
@@ -140,8 +142,47 @@ pub(super) fn index(t: &mut Tokens<'_>, expected: Option<&Table>) -> Result<(Tab
     );
     Ok((table, sql))
 }
+// Only reconstruct the fixed options emitted by postgres_table.sql. Never
+// accept a sequence reference or an expression from an imported file.
+fn identity_options(t: &mut Tokens<'_>) -> Result<String> {
+    let mut options = vec![];
+    for key in [
+        "START WITH",
+        "INCREMENT BY",
+        "MINVALUE",
+        "MAXVALUE",
+        "CACHE",
+    ] {
+        for word in key.split_ascii_whitespace() {
+            t.require(word)?;
+        }
+        let sign = if key != "CACHE" && t.eat("-") {
+            "-"
+        } else {
+            ""
+        };
+        let number = format!("{sign}{}", digits(t)?)
+            .parse::<i64>()
+            .map_err(|_| COMPLEX)?;
+        options.push(format!("{key} {number}"));
+    }
+    let cycle = if t.eat("NO") { "NO CYCLE" } else { "CYCLE" };
+    t.require("CYCLE")?;
+    t.require(")")?;
+    Ok(format!(" ({} {cycle})", options.join(" ")))
+}
 fn column(t: &mut Tokens<'_>) -> Result<String> {
     let mut ty = t.next()?.to_ascii_uppercase();
+    if t.pg && ty == "INTERVAL" {
+        const UNITS: &[&str] = &["YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND"];
+        if let Some(first) = UNITS.iter().find(|unit| t.eat(unit)) {
+            ty += &format!(" {first}");
+            if t.eat("TO") {
+                let last = UNITS.iter().find(|unit| t.eat(unit)).ok_or(COMPLEX)?;
+                ty += &format!(" TO {last}");
+            }
+        }
+    }
     if t.dm && ty == "INTERVAL" {
         let (first, last) = if t.eat("YEAR") {
             ("YEAR", "MONTH")
@@ -165,7 +206,7 @@ fn column(t: &mut Tokens<'_>) -> Result<String> {
         ) || ty.starts_with("INTERVAL "));
     let native = ty.to_ascii_lowercase();
     let builtin = if t.pg {
-        pg_builtin(&native)
+        pg_builtin(&native) || ty.starts_with("INTERVAL ")
     } else {
         !t.dm && (mysql_geometry(&native) || native == "vector")
     };
@@ -287,6 +328,12 @@ fn column(t: &mut Tokens<'_>) -> Result<String> {
         match w.as_str() {
             "UNSIGNED" | "NOT" | "NULL" | "AUTO_INCREMENT" | "PRIMARY" | "KEY" | "UNIQUE"
             | "ZEROFILL" => ty += &format!(" {w}"),
+            "COLLATE" if t.pg => {
+                ty += &format!(" COLLATE {}", ident(&t.name()?, true)?);
+                if t.eat(".") {
+                    ty += &format!(".{}", ident(&t.name()?, true)?);
+                }
+            }
             "CHARACTER" | "COLLATE" => {
                 let attr = if w == "CHARACTER" {
                     t.require("SET")?;
@@ -331,6 +378,9 @@ fn column(t: &mut Tokens<'_>) -> Result<String> {
                 t.require("AS")?;
                 t.require("IDENTITY")?;
                 ty += &format!(" GENERATED {mode} AS IDENTITY");
+                if t.pg && t.eat("(") {
+                    ty += &identity_options(t)?;
+                }
             }
             "DEFAULT" | "ON" => {
                 if w == "ON" {
@@ -338,6 +388,14 @@ fn column(t: &mut Tokens<'_>) -> Result<String> {
                     ty += " ON UPDATE ";
                 } else {
                     ty += " DEFAULT ";
+                }
+                if !t.quoted() && native == "bit" && t.eat("b") {
+                    let bits = quoted(t)?;
+                    if !(3..=66).contains(&bits.len()) || !valid_bits(&bits[1..bits.len() - 1]) {
+                        return Err(COMPLEX);
+                    }
+                    ty += &format!("b{bits}");
+                    continue;
                 }
                 let wrapped = t.dm && t.eat("(");
                 if t.pg && t.eat("now") {
@@ -426,20 +484,7 @@ pub(super) fn parse(t: &mut Tokens<'_>) -> Result<Schema> {
         t.require(",")?;
     }
     if t.dm {
-        // DM8 GET_DDL includes local physical storage. Rebuild logical schema
-        // in the selected destination's default tablespace only.
-        if t.eat("STORAGE") {
-            t.require("(")?;
-            t.require("ON")?;
-            t.name()?;
-            if t.eat(",") {
-                t.require("CLUSTERBTR")?;
-            }
-            t.require(")")?;
-        }
-        if !t.rest.trim().is_empty() {
-            t.require(";")?;
-        }
+        dm_storage(t)?;
         return Ok(schema);
     }
     while !t.rest.trim().is_empty() && !t.eat(";") {
@@ -464,6 +509,188 @@ pub(super) fn parse(t: &mut Tokens<'_>) -> Result<Schema> {
         }
     }
     Ok(schema)
+}
+fn dm_storage(t: &mut Tokens<'_>) -> Result<()> {
+    // DM8 GET_DDL includes local physical storage. Rebuild logical schema
+    // in the selected destination's default tablespace only.
+    if t.eat("STORAGE") {
+        t.require("(")?;
+        t.require("ON")?;
+        t.name()?;
+        if t.eat(",") {
+            t.require("CLUSTERBTR")?;
+        }
+        t.require(")")?;
+    }
+    if !t.rest.trim().is_empty() {
+        t.require(";")?;
+    }
+    Ok(())
+}
+
+pub(super) struct DmIndex {
+    pub name: String,
+    source: Table,
+    unique: bool,
+    columns: Vec<(String, bool)>,
+}
+impl DmIndex {
+    pub fn on(&self) -> &Table {
+        &self.source
+    }
+    pub fn matches(&self, fields: &[Field]) -> bool {
+        self.columns
+            .iter()
+            .all(|(name, _)| fields.iter().any(|f| &f.name == name))
+    }
+    pub fn sql(&self, target: &Table) -> Result<String> {
+        let name = if self.source.name == target.name {
+            self.name.clone()
+        } else {
+            // A same-schema clone cannot reuse the original index name.
+            format!("{}_{}", target.name, self.name)
+        };
+        let cols = self
+            .columns
+            .iter()
+            .map(|(col, desc)| {
+                Ok(format!(
+                    "{}{}",
+                    ident(col, true)?,
+                    if *desc { " DESC" } else { "" }
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(format!(
+            "CREATE {}INDEX {}.{} ON {} ({})",
+            if self.unique { "UNIQUE " } else { "" },
+            ident(&target.schema, true)?,
+            ident(&name, true)?,
+            source(target, true)?,
+            cols.join(", ")
+        ))
+    }
+}
+
+pub(super) fn dm_index(tok: &mut Tokens<'_>) -> Result<DmIndex> {
+    let unique = tok.eat("UNIQUE");
+    tok.require("INDEX")?;
+    let schema = tok.name()?;
+    tok.require(".")?;
+    let name = tok.name()?;
+    tok.require("ON")?;
+    if schema != tok.name()? {
+        return Err(COMPLEX);
+    }
+    tok.require(".")?;
+    let source = Table {
+        schema,
+        name: tok.name()?,
+        base: true,
+        comment: String::new(),
+    };
+    tok.require("(")?;
+    let mut columns = vec![];
+    loop {
+        let col = tok.name()?;
+        let desc = tok.eat("DESC");
+        if !desc {
+            tok.eat("ASC");
+        }
+        columns.push((col, desc));
+        if tok.eat(")") {
+            break;
+        }
+        tok.require(",")?;
+    }
+    dm_storage(tok)?;
+    Ok(DmIndex {
+        name,
+        source,
+        unique,
+        columns,
+    })
+}
+
+pub(super) struct Comment {
+    pub column: Option<String>,
+    literal: String,
+}
+impl Comment {
+    pub fn sql(&self, target: &Table) -> Result<String> {
+        let name = source(target, true)?;
+        let object = match &self.column {
+            Some(column) => format!("COLUMN {name}.{}", ident(column, true)?),
+            None => format!("TABLE {name}"),
+        };
+        Ok(format!("COMMENT ON {object} IS {}", self.literal))
+    }
+}
+// Call only after consuming COMMENT. Targets are scoped to this import's
+// newly created tables and re-quoted, including when a DM clone is renamed.
+pub(super) fn comment(tok: &mut Tokens<'_>) -> Result<(Table, Comment)> {
+    tok.require("ON")?;
+    let column = tok.eat("COLUMN");
+    if !column {
+        tok.require("TABLE")?;
+    }
+    let schema = tok.name()?;
+    tok.require(".")?;
+    let table = Table {
+        schema,
+        name: tok.name()?,
+        base: true,
+        comment: String::new(),
+    };
+    let column = if column {
+        tok.require(".")?;
+        Some(tok.name()?)
+    } else {
+        None
+    };
+    tok.require("IS")?;
+    let escape = tok.pg && tok.eat("E");
+    let token = tok.next()?;
+    let raw = token
+        .strip_prefix('\'')
+        .and_then(|v| v.strip_suffix('\''))
+        .ok_or(COMPLEX)?;
+    let mut value = raw.replace("''", "'");
+    if escape {
+        // PostgreSQL quote_literal escapes each backslash twice.
+        let decoded = value.replace("\\\\", "\\");
+        if decoded.replace('\\', "\\\\") != value {
+            return Err(COMPLEX);
+        }
+        value = decoded;
+    }
+    let literal = if tok.pg {
+        super::super::schema::literal(&value, true)?
+    } else if tok.dm {
+        super::super::schema::dm_literal(&value)?
+    } else {
+        return Err(COMPLEX);
+    };
+    if !tok.rest.trim().is_empty() {
+        tok.require(";")?;
+    }
+    Ok((table, Comment { column, literal }))
+}
+fn comments(tok: &mut Tokens<'_>, expected: &Table, schema: &mut Schema) -> Result<()> {
+    while tok.eat("COMMENT") {
+        let (table, note) = comment(tok)?;
+        if table.schema != expected.schema
+            || table.name != expected.name
+            || note
+                .column
+                .as_ref()
+                .is_some_and(|c| !schema.columns.iter().any(|(n, _)| n == c))
+        {
+            return Err(COMPLEX);
+        }
+        schema.comments.push(note);
+    }
+    Ok(())
 }
 pub(super) async fn create(link: &mut Link, t: &Table, s: &Schema, pg: bool) -> Result<()> {
     let dm = matches!(link, Link::Dm(_));
@@ -493,11 +720,17 @@ pub(super) fn creation(t: &Table, s: &Schema, pg: bool, dm: bool) -> Result<Vec<
         s.options
     ));
     statements.extend(s.indexes.iter().cloned());
+    for idx in &s.dm_indexes {
+        statements.push(idx.sql(t)?);
+    }
+    for note in &s.comments {
+        statements.push(note.sql(t)?);
+    }
     Ok(statements)
 }
 async fn read(link: &mut Link, t: &Table, pg: bool) -> Result<Schema> {
     standalone(link, t).await?;
-    let ddl = super::definition_for_import(link, t).await?;
+    let ddl = schema::definition(link, t).await?;
     decode(&ddl, t, pg)
 }
 pub(super) fn decode_dm(ddl: &str, t: &Table) -> Result<Schema> {
@@ -512,7 +745,19 @@ pub(super) fn decode_dm(ddl: &str, t: &Table) -> Result<Schema> {
     } else if first != t.name {
         return Err(COMPLEX);
     }
-    let schema = parse(&mut tok)?;
+    let mut schema = parse(&mut tok)?;
+    let mut fields = None;
+    while tok.eat("CREATE") {
+        let idx = dm_index(&mut tok)?;
+        if idx.source.schema != t.schema
+            || idx.source.name != t.name
+            || !idx.matches(fields.get_or_insert_with(|| schema.preflight_fields()))
+        {
+            return Err(COMPLEX);
+        }
+        schema.dm_indexes.push(idx);
+    }
+    comments(&mut tok, t, &mut schema)?;
     if !tok.rest.trim().is_empty() {
         return Err(COMPLEX);
     }
@@ -522,13 +767,20 @@ pub(super) fn decode(ddl: &str, t: &Table, pg: bool) -> Result<Schema> {
     let mut tok = Tokens::new(ddl, if pg { "postgres" } else { "mysql" });
     tok.require("CREATE")?;
     tok.require("TABLE")?;
-    tok.name()?;
+    let first = tok.name()?;
     if tok.eat(".") {
-        tok.name()?;
+        if first != t.schema || tok.name()? != t.name {
+            return Err(COMPLEX);
+        }
+    } else if first != t.name {
+        return Err(COMPLEX);
     }
     let mut s = parse(&mut tok)?;
     while pg && tok.eat("CREATE") {
         s.indexes.push(index(&mut tok, Some(t))?.1);
+    }
+    if pg {
+        comments(&mut tok, t, &mut s)?;
     }
     if !tok.rest.trim().is_empty() {
         return Err(COMPLEX);
@@ -547,7 +799,16 @@ pub(super) async fn prepare(
     if !exists {
         return creation(d, &schema, pg, false);
     }
-    let current = read(dst, d, pg).await?;
+    let current = if let Link::Pg(c) = dst {
+        let ddl = crate::catalog::edit::actions::pg_definition_in_transaction(c, d).await?;
+        sqlx::query("SET LOCAL search_path TO DEFAULT")
+            .execute(c)
+            .await
+            .map_err(failure)?;
+        decode(&ddl, d, true)?
+    } else {
+        read(dst, d, pg).await?
+    };
     let mut changes = vec![];
     for (name, ty) in &schema.columns {
         if let Some((_, old)) = current.columns.iter().find(|(n, _)| n == name) {
@@ -578,13 +839,22 @@ pub(super) async fn prepare(
             .into_iter()
             .filter(|sql| !current.indexes.contains(sql)),
     );
+    // Add missing annotations only. Keep the destination's own descriptions.
+    for note in schema.comments {
+        if !current.comments.iter().any(|old| old.column == note.column) {
+            statements.push(note.sql(d)?);
+        }
+    }
     Ok(statements)
 }
+
+#[cfg(test)]
+mod roundtrip;
 
 #[test]
 fn typed_ddl_preserves_array_dimensions_and_signed_scale() -> Result<()> {
     let mut t = Tokens::new(
-        "(a integer[][], b numeric(5,-2), c timestamp(6) with time zone[], d int4range, e bit varying(25))",
+        "(a integer[][], b numeric(5,-2), c timestamp(6) with time zone[], d int4range, e bit varying(25), f interval day to second(5))",
         "postgres",
     );
     let s = parse(&mut t)?;
@@ -595,7 +865,8 @@ fn typed_ddl_preserves_array_dimensions_and_signed_scale() -> Result<()> {
             "NUMERIC(5,-2)",
             "TIMESTAMP(6) WITH TIME ZONE[]",
             "INT4RANGE",
-            "BIT VARYING(25)"
+            "BIT VARYING(25)",
+            "INTERVAL DAY TO SECOND(5)"
         ]
     );
     for bad in ["(v integer[)", "(v numeric(4,-abs(2)))", "(v not_a_type[])"] {

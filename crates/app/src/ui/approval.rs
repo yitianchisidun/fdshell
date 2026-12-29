@@ -41,9 +41,8 @@ fn read_only_reason(p: &Profile) -> &'static str {
         "ssh" => "此连接的 MCP 权限上限为只读。",
         _ if p.protect => "只读保护已开启，不能授予写入权限。",
         _ if p.mcp_read_only => "此连接的 MCP 权限上限为只读。",
-        _ if !p.tls => "未启用 TLS，仅可读取本机已加载的信息。",
-        "dm" if p.database.trim().is_empty() => "未选择模式，仅可查看元数据。",
-        "mysql" | "postgres" if p.database.trim().is_empty() => "未选择数据库，仅可查看元数据。",
+        "dm" if !p.has_mcp_sql_scope() => "未选择模式，仅可查看元数据。",
+        "mysql" | "postgres" if !p.has_mcp_sql_scope() => "未选择数据库，仅可查看元数据。",
         _ => "当前连接只提供读取操作。",
     })
 }
@@ -71,33 +70,30 @@ pub(super) fn scope_names(target: &Profile, items: &[Scope]) -> String {
         .join(" · ")
 }
 pub(super) fn ceiling(p: &Profile) -> &'static str {
-    l(match (p.driver.as_str(), p.tls, p.mcp_protected()) {
-        ("ssh", _, true) => "诊断与读取远程文件",
-        ("ssh", _, false) => "命令与远程文件管理",
-        ("mysql" | "postgres" | "dm", false, _) => "已加载的库或模式名和表数量",
-        ("redis", false, _) => "当前 DB 编号和已加载的键数量",
-        (_, false, _) => "需要 TLS",
-        ("mysql" | "postgres" | "dm", true, _) if p.database.trim().is_empty() => "元数据",
-        (_, _, true) => "只读",
-        ("kafka" | "rocketmq" | "rabbitmq", _, false) => "消息队列",
-        ("docker", _, false) => "Docker",
-        ("mqtt", _, false) => "订阅与发布",
-        ("redis", _, false) => "条件修改键值和有效期",
+    l(match (p.driver.as_str(), p.mcp_protected()) {
+        ("ssh", true) => "诊断与读取远程文件",
+        ("ssh", false) => "命令与远程文件管理",
+        ("mysql" | "postgres" | "dm", _) if !p.has_mcp_sql_scope() => "元数据",
+        (_, true) => "只读",
+        ("kafka" | "rocketmq" | "rabbitmq", false) => "消息队列",
+        ("docker", false) => "Docker",
+        ("mqtt", false) => "订阅与发布",
+        ("redis", false) => "条件修改键值和有效期",
         _ => "数据与结构管理",
     })
 }
 
 #[test]
-fn dm_access_ceiling_follows_tls_and_selected_schema() {
+fn dm_access_ceiling_follows_selected_schema_on_either_transport() {
     let mut p = Profile::new("dm");
     p.mcp_access = true;
-    assert_eq!(ceiling(&p), l("元数据"));
+    assert_eq!(ceiling(&p), l("只读"));
     p.database = "FDS_LAB".into();
     assert_eq!(ceiling(&p), l("只读"));
     p.protect = false;
     assert_eq!(ceiling(&p), l("数据与结构管理"));
     p.tls = false;
-    assert_eq!(ceiling(&p), l("已加载的库或模式名和表数量"));
+    assert_eq!(ceiling(&p), l("数据与结构管理"));
 }
 #[test]
 fn all_desktop_prompts_require_a_scoped_choice() -> Result<(), Box<dyn std::error::Error>> {
@@ -127,7 +123,14 @@ fn all_desktop_prompts_require_a_scoped_choice() -> Result<(), Box<dyn std::erro
         p.protect = false;
         if matches!(driver, "mysql" | "postgres" | "dm") {
             p.database = String::new();
-            assert_eq!(ceiling(&p), l("元数据"));
+            assert_eq!(
+                ceiling(&p),
+                l(if driver == "mysql" {
+                    "元数据"
+                } else {
+                    "数据与结构管理"
+                })
+            );
             p.database = "lab".into();
         }
         desktop.book.profiles = vec![p.clone()];
@@ -272,9 +275,17 @@ impl Desktop {
                     let db = if target.driver == "redis" {
                         format!("DB {}", target.db_index())
                     } else {
-                        target.database.clone()
+                        match (target.driver.as_str(), target.database.as_str()) {
+                            ("postgres", "") => "postgres".to_owned(),
+                            ("dm", "") => l("服务端默认模式").to_owned(),
+                            _ => target.database.clone(),
+                        }
                     };
-                    let mut endpoint = target.target();
+                    let mut endpoint = if !target.tls && target.driver == "docker" {
+                        r"\\.\pipe\docker_engine".to_owned()
+                    } else {
+                        target.target()
+                    };
                     if !target.user.is_empty() {
                         endpoint = format!("{}@{endpoint}", target.user);
                     }
@@ -283,6 +294,12 @@ impl Desktop {
                         endpoint.push_str(&db);
                     }
                     ui.caption(endpoint);
+                    if target.mcp_unencrypted() {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            l("服务端连接未启用 TLS，凭据和数据可能被截获。"),
+                        );
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.caption(l("请求操作"));
                         ui.strong(operation_name(target, p.need));
@@ -314,7 +331,16 @@ impl Desktop {
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
                     accept = ui
-                        .add_enabled_ui(ok, |ui| super::primary(ui, l("允许")))
+                        .add_enabled_ui(ok, |ui| {
+                            super::primary(
+                                ui,
+                                l(if target.mcp_unencrypted() {
+                                    "允许非 TLS 访问"
+                                } else {
+                                    "允许"
+                                }),
+                            )
+                        })
                         .inner;
                     reject = super::secondary(ui, l("拒绝"));
                     ui.caption(format!("{} s", p.seconds()));
@@ -345,8 +371,9 @@ mod tests {
             .enable_all()
             .build()?;
         for (tls, db, protected, full) in [
-            (false, "sample", false, false),
-            (true, "", false, false),
+            (false, "sample", false, true),
+            (false, "", false, true),
+            (true, "", false, true),
             (true, "sample", true, false),
             (true, "sample", false, true),
         ] {
@@ -385,7 +412,15 @@ mod tests {
                     |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==l("自定义"))
                 ));
             }
-            click(&ctx, l("允许"), &mut paint)?;
+            click(
+                &ctx,
+                l(if tls {
+                    "允许"
+                } else {
+                    "允许非 TLS 访问"
+                }),
+                &mut paint,
+            )?;
             rt.block_on(req)?;
             assert_eq!(session.live()[0].scopes.contains(&Scope::Update), full);
         }

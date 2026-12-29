@@ -152,6 +152,7 @@ struct History {
     size: usize,
     seq: u64,
     selected: Option<u64>,
+    menu_row: Option<u64>,
     paused: Option<u64>,
     direction: Option<bool>,
     search: String,
@@ -208,6 +209,26 @@ impl History {
         let seq = self.selected?;
         self.rows
             .get(self.rows.binary_search_by_key(&seq, |r| r.seq).ok()?)
+    }
+    fn remove_local(&mut self, seq: u64) {
+        let Ok(i) = self.rows.binary_search_by_key(&seq, |r| r.seq) else {
+            return;
+        };
+        let Some(row) = self.rows.remove(i) else {
+            return;
+        };
+        self.size -= row.size();
+        self.search_cache.get_mut().evict(seq);
+        if self.selected == Some(seq) {
+            self.deselect();
+        } else if self.mode == 4
+            && let Some(current) = self.current()
+            && seq < current.seq
+            && row.out == current.out
+            && row.msg.topic == current.msg.topic
+        {
+            self.rendered = self.compare(current);
+        }
     }
     fn select(&mut self, seq: u64, mode: usize) {
         self.selected = Some(seq);

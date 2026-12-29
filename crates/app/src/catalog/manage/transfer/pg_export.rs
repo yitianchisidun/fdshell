@@ -6,6 +6,39 @@ use tokio::io::AsyncWriteExt;
 
 const SIGNATURE: &[u8] = b"PGCOPY\n\xff\r\n\0";
 
+// Only for native scripts that create their own tables. Never reset a
+// destination sequence on a data-only append. Resolve by ownership on the
+// destination, where a generated sequence name may differ from the source.
+pub(super) async fn sequences(
+    c: &mut sqlx::PgConnection,
+    table: &super::Table,
+    writer: &mut tokio::io::BufWriter<tokio::fs::File>,
+) -> Result<()> {
+    let target = super::source(table, true)?;
+    let mut seen = std::collections::HashSet::new();
+    for (column, schema, sequence, _) in super::owned_sequences(c, table).await? {
+        let sql = format!(
+            "SELECT last_value, is_called FROM {}.{}",
+            super::ident(&schema, true)?,
+            super::ident(&sequence, true)?
+        );
+        let (last, called): (i64, bool) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut *c)
+            .await
+            .map_err(failure)?;
+        let mut line = "SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence(".to_owned();
+        crate::catalog::clipboard::literal(&mut line, &target, "postgres", "text")?;
+        line.push_str(", ");
+        crate::catalog::clipboard::literal(&mut line, &column, "postgres", "text")?;
+        if !seen.insert(column) {
+            return Err(FORMAT);
+        }
+        line.push_str(&format!(")::pg_catalog.regclass, {last}, {called});\n"));
+        writer.write_all(line.as_bytes()).await.map_err(|_| FILE)?;
+    }
+    Ok(())
+}
+
 fn take<const N: usize>(data: &mut &[u8]) -> Result<[u8; N]> {
     let (word, rest) = data.split_first_chunk::<N>().ok_or(FORMAT)?;
     *data = rest;

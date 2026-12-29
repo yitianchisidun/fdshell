@@ -613,6 +613,7 @@ impl Desktop {
             return;
         };
         b.refresh_invalidated(&self.runtime, ui.ctx());
+        b.count_rows(&self.runtime, ui.ctx(), false);
         let hide = self.book.hide_schema || p.driver == "mysql";
         let mut new_query = None;
         let mut index = false;
@@ -761,7 +762,7 @@ impl Desktop {
                             Total::rows(v.index, v.size, v.more, b.total(), b.estimate(&v.table));
                         if v.pk.is_empty() && v.more {
                             let label = total.label(v.index);
-                            if b.total().is_none() {
+                            if b.total().is_none() && !b.counting() {
                                 if ui
                                     .add_enabled(active, super::plain(label))
                                     .on_hover_text(l("统计精确总数"))
@@ -777,7 +778,12 @@ impl Desktop {
                             let seek = ui
                                 .push_id(("page-jump", p.id, b.scope()), |ui| {
                                     ui.add_enabled_ui(active, |ui| {
-                                        jump(ui, v.index, total, v.more && b.total().is_none())
+                                        jump(
+                                            ui,
+                                            v.index,
+                                            total,
+                                            v.more && b.total().is_none() && !b.counting(),
+                                        )
                                     })
                                     .inner
                                 })
@@ -817,7 +823,9 @@ impl Desktop {
                                 });
                         });
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            if v.pk.is_empty() && v.more {
+                            if b.counting() {
+                                ui.caption(format!("{summary}   ·   {}…", l("统计总行数")));
+                            } else if v.pk.is_empty() && v.more {
                                 ui.caption(summary)
                                     .on_hover_text(l(crate::catalog::paging::SINGLE));
                             } else {

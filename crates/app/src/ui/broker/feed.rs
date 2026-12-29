@@ -3,6 +3,12 @@ use super::*;
 use egui::{Align2, FontId, Rect, TextFormat, pos2, text::LayoutJob};
 use std::cell::RefCell;
 
+pub(super) enum Change {
+    None,
+    Selected,
+    Removed(u64),
+}
+
 // Repainting a hovered button or stepping through a message must not rescan
 // the whole history. Keep one bounded index per tab. No message bodies are
 // retained, and a new sequence invalidates it even after a front eviction.
@@ -347,6 +353,39 @@ fn line(ui: &Ui, mut job: LayoutJob, width: f32) -> std::sync::Arc<egui::Galley>
 }
 
 impl Record {
+    pub(super) fn copy_label(&self) -> &'static str {
+        l(if self.preview.binary {
+            "复制为 Base64"
+        } else {
+            "复制正文"
+        })
+    }
+    pub(super) fn copy_body(&self, ui: &Ui) {
+        let body = &self.msg.body;
+        if body.is_empty() {
+            return;
+        }
+        let text = if self.preview.binary {
+            STANDARD.encode(body)
+        } else {
+            std::str::from_utf8(body).map_or_else(|_| STANDARD.encode(body), str::to_owned)
+        };
+        ui.ctx().copy_text(text);
+    }
+    pub(super) fn menu(&self, ui: &mut Ui) -> bool {
+        if !self.msg.body.is_empty() {
+            if menu_item(ui, "copy", self.copy_label()).clicked() {
+                self.copy_body(ui);
+                ui.close();
+            }
+            ui.separator();
+        }
+        let remove = menu_item(ui, "trash", l("删除本地记录")).clicked();
+        if remove {
+            ui.close();
+        }
+        remove
+    }
     pub(super) fn stamp(&self) -> String {
         crate::ui::local_time::format(self.time, false, true)
     }

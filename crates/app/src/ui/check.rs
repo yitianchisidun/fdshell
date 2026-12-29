@@ -33,19 +33,23 @@ impl Check {
         self.dm_picker = picker;
     }
     pub(super) fn dm_tls(&mut self, ui: &mut Ui, p: &mut Profile) {
-        use crate::files::picker::{self, Pick};
+        use super::theme::Caption as _;
+        use crate::files::picker;
         use tokio::sync::oneshot::error::TryRecvError;
         if !p.tls {
             self.dm_picker = None;
             self.dm_preview = None;
             p.dm_keystore.clear();
             let _ = p.set_dm_store_pass("");
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                l("未启用 TLS，请仅在可信网络使用。"),
-            );
+            if !p.mcp_access {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    l("未启用 TLS，请仅在可信网络使用。"),
+                );
+            }
             return;
         }
+        let mut selected = false;
         if let Some(dialog) = &mut self.dm_picker {
             match dialog.try_recv() {
                 Err(TryRecvError::Empty) => (),
@@ -55,6 +59,7 @@ impl Check {
                         Ok(Some(paths)) => {
                             if let Some(path) = paths.first().and_then(|s| s.to_str()) {
                                 p.dm_keystore = path.to_owned();
+                                selected = true;
                             } else {
                                 self.result = Some(Err(crate::model::DM_STORE_PATH));
                             }
@@ -66,63 +71,95 @@ impl Check {
             }
         }
         ui.add_space(4.);
-        ui.columns(2, |c| {
-            c[0].label(l("达梦密钥库"))
-                .on_hover_text(l("证书 SAN 须匹配主机，密钥库需包含 ca。"));
-            c[0].horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
-                let width = (ui.available_width() - 36.).max(64.);
-                ui.add_enabled_ui(self.dm_picker.is_none(), |ui| {
-                    ui.add_sized(
-                        vec2(width, 32.),
-                        crate::ui::theme::entry(
-                            crate::ui::theme::line_edit(&mut p.dm_keystore)
-                                .hint_text(super::placeholder(ui, ".keystore")),
-                        ),
-                    )
-                    .on_hover_text(l("证书 SAN 须匹配主机，密钥库需包含 ca。"));
-                    if super::icon_button(ui, "folder", l("选择文件"), vec2(32., 32.)).clicked()
-                    {
-                        match Pick::DmKeystore.open(ui.ctx().clone()) {
-                            Ok(picker) => self.dm_picker = Some(picker),
-                            Err(e) => self.result = Some(Err(e)),
-                        }
-                    }
-                });
+        if ui.available_width() < 396. {
+            self.dm_store_file(ui, p);
+            self.dm_store_password(ui, p, selected);
+        } else {
+            ui.columns(2, |columns| {
+                self.dm_store_file(&mut columns[0], p);
+                self.dm_store_password(&mut columns[1], p, selected);
             });
-            let saved = p.has_dm_store_pass();
-            if !saved {
-                self.dm_preview = None;
-                let _ = p.set_dm_store_pass("");
-            }
-            c[1].label(l("密钥库密码")).on_hover_text(l("在本机保存"));
-            c[1].add_enabled_ui(p.dm_store_valid() && self.dm_picker.is_none(), |ui| {
-                // Use a separate masked editor. Only a changed password gets
-                // sealed; merely revealing a saved secret leaves the draft intact.
-                let mut pass = Zeroizing::<String>::default();
-                let hint = if saved {
-                    "••••••••"
-                } else {
-                    l("密钥库密码")
-                };
-                if field(
-                    ui,
-                    &mut pass,
-                    hint,
-                    true,
-                    false,
-                    saved.then_some((Secret::Dm(p), &mut self.dm_preview)),
-                )
-                .0 && let Err(e) = p.set_dm_store_pass(&pass)
-                {
-                    self.result = Some(Err(e));
-                }
-            });
-        });
-        if !p.dm_keystore.is_empty() && !p.dm_store_valid() {
-            ui.colored_label(ui.visuals().warn_fg_color, l(crate::model::DM_STORE_PATH));
+        }
+        if p.dm_keystore.is_empty() {
+            ui.caption(l("选择 .keystore 文件后，输入密钥库密码。"));
+        } else if !p.dm_store_valid() {
+            ui.colored_label(
+                super::theme::colors(ui).warn,
+                l(crate::model::DM_STORE_PATH),
+            );
+        } else {
+            ui.caption(l("证书 SAN 须匹配主机，密钥库需包含 ca。"));
         }
     }
+
+    fn dm_store_file(&mut self, ui: &mut Ui, p: &mut Profile) {
+        use crate::files::picker::Pick;
+        ui.horizontal(|ui| {
+            ui.label(l("达梦密钥库"))
+                .on_hover_text(l("证书 SAN 须匹配主机，密钥库需包含 ca。"));
+        });
+        ui.add_enabled_ui(self.dm_picker.is_none(), |ui| {
+            let (outer, inner, button) = field_rects(ui, true);
+            let id = ui.next_auto_id().with("dm-file");
+            let picker = ui.interact(button, id.with("browse"), egui::Sense::click());
+            super::theme::field_face(
+                ui,
+                outer,
+                picker.has_focus() || ui.memory(|m| m.has_focus(id)),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(inner)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                |ui| {
+                    ui.add(
+                        field_editor(ui, &mut p.dm_keystore, id, inner, ".keystore")
+                            .char_limit(32767),
+                    );
+                },
+            );
+            if super::paint_icon_button(ui, picker, "folder", l("选择文件")).clicked() {
+                match Pick::DmKeystore.open(ui.ctx().clone()) {
+                    Ok(picker) => self.dm_picker = Some(picker),
+                    Err(e) => self.result = Some(Err(e)),
+                }
+            }
+        });
+    }
+
+    fn dm_store_password(&mut self, ui: &mut Ui, p: &mut Profile, selected: bool) {
+        let saved = p.has_dm_store_pass();
+        if !saved {
+            self.dm_preview = None;
+            let _ = p.set_dm_store_pass("");
+        }
+        ui.horizontal(|ui| ui.label(l("密钥库密码")).on_hover_text(l("在本机保存")));
+        let enabled = p.dm_store_valid() && self.dm_picker.is_none();
+        ui.add_enabled_ui(enabled, |ui| {
+            // Never bind a secret until the user has supplied a local keystore.
+            let mut pass = Zeroizing::<String>::default();
+            let hint = if saved {
+                "••••••••"
+            } else {
+                l("密码")
+            };
+            if field(
+                ui,
+                &mut pass,
+                hint,
+                true,
+                selected && enabled && !saved,
+                saved.then_some((Secret::Dm(p), &mut self.dm_preview)),
+            )
+            .0 && let Err(e) = p.set_dm_store_pass(&pass)
+            {
+                self.result = Some(Err(e));
+            }
+        })
+        .response
+        .on_disabled_hover_text(l(crate::model::DM_STORE_PATH));
+    }
+
     pub(super) fn credential(
         &mut self,
         ui: &mut Ui,
@@ -293,6 +330,28 @@ enum Secret<'a> {
     Login(&'a Profile),
     Dm(&'a Profile),
 }
+// File and password inputs share the same trailing icon slot and text baseline.
+fn field_editor<'a>(
+    ui: &Ui,
+    buffer: &'a mut dyn egui::TextBuffer,
+    id: egui::Id,
+    inner: egui::Rect,
+    hint: &str,
+) -> egui::TextEdit<'a> {
+    super::theme::embedded_edit(buffer)
+        .id(id)
+        .desired_width(inner.width())
+        .hint_text(super::placeholder(ui, hint))
+}
+fn field_rects(ui: &mut Ui, icon: bool) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let (outer, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), egui::Sense::hover());
+    let button = egui::Rect::from_center_size(outer.right_center() - vec2(16., 0.), vec2(28., 28.));
+    let mut inner = outer.shrink2(vec2(9., 1.));
+    if icon {
+        inner.max.x = button.left() - 3.;
+    }
+    (outer, inner, button)
+}
 fn field(
     ui: &mut Ui,
     value: &mut String,
@@ -302,9 +361,7 @@ fn field(
     mut saved: Option<(Secret<'_>, &mut Option<Zeroizing<String>>)>,
 ) -> (bool, bool) {
     // Keep the editor in password mode even while displaying the transient preview.
-    let width = ui.available_width();
-    let (outer, _) = ui.allocate_exact_size(vec2(width, 32.), egui::Sense::hover());
-    let rect = egui::Rect::from_center_size(outer.right_center() - vec2(16., 0.), vec2(28., 28.));
+    let (outer, inner, rect) = field_rects(ui, masked);
     // Scope visibility to this field and expire it if its tab or dialog disappears.
     let eye_id = ui.next_auto_id().with("reveal");
     let key = eye_id.with("visible");
@@ -332,10 +389,6 @@ fn field(
     let eye_focused = eye.has_focus();
     let focus = ui.memory(|m| m.has_focus(id)) || eye_focused;
     super::theme::field_face(ui, outer, focus);
-    let mut inner = outer.shrink2(vec2(9., 1.));
-    if masked {
-        inner.max.x = rect.left() - 3.;
-    }
     // Load into a short-lived masked editor on focus, never into a login attempt.
     // Only an actual edit promotes this buffer to the connection draft.
     let pressed = ui.input(|i| {
@@ -397,15 +450,9 @@ fn field(
                         ))
                     })
                 };
-                let mut input = egui::TextEdit::singleline(buffer)
-                    .vertical_align(egui::Align::Center)
-                    .id(id)
+                let mut input = field_editor(ui, buffer, id, inner, hint)
                     .password(masked)
-                    .char_limit(if masked { 4096 } else { 253 })
-                    .frame(false)
-                    .margin(0)
-                    .desired_width(inner.width())
-                    .hint_text(super::placeholder(ui, hint));
+                    .char_limit(if masked { 4096 } else { 253 });
                 if visible {
                     input = input.layouter(&mut reveal);
                 }
@@ -472,6 +519,9 @@ fn field(
     }
     (changed, submitted)
 }
+
+#[cfg(test)]
+mod dm_layout;
 
 #[cfg(test)]
 mod tests {

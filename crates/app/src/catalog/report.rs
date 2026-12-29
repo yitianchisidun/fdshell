@@ -167,6 +167,30 @@ fn compile(r: &Report, schemas: &[Preview], pg: bool, dm: bool) -> Result<Compil
     };
     Ok((sql, params, columns, excluded))
 }
+// Display names may be aliases and the projection can reorder fields.
+// Keep IDENTITY metadata aligned with the original column names used
+// by the INSERT generator. Joined and aggregate rows have no target.
+fn insert_origin(data: &mut Preview, report: &Report) {
+    if report.sources.len() != 1 || report.fields.iter().any(|f| f.aggregate.is_some()) {
+        data.insert_names.clear();
+        data.info.clear();
+    } else if !report.fields.iter().any(|f| f.field.name == "*") {
+        if !data.info.is_empty() {
+            let mut original = data
+                .insert_names
+                .iter()
+                .zip(std::mem::take(&mut data.info))
+                .collect::<std::collections::HashMap<_, _>>();
+            data.info = report
+                .fields
+                .iter()
+                .map(|f| original.remove(&f.field.name).flatten())
+                .collect();
+        }
+        data.insert_names = report.fields.iter().map(|f| f.field.name.clone()).collect();
+    }
+}
+
 impl Link {
     pub(super) async fn report(&mut self, r: Report) -> Result<Preview> {
         macro_rules! run {
@@ -184,20 +208,23 @@ impl Link {
                 let mut schemas = vec![];
                 for s in &r.sources {
                     let cols = $read(&mut tx, &s.table).await?;
-                    let (_, data) = plan(&s.table, metadata_parts(cols).0, $pg)?;
+                    let info = ($pg
+                        && r.sources.len() == 1
+                        && cols.iter().any(|col| col.8.as_deref() == Some("IDENTITY")))
+                    .then(|| details(&cols, $pg));
+                    let (_, mut data) = plan(&s.table, metadata_parts(cols).0, $pg)?;
+                    if let Some(mut info) = info {
+                        data.info = data
+                            .insert_names
+                            .iter()
+                            .map(|name| info.remove(name))
+                            .collect();
+                    }
                     schemas.push(data);
                 }
                 let (sql, args, columns, excluded) = compile(&r, &schemas, $pg, false)?;
                 let mut data = schemas.into_iter().next().ok_or(FAIL)?;
-                if r.sources.len() != 1 || r.fields.iter().any(|item| item.aggregate.is_some()) {
-                    data.insert_names.clear();
-                } else if !r.fields.iter().any(|item| item.field.name == "*") {
-                    data.insert_names = r
-                        .fields
-                        .iter()
-                        .map(|item| item.field.name.clone())
-                        .collect();
-                }
+                insert_origin(&mut data, &r);
                 data.columns = columns;
                 data.excluded = excluded;
                 data.size = r.limit;
@@ -217,14 +244,9 @@ impl Link {
                 let mut v = schemas.into_iter().next().ok_or(FAIL)?;
                 v.columns = columns;
                 v.excluded = excluded;
-                v.info.clear();
+                insert_origin(&mut v, &r);
                 v.pk.clear();
                 v.size = r.limit;
-                if r.sources.len() != 1 || r.fields.iter().any(|i| i.aggregate.is_some()) {
-                    v.insert_names.clear()
-                } else if !r.fields.iter().any(|i| i.field.name == "*") {
-                    v.insert_names = r.fields.iter().map(|i| i.field.name.clone()).collect();
-                }
                 dm::fill(
                     c,
                     v,

@@ -1,6 +1,10 @@
 //! Scoped MQTT connection panels. Keep credential checks in the parent form.
 use super::*;
+use crate::ui::TOOL_BUTTON;
 use egui::{Align, Layout, ScrollArea};
+
+#[cfg(test)]
+mod tests;
 
 fn presets(ui: &mut Ui, s: &mut mqtt::Settings) {
     let mut entries: Vec<_> = s
@@ -12,40 +16,51 @@ fn presets(ui: &mut Ui, s: &mut mqtt::Settings) {
     let mut changed = false;
     let mut remove = None;
     let mut add = false;
-    ui.horizontal(|ui| {
-        ui.strong(l("订阅预设"));
-        ui.caption(l("可选"));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            add = ui
-                .add_enabled_ui(
-                    entries.len() < 256 && !entries.last().is_some_and(String::is_empty),
-                    |ui| icon_button(ui, "add", l("添加"), vec2(28., 28.)).clicked(),
-                )
-                .inner;
+    // Leave the floating scrollbar its own lane even when adding the first
+    // overflow row. The header and every remove button share a trailing edge.
+    let width = (ui.available_width() - ui.spacing().scroll.bar_width).max(1.);
+    ui.scope(|ui| {
+        ui.set_width(width);
+        control_row(ui, |ui| {
+            ui.strong(l("订阅预设"));
+            ui.caption(l("可选"));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if entries.len() >= 256 || entries.last().is_some_and(String::is_empty) {
+                    ui.disable();
+                }
+                add = icon_button(ui, "add", l("添加"), TOOL_BUTTON).clicked();
+            });
         });
     });
     if add {
         entries.push(String::new());
         changed = true;
     }
+    const GAP: f32 = 6.;
     ScrollArea::vertical()
         .id_salt("preset-list")
-        .max_height(142.)
+        .max_height(4. * theme::CONTROL + 3. * GAP)
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(6., 6.);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(GAP, GAP);
             for (i, entry) in entries.iter_mut().enumerate() {
                 ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        glyph(ui, "mqtt-sub", 16.);
-                        let input = ui.add(crate::ui::theme::entry(
-                            crate::ui::theme::line_edit(entry)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(ui.available_width() - 40.)
-                                .min_size(vec2(0., 30.))
-                                .char_limit(16384)
-                                .hint_text("lab/+/state"),
-                        ));
+                    control_row(ui, |ui| {
+                        glyph(ui, "mqtt-sub", theme::ICON);
+                        // desired_width measures just the text. Size the whole
+                        // field including its horizontal padding instead.
+                        let field_width = (ui.available_width() - TOOL_BUTTON.x - GAP).max(1.);
+                        let input = ui.add_sized(
+                            vec2(field_width, theme::CONTROL),
+                            theme::entry(
+                                theme::line_edit(entry)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_width(f32::INFINITY)
+                                    .char_limit(16384)
+                                    .hint_text("lab/+/state"),
+                            ),
+                        );
                         if add && i == next {
                             input.request_focus();
                             input.scroll_to_me(None);
@@ -60,10 +75,10 @@ fn presets(ui: &mut Ui, s: &mut mqtt::Settings) {
                             );
                             input.on_hover_text(l("过滤器无效"));
                         }
-                        if icon_button(ui, "dismiss", l("删除"), vec2(26., 26.)).clicked() {
+                        if icon_button(ui, "dismiss", l("删除"), TOOL_BUTTON).clicked() {
                             remove = Some(i);
                         }
-                    })
+                    });
                 });
             }
         });

@@ -580,9 +580,6 @@ impl Dialog {
         let plan = &mut self.plan;
         if export {
             transfer_outcome(ui, plan);
-            if plan.mode != 1 && self.p.driver != "dm" {
-                theme::checkbox(ui, &mut plan.native_ddl, l("原生 SQL（可能无法在此回导）"));
-            }
             ui.horizontal_wrapped(|ui| {
                 for (i, name) in ["仅结构", "仅数据", "结构和数据"].iter().enumerate() {
                     if crate::ui::theme::choice(ui, &mut plan.mode, i, l(name)).changed() {
@@ -602,6 +599,20 @@ impl Dialog {
                     plan.json = false;
                 }
             });
+            if plan.mode != 1 {
+                ui.horizontal_wrapped(|ui| {
+                    for (native, name) in [(true, "原生 SQL"), (false, "应用回导")] {
+                        if theme::choice(ui, &mut plan.native_ddl, native, l(name)).changed() {
+                            plan.path = None;
+                        }
+                    }
+                });
+                ui.caption(l(if plan.native_ddl {
+                    "导出所选表的原生定义，请用数据库工具恢复。"
+                } else {
+                    "仅导出应用可回导的结构，遇到不支持的定义会停止。"
+                }));
+            }
         }
         ui.horizontal_wrapped(|ui| {
             if ui::secondary(

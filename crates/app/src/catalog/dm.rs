@@ -251,6 +251,22 @@ impl Session {
     pub async fn ping(&mut self) -> Result<()> {
         self.rows("SELECT 1 FROM DUAL", &[]).await.map(|_| ())
     }
+    /// Read this authenticated session's actual schema. A login can own
+    /// multiple schemas and its default need not be named after the login.
+    pub(crate) async fn current_schema(&mut self) -> Result<String> {
+        let rows = self
+            .rows("SELECT SF_GET_SCHEMA_NAME_BY_ID(CURRENT_SCHID())", &[])
+            .await?;
+        let [row] = &rows[..] else { return Err(FAIL) };
+        let [Some(name)] = &row[..] else {
+            return Err(FAIL);
+        };
+        ident(name, true)?;
+        if name.trim() != name || name.len() > 128 {
+            return Err(FAIL);
+        }
+        Ok(name.clone())
+    }
     pub async fn schemas(
         &mut self,
         edge: Option<&str>,
@@ -477,6 +493,52 @@ pub(super) fn projection(id: &str, ty: &str, limit: usize) -> String {
         id.to_owned()
     }
 }
+pub(super) fn transferable(ty: &str) -> bool {
+    binary(ty)
+        || ty.starts_with("interval ")
+        || matches!(
+            ty,
+            "int"
+                | "integer"
+                | "smallint"
+                | "tinyint"
+                | "bigint"
+                | "bit"
+                | "boolean"
+                | "bool"
+                | "numeric"
+                | "decimal"
+                | "dec"
+                | "number"
+                | "real"
+                | "float"
+                | "double"
+                | "double precision"
+                | "varchar"
+                | "varchar2"
+                | "char"
+                | "nchar"
+                | "character"
+                | "nvarchar"
+                | "nvarchar2"
+                | "text"
+                | "long"
+                | "longvarchar"
+                | "clob"
+                | "json"
+                | "jsonb"
+                | "rowid"
+                | "date"
+                | "datetime"
+                | "timestamp"
+                | "time"
+                | "time with time zone"
+                | "timestamp with time zone"
+                | "datetime with time zone"
+                | "timestamp with local time zone"
+                | "datetime with local time zone"
+        )
+}
 pub(super) async fn metadata(c: &mut Session, t: &Table) -> Result<Preview> {
     let rows = columns(c, t).await?;
     let cols = rows
@@ -510,51 +572,7 @@ pub(super) async fn metadata(c: &mut Session, t: &Table) -> Result<Preview> {
             literal: false,
             comment: at(r, 7).to_string(),
         }));
-        v.excluded[i] = at(r, 9) == "YES"
-            || !(binary(&v.columns[i].1)
-                || v.columns[i].1.starts_with("interval ")
-                || matches!(
-                    v.columns[i].1.as_str(),
-                    "int"
-                        | "integer"
-                        | "smallint"
-                        | "tinyint"
-                        | "bigint"
-                        | "bit"
-                        | "boolean"
-                        | "bool"
-                        | "numeric"
-                        | "decimal"
-                        | "dec"
-                        | "number"
-                        | "real"
-                        | "float"
-                        | "double"
-                        | "double precision"
-                        | "varchar"
-                        | "varchar2"
-                        | "char"
-                        | "nchar"
-                        | "character"
-                        | "nvarchar"
-                        | "nvarchar2"
-                        | "text"
-                        | "long"
-                        | "longvarchar"
-                        | "clob"
-                        | "json"
-                        | "jsonb"
-                        | "rowid"
-                        | "date"
-                        | "datetime"
-                        | "timestamp"
-                        | "time"
-                        | "time with time zone"
-                        | "timestamp with time zone"
-                        | "datetime with time zone"
-                        | "timestamp with local time zone"
-                        | "datetime with local time zone"
-                ));
+        v.excluded[i] = at(r, 9) == "YES" || !transferable(&v.columns[i].1);
     }
     keys.sort_unstable();
     v.pk = keys.into_iter().map(|(_, i)| i).collect();

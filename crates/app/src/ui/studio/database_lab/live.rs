@@ -21,16 +21,18 @@ fn fixture(driver: &str, port: &str) -> Check<Profile> {
         "dm" => "SYSDBA".into(),
         _ => return Err("driver".into()),
     };
-    p.tls = driver == "dm";
-    if p.tls {
+    p.tls = driver == "dm" && std::env::var("FDSHELL_DM_UI_PLAIN").as_deref() != Ok("1");
+    if driver == "dm" {
         p.user = p.database.clone();
-        p.dm_keystore = std::env::var("FDSHELL_DM_KEYSTORE")?;
         let file = |name: &str| -> Check<zeroize::Zeroizing<String>> {
             Ok(zeroize::Zeroizing::new(std::fs::read_to_string(
                 std::env::var_os(name).ok_or("fixture")?,
             )?))
         };
-        p.set_dm_store_pass(&file("FDSHELL_DM_KEYSTORE_PASSWORD_FILE")?)?;
+        if p.tls {
+            p.dm_keystore = std::env::var("FDSHELL_DM_KEYSTORE")?;
+            p.set_dm_store_pass(&file("FDSHELL_DM_KEYSTORE_PASSWORD_FILE")?)?;
+        }
         p.set_password(file("FDSHELL_DM35")?.trim())?;
     } else {
         p.user = "demo".into();
@@ -207,6 +209,18 @@ impl Lab {
         }
         Ok(())
     }
+    fn enter_page(&mut self) -> Check {
+        self.frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            None,
+        )
+    }
     fn wait(&mut self, label: &str, right: bool) -> Check {
         let start = Instant::now();
         for _ in 0..3 {
@@ -303,6 +317,10 @@ impl Lab {
         let start = Instant::now();
         while !done(self) {
             self.frame(vec![], None)?;
+            if let Some(msg) = crate::ui::feedback::failure(&self.ctx) {
+                self.snap("failed")?;
+                return Err(format!("{step}: {msg}").into());
+            }
             if start.elapsed() > Duration::from_secs(32)
                 || self
                     .app
@@ -359,6 +377,28 @@ impl Lab {
 
     fn export(&mut self) -> Check {
         self.choose_table(Action::Export)?;
+        assert!(
+            self.app
+                .studio
+                .dialog
+                .as_ref()
+                .ok_or("export default")?
+                .plan
+                .native_ddl
+        );
+        self.snap("export-native")?;
+        self.click(l("应用回导"), Primary, 0)?;
+        assert!(
+            !self
+                .app
+                .studio
+                .dialog
+                .as_ref()
+                .ok_or("importable")?
+                .plan
+                .native_ddl
+        );
+        self.click(l("原生 SQL"), Primary, 0)?;
         for mode in ["仅结构", "结构和数据", "仅数据", "JSONL"] {
             self.click(l(mode), Primary, 0)?;
         }
@@ -647,12 +687,23 @@ fn live_catalog_workflow() -> Check {
 }
 
 #[test]
-#[ignore = "requires an isolated, seeded UI fixture with page_sample ids from 1 to 9000 (MySQL) or 300000 (PostgreSQL)"]
+#[ignore = "requires isolated page_sample ids 1..=9000 (MySQL), 1..=300000 (PostgreSQL) or disposable DM8"]
 fn live_seek() -> Check {
     let mut p = fixture(&std::env::var("FDSHELL_SQL_FIXTURE")?, "LOOP_PORT")?;
     let pages = match p.driver.as_str() {
         "postgres" => 1000,
         "mysql" => 30,
+        "dm" => {
+            tokio::runtime::Runtime::new()?.block_on(async {
+                seed(&mut p).await?;
+                let Link::Dm(mut c) = adapter::sql_link(&p, &p.password()?).await? else {return Err("fixture".into());};
+                let t=Object::new(Kind::View,&p.database,"page_sample").qualified(true)?;
+                c.exec(&format!("CREATE TABLE {t} (id INT PRIMARY KEY, title VARCHAR(64))"),&[]).await?;
+                c.exec(&format!("INSERT INTO {t} SELECT LEVEL, 'value-' || CAST(LEVEL AS VARCHAR(10)) FROM DUAL CONNECT BY LEVEL <= 9000"),&[]).await?;
+                Ok::<(),Box<dyn std::error::Error>>(())
+            })?;
+            30
+        }
         _ => return Err("unsupported fixture".into()),
     };
     let root =
@@ -665,27 +716,30 @@ fn live_seek() -> Check {
     lab.click(l("打开"), Primary, 0)?;
     lab.wait("value-1", true)?;
     lab.snap("first")?;
-    let first = lab
-        .labels
-        .iter()
-        .find(|(s, _)| s.starts_with("1 / "))
-        .ok_or("page indicator")?
-        .0
-        .clone();
-    lab.click(&first, Primary, 1)?;
-    lab.click(l("统计精确总数"), Primary, 0)?;
-    lab.wait(&format!("1 / {pages}"), true)?;
+    lab.wait(&format!("/ {pages}"), true)?;
     lab.snap("count")?;
     let mut page = 1;
     for dest in [pages, pages / 2, 1] {
-        lab.click(&format!("{page} / {pages}"), Primary, 1)?;
+        lab.click(&page.to_string(), Primary, 1)?;
         lab.frame(vec![egui::Event::Text(dest.to_string())], None)?;
         if page == 1 {
             lab.snap("jump")?;
         }
         let start = Instant::now();
-        lab.click(l("跳转"), Primary, 0)?;
-        lab.wait(&format!("{dest} / {pages}"), true)?;
+        lab.enter_page()?;
+        // "value-1" is also a substring of rows on page 500.
+        let target = format!("value-{}", (dest - 1) * 300 + 1);
+        while !lab
+            .labels
+            .iter()
+            .any(|(s, pos)| s == &target && pos.x > SIDE)
+        {
+            if start.elapsed() > Duration::from_secs(15) {
+                return Err("page timeout".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            lab.frame(vec![], None)?;
+        }
         let v = lab.app.databases[&lab.p.id]
             .preview
             .as_ref()
@@ -739,11 +793,11 @@ fn live_list_seek() -> Check {
         })?;
     }
     let mut lab = Lab::new(rt, p, root)?;
-    lab.wait("1 / ≥2", true)?;
-    lab.click("1 / ≥2", Primary, 1)?;
+    lab.wait("/ ≥2", true)?;
+    lab.click("1", Primary, 1)?;
     lab.frame(vec![egui::Event::Text("3".into())], None)?;
-    lab.click(l("跳转"), Primary, 0)?;
-    lab.wait("3 / 3", true)?;
+    lab.enter_page()?;
+    lab.wait("/ 3", true)?;
     assert_eq!(
         lab.app.databases[&lab.p.id]
             .page
@@ -754,11 +808,56 @@ fn live_list_seek() -> Check {
         "zseek205"
     );
     lab.snap("list-last")?;
-    lab.click("3 / 3", Primary, 1)?;
+    lab.click("3", Primary, 1)?;
     lab.frame(vec![egui::Event::Text("1".into())], None)?;
-    lab.click(l("跳转"), Primary, 0)?;
+    lab.enter_page()?;
     lab.wait("visits", true)?;
     assert_eq!(lab.app.databases[&lab.p.id].page.index, 0);
     lab.snap("list-first")?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "isolated PostgreSQL page_heavy fixture with 100000003 rows and gapped primary key"]
+fn live_heavy_ui_seek() -> Check {
+    let mut p = fixture("postgres", "LOOP_PORT")?;
+    p.protect = true;
+    let root = PathBuf::from(std::env::var_os("FDSHELL_SQL_UI_DIR").ok_or("output")?).join("heavy");
+    std::fs::create_dir_all(&root)?;
+    let mut lab = Lab::new(tokio::runtime::Runtime::new()?, p, root)?;
+    lab.wait("page_heavy", true)?;
+    lab.click("page_heavy", Secondary, 1)?;
+    lab.click(l("打开"), Primary, 0)?;
+    lab.wait("1–300", true)?;
+    let start = Instant::now();
+    lab.snap("initial")?;
+    // The counter uses a different read-only connection. Move to page two
+    // while it runs, then exercise a sparse seek and a partial last page.
+    for (src, dest) in [(1, 2), (2, 166667), (166667, 333334), (333334, 1)] {
+        lab.click(&src.to_string(), Primary, 1)?;
+        lab.frame(vec![egui::Event::Text(dest.to_string())], None)?;
+        let before = Instant::now();
+        lab.enter_page()?;
+        loop {
+            lab.frame(vec![], None)?;
+            if let Some(page) = &lab.app.databases[&lab.p.id].preview
+                && page.index == dest - 1
+            {
+                assert_eq!(page.rows[0][0], ((dest - 1) * 600 + 3).to_string());
+                assert_eq!(page.rows.len(), if dest == 333334 { 103 } else { 300 });
+                break;
+            }
+            if before.elapsed() > Duration::from_secs(25) {
+                return Err("heavy timeout".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!("UI page {dest} {:?}", before.elapsed());
+        lab.snap(&format!("page-{dest}"))?;
+        if dest == 2 {
+            lab.wait("/ 333334", true)?;
+            eprintln!("UI exact count after {:?}", start.elapsed());
+        }
+    }
     Ok(())
 }

@@ -93,8 +93,22 @@ impl<'a> Tokens<'a> {
         Ok(t)
     }
     fn value(&mut self, f: &Field) -> Result<Option<String>> {
+        use crate::catalog::clipboard::{UTC_PREFIX, UTC_SUFFIX, mysql_utc};
         if self.eat("NULL") {
             return Ok(None);
+        }
+        // This connection is already UTC. Read the original value from
+        // our exact template and bind it. Never execute a supplied function.
+        if !self.quoted()
+            && f.ty == "timestamp"
+            && let Some(rest) = self.rest.trim_start().strip_prefix(UTC_PREFIX)
+        {
+            let (stamp, tail) = rest.split_once(UTC_SUFFIX).ok_or(SQL)?;
+            if !mysql_utc(stamp) {
+                return Err(FORMAT);
+            }
+            self.rest = tail;
+            return Ok(Some(stamp.to_owned()));
         }
         if !self.quoted() && f.ty == "bit" {
             // Older SQL exports used byte-oriented hexadecimal literals.
@@ -306,7 +320,9 @@ fn interactive_name(tok: &mut Tokens<'_>, p: &Profile) -> Result<(String, String
     let first = tok.name()?;
     let schema = if tok.pg { "public" } else { &p.database };
     if tok.eat(".") {
-        if tok.dm && first != p.database {
+        // An interactive SQL/MCP request names its actual target. Never
+        // silently redirect a qualified paste into a same-named local table.
+        if !tok.pg && first != p.database {
             return Err(INVALID);
         }
         Ok((first, tok.name()?))
@@ -361,7 +377,12 @@ fn interactive<'a>(p: &Profile, sql: &'a str) -> Result<(Table, &'a str)> {
     Ok((t, insert))
 }
 
+#[cfg(test)]
 fn parse_rows(sql: &str, driver: &str, cols: &[Field]) -> Result<Vec<Record>> {
+    parse_insert(sql, driver, cols).map(|(rows, _)| rows)
+}
+
+fn parse_insert(sql: &str, driver: &str, cols: &[Field]) -> Result<(Vec<Record>, bool)> {
     let mut tok = Tokens::new(sql, driver);
     tok.require("INSERT")?;
     tok.require("INTO")?;
@@ -369,38 +390,13 @@ fn parse_rows(sql: &str, driver: &str, cols: &[Field]) -> Result<Vec<Record>> {
     if tok.eat(".") {
         tok.name()?;
     }
-    tok.require("(")?;
-    let mut names = Vec::new();
-    loop {
-        let name = tok.name()?;
-        let f = cols
-            .iter()
-            .find(|f| f.name == name && !f.generated)
-            .ok_or(FORMAT)?;
-        if names.contains(&f) {
-            return Err(FORMAT);
-        }
-        names.push(f);
-        if tok.eat(")") {
-            break;
-        }
-        tok.require(",")?;
+    if !tok.rest.trim_start().starts_with('(') {
+        return Err(SQL);
     }
-    tok.require("VALUES")?;
+    let (names, override_identity) = insert_fields(&mut tok, cols)?;
     let mut rows = Vec::new();
     loop {
-        tok.require("(")?;
-        let mut row = Record::new();
-        for (i, f) in names.iter().enumerate() {
-            if i != 0 {
-                tok.require(",")?;
-            }
-            if !tok.eat("DEFAULT") {
-                row.insert(f.name.clone(), tok.value(f)?);
-            }
-        }
-        tok.require(")")?;
-        rows.push(row);
+        rows.push(next_row(&mut tok, &names)?);
         if !tok.eat(",") {
             break;
         }
@@ -409,7 +405,7 @@ fn parse_rows(sql: &str, driver: &str, cols: &[Field]) -> Result<Vec<Record>> {
     if !tok.rest.trim().is_empty() {
         return Err(SQL);
     }
-    Ok(rows)
+    Ok((rows, override_identity))
 }
 
 pub(crate) async fn submit(p: &Profile, sql: &str) -> Result<u64> {
@@ -427,14 +423,14 @@ pub(crate) async fn checked_insert(
     configure(&mut link, true).await?;
     check_table(&mut link, &t).await?;
     let cols = columns(&mut link, &t, pg, false).await?;
-    let rows = parse_rows(sql, &p.driver, &cols)
+    let (rows, override_identity) = parse_insert(sql, &p.driver, &cols)
         .map_err(|_| "仅支持一条带字段名的 INSERT VALUES，请检查列名、值和语句范围。")?;
     if preview {
         return Ok(rows.len() as u64);
     }
     exec(&mut link, "START TRANSACTION".into()).await?;
     let mut batch = Batch {
-        respect_identity: true,
+        respect_identity: !override_identity,
         ..Default::default()
     };
     let mut total = 0;
@@ -446,6 +442,48 @@ pub(crate) async fn checked_insert(
         .await
         .map_err(|_| UNKNOWN)?;
     Ok(total)
+}
+
+#[test]
+fn qualified_mysql_paste_cannot_be_redirected_to_another_database() -> Result<()> {
+    let mut p = Profile::new("mysql");
+    p.host = "127.0.0.1".into();
+    p.user = "demo".into();
+    p.name = "fixture".into();
+    p.protect = false;
+    p.database = "sandbox".into();
+    let sql = "INSERT INTO `sandbox`.`items` (`id`) VALUES (1)";
+    assert_eq!(target(&p, sql)?.schema, "sandbox");
+    assert!(target(&p, &sql.replace("sandbox", "other")).is_err());
+    Ok(())
+}
+
+#[test]
+fn postgres_identity_requires_the_explicit_clause_and_named_columns() -> Result<()> {
+    let cols = [Field {
+        name: "id".into(),
+        ty: "int8".into(),
+        nullable: false,
+        generated: false,
+    }];
+    let sql = "INSERT INTO t (id) OVERRIDING SYSTEM VALUE VALUES (42)";
+    let (rows, explicit) = parse_insert(sql, "postgres", &cols)?;
+    assert!(explicit);
+    assert_eq!(rows[0]["id"].as_deref(), Some("42"));
+    let plain = sql.replace("OVERRIDING SYSTEM VALUE ", "");
+    assert!(!parse_insert(&plain, "postgres", &cols)?.1);
+    for driver in ["mysql", "dm"] {
+        assert!(parse_insert(sql, driver, &cols).is_err());
+    }
+    for bad in [
+        sql.replace("SYSTEM", "USER"),
+        sql.replace("(id)", ""),
+        sql.replace("VALUE ", ""),
+        format!("{sql}; DELETE FROM t"),
+    ] {
+        assert!(parse_insert(&bad, "postgres", &cols).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -525,7 +563,9 @@ async fn statement(
             s.clear();
             continue;
         }
-        if driver == "dm" {
+        if driver == "dm"
+            || driver == "postgres" && (s.starts_with(b"COMMENT ") || s.starts_with(b"CREATE "))
+        {
             // Doubled delimiters toggle twice. A semicolon inside a multiline value is data.
             for b in part.bytes().filter(|b| matches!(b, b'\'' | b'"')) {
                 if quote == Some(b) {
@@ -540,12 +580,15 @@ async fn statement(
         }
     }
 }
-fn insert_fields<'a>(tok: &mut Tokens<'_>, cols: &'a [Field]) -> Result<Vec<&'a Field>> {
+fn insert_fields<'a>(tok: &mut Tokens<'_>, cols: &'a [Field]) -> Result<(Vec<&'a Field>, bool)> {
     let mut names = vec![];
     if tok.eat("(") {
         loop {
             let name = tok.name()?;
-            let f = cols.iter().find(|f| f.name == name).ok_or(FORMAT)?;
+            let f = cols
+                .iter()
+                .find(|f| f.name == name && !f.generated)
+                .ok_or(FORMAT)?;
             if names.contains(&f) {
                 return Err(FORMAT);
             }
@@ -558,12 +601,13 @@ fn insert_fields<'a>(tok: &mut Tokens<'_>, cols: &'a [Field]) -> Result<Vec<&'a 
     } else {
         names.extend(cols.iter());
     }
-    if tok.pg && tok.eat("OVERRIDING") {
+    let override_identity = tok.pg && tok.eat("OVERRIDING");
+    if override_identity {
         tok.require("SYSTEM")?;
         tok.require("VALUE")?;
     }
     tok.require("VALUES")?;
-    Ok(names)
+    Ok((names, override_identity))
 }
 fn next_row(tok: &mut Tokens<'_>, names: &[&Field]) -> Result<Record> {
     tok.require("(")?;
@@ -623,7 +667,8 @@ async fn preflight(
     plan: &Plan,
 ) -> Result<()> {
     use tokio::io::AsyncSeekExt;
-    let mut known = BTreeMap::new();
+    let mut known = BTreeMap::<String, Vec<Field>>::new();
+    let mut indexes = std::collections::BTreeSet::new();
     let mut data = false;
     let mut identity = Identity::default();
     let mut line = Vec::new();
@@ -635,12 +680,44 @@ async fn preflight(
             if identity.marker(&mut tok, p, plan)? {
                 continue;
             }
+            if tok.dm && tok.eat("COMMENT") {
+                identity.check(None)?;
+                let (t, note) = ddl::comment(&mut tok)?;
+                let fields = known.get(&t.name).ok_or(SQL)?;
+                if data
+                    || note
+                        .column
+                        .as_ref()
+                        .is_some_and(|v| !fields.iter().any(|f| f.name == *v))
+                {
+                    return Err(SQL);
+                }
+                continue;
+            }
             if tok.eat("CREATE") {
                 identity.check(None)?;
                 if data {
                     return Err("请将建表语句放在所有数据之前，数据已停止导入。");
                 }
-                tok.require("TABLE")?;
+                if !tok.eat("TABLE") {
+                    let Link::Dm(c) = link else { return Err(SQL) };
+                    let idx = ddl::dm_index(&mut tok)?;
+                    if !idx.matches(known.get(&idx.on().name).ok_or(SQL)?) {
+                        return Err(SQL);
+                    }
+                    if !c
+                        .rows(
+                            "SELECT 1 FROM ALL_INDEXES WHERE OWNER=? AND INDEX_NAME=?",
+                            &[&p.database, &idx.name],
+                        )
+                        .await?
+                        .is_empty()
+                        || !indexes.insert(idx.name)
+                    {
+                        return Err("名称或键值已存在，请检查后重试。");
+                    }
+                    continue;
+                }
                 let t = tok.table(p, plan)?;
                 let schema = ddl::parse(&mut tok)?;
                 let exists = match link {
@@ -670,7 +747,7 @@ async fn preflight(
                     e.insert(columns(link, &t, false, false).await?)
                 }
             };
-            let names = insert_fields(&mut tok, cols)?;
+            let (names, _) = insert_fields(&mut tok, cols)?;
             loop {
                 next_row(&mut tok, &names)?;
                 cooperate(&mut budget).await;
@@ -717,6 +794,18 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
             if identity.marker(&mut tok, p, plan)? {
                 continue;
             }
+            if tok.quoted() && tok.eat("COMMENT") {
+                identity.check(None)?;
+                let (mut t, note) = ddl::comment(&mut tok)?;
+                if tok.dm {
+                    t.schema.clone_from(&p.database);
+                }
+                if !plan.with_ddl || !created.contains(&(t.schema.clone(), t.name.clone())) {
+                    return Err(SQL);
+                }
+                exec(link, note.sql(&t)?).await?;
+                continue;
+            }
             if tok.eat("CREATE") {
                 identity.check(None)?;
                 if !plan.with_ddl {
@@ -725,16 +814,23 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
                 if !pg && pending {
                     return Err("请将建表语句放在所有数据之前，数据已停止导入。");
                 }
-                if pg && !tok.eat("TABLE") {
-                    let (t, sql) = ddl::index(&mut tok, plan.table.as_ref())?;
+                if !tok.eat("TABLE") {
+                    let (t, sql) = if tok.dm {
+                        let idx = ddl::dm_index(&mut tok)?;
+                        let mut target = idx.on().clone();
+                        target.schema.clone_from(&p.database);
+                        let sql = idx.sql(&target)?;
+                        (target, sql)
+                    } else if pg {
+                        ddl::index(&mut tok, plan.table.as_ref())?
+                    } else {
+                        return Err(SQL);
+                    };
                     if !created.contains(&(t.schema, t.name)) {
                         return Err(SQL);
                     }
                     exec(link, sql).await?;
                     continue;
-                }
-                if !pg {
-                    tok.require("TABLE")?;
                 }
                 let t = tok.table(p, plan)?;
                 let schema = ddl::parse(&mut tok)?;
@@ -760,7 +856,7 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
                 current = Some((t.clone(), columns(link, &t, pg, false).await?));
             }
             let (_, cols) = current.as_ref().ok_or(SQL)?;
-            let names = insert_fields(&mut tok, cols)?;
+            let (names, _) = insert_fields(&mut tok, cols)?;
             loop {
                 let row = next_row(&mut tok, &names)?;
                 cooperate(&mut budget).await;
@@ -797,6 +893,20 @@ fn exact_timestamp_and_vector_literals_stay_restricted() -> Result<()> {
         generated: false,
     };
     let time = [field("datetime")];
+    let stamp = [field("timestamp")];
+    let utc = "INSERT INTO t(v) VALUES(FROM_UNIXTIME(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', '2026-02-01 02:03:04.123456') * 0.000001))";
+    assert_eq!(
+        parse_rows(utc, "mysql", &stamp)?[0]["v"].as_deref(),
+        Some("2026-02-01 02:03:04.123456")
+    );
+    for bad in [
+        utc.replace("0.000001", "1"),
+        utc.replace("1970", "1971"),
+        utc.replace("2026", "' + NOW() + '"),
+    ] {
+        assert!(parse_rows(&bad, "mysql", &stamp).is_err());
+    }
+    assert!(parse_rows(utc, "mysql", &time).is_err());
     let sql = r#"INSERT INTO T("v") VALUES(TO_TIMESTAMP('2024-01-01 12:00:00.123456789','YYYY-MM-DD HH24:MI:SS.FF9'))"#;
     assert_eq!(
         parse_rows(sql, "dm", &time)?[0]["v"].as_deref(),

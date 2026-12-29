@@ -416,8 +416,34 @@ impl Profile {
             .find(|svc| svc.id == self.driver)
             .map_or("?", |s| s.label)
     }
+    /// Use the saved transport exactly as configured. Never change a TLS
+    /// connection to plaintext after a failed handshake. Docker without TLS
+    /// means the fixed local named pipe, never an unauthenticated TCP endpoint.
+    pub fn mcp_endpoint(&self) -> bool {
+        self.mcp_access
+            && match self.driver.as_str() {
+                "ssh" => self.tls,
+                "docker" => self.tls || (self.host == "localhost" && self.port == 2376),
+                "mysql" | "postgres" | "dm" | "redis" | "mqtt" | "kafka" | "rocketmq"
+                | "rabbitmq" => true,
+                _ => false,
+            }
+    }
+    pub fn mcp_unencrypted(&self) -> bool {
+        self.mcp_endpoint() && !self.tls && self.driver != "docker"
+    }
     pub fn mcp_protected(&self) -> bool {
         self.protect || self.mcp_read_only
+    }
+
+    /// MySQL has no implicit catalogue. PostgreSQL uses the adapter's
+    /// maintenance database and DM resolves the login schema after approval.
+    pub(crate) fn has_mcp_sql_scope(&self) -> bool {
+        match self.driver.as_str() {
+            "postgres" | "dm" if self.database.is_empty() => true,
+            "mysql" | "postgres" | "dm" => !self.database.trim().is_empty(),
+            _ => false,
+        }
     }
 
     pub fn queue(&self) -> bool {

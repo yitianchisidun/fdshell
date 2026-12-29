@@ -47,6 +47,7 @@ const COMMANDS: &[&str] = &[
     "fdshell_ssh_exec(…)",
     "fdshell_sql_inspect(databases)",
     "fdshell_sql_inspect(time)",
+    "fdshell_sql_inspect(loaded_databases)",
     "fdshell_redis_inspect(PING)",
     "fdshell_redis_inspect(DBSIZE)",
     "fdshell_release_access()",

@@ -283,7 +283,7 @@ impl Desktop {
                         s,
                         Task::start(&self.runtime, ctx, crate::catalog::CLOSED, async move {
                             tokio::time::timeout(
-                                Duration::from_secs(15),
+                                crate::catalog::metadata_timeout(&target, 15),
                                 db::list(&target, &schema),
                             )
                             .await
@@ -294,7 +294,7 @@ impl Desktop {
                 return;
             }
             Command::Copy(o) => {
-                self.studio.objects.copy = Some(read_task(self, ctx, p, o));
+                self.studio.objects.copy = Some(read_task(&self.runtime, ctx, p, o));
                 return;
             }
             Command::New(t) | Command::Duplicate(t) => (t, true, false),
@@ -336,7 +336,7 @@ impl Desktop {
         let Ok(k) = self.queries.insert(doc) else {
             return;
         };
-        let read = (!new || duplicate).then(|| read_task(self, ctx, p.clone(), o.clone()));
+        let read = (!new || duplicate).then(|| read_task(&self.runtime, ctx, p.clone(), o.clone()));
         let mut editor = Editor::new(p, o, read, delete);
         editor.show_rows = data;
         if duplicate {
@@ -407,10 +407,18 @@ impl Desktop {
         }
     }
 }
-fn read_task(app: &Desktop, ctx: &Context, p: Profile, o: Object) -> Task<String> {
-    Task::start(&app.runtime, ctx, crate::catalog::CLOSED, async move {
-        tokio::time::timeout(Duration::from_secs(15), db::definition(&p, &o))
-            .await
-            .map_err(|_| crate::catalog::CLOSED)?
+fn read_task(
+    runtime: &tokio::runtime::Runtime,
+    ctx: &Context,
+    p: Profile,
+    o: Object,
+) -> Task<String> {
+    Task::start(runtime, ctx, crate::catalog::CLOSED, async move {
+        tokio::time::timeout(
+            crate::catalog::metadata_timeout(&p, 15),
+            db::definition(&p, &o),
+        )
+        .await
+        .map_err(|_| crate::catalog::TIMEOUT)?
     })
 }

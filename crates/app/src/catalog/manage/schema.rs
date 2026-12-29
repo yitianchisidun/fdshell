@@ -2,6 +2,7 @@
 use super::*;
 mod dm_objects;
 pub use dm_objects::DM_RULES;
+pub(in crate::catalog) use dm_objects::dm_definition;
 
 mod column_types;
 pub use column_types::{dm_types, integer, parameters, serial, types};
@@ -348,6 +349,7 @@ pub struct Snapshot {
     pub fields: Vec<Field>,
     pub rows: Vec<(String, String, String)>,
     pub ddl: String,
+    pub ddl_error: Option<&'static str>,
 }
 pub(crate) async fn definition(link: &mut Link, t: &Table) -> Result<String> {
     super::super::edit::actions::definition(link, t).await
@@ -359,10 +361,16 @@ pub async fn snapshot(p: &Profile, t: &Table) -> Result<Snapshot> {
     let mut link = connect(p, false).await?;
     let fields = fields(&mut link, t).await?;
     let rows = metadata(&mut link, t).await?;
-    let ddl = super::super::edit::actions::definition(&mut link, t)
-        .await
-        .unwrap_or_default();
-    Ok(Snapshot { fields, rows, ddl })
+    let (ddl, ddl_error) = match definition(&mut link, t).await {
+        Ok(ddl) => (ddl, None),
+        Err(err) => (String::new(), Some(err)),
+    };
+    Ok(Snapshot {
+        fields,
+        rows,
+        ddl,
+        ddl_error,
+    })
 }
 pub(crate) async fn metadata(link: &mut Link, t: &Table) -> Result<Vec<(String, String, String)>> {
     match link{Link::Dm(c)=>return dm_objects::metadata(c,t).await,
@@ -374,7 +382,7 @@ pub(crate) async fn metadata(link: &mut Link, t: &Table) -> Result<Vec<(String, 
  "#).bind(&t.name).bind(&t.name).bind(&t.name).bind(&t.name).fetch_all(c).await,
  Link::Pg(c)=>sqlx::query_as(r#"
  WITH rel AS (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2)
- SELECT '0'::text,a.attname::text,concat_ws('  ·  ',format_type(a.atttypid,a.atttypmod),CASE WHEN a.attidentity<>'' THEN 'IDENTITY' END,CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisprimary AND a.attnum=ANY(i.indkey)) THEN 'PK' END,pg_get_expr(d.adbin,d.adrelid),col_description(a.attrelid,a.attnum))
+ SELECT '0'::text,a.attname::text,concat_ws('  ·  ',format_type(a.atttypid,a.atttypmod)||repeat('[]',greatest(0,a.attndims-1)),CASE WHEN a.attidentity<>'' THEN 'IDENTITY' END,CASE WHEN EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid=a.attrelid AND i.indisprimary AND a.attnum=ANY(i.indkey)) THEN 'PK' END,pg_get_expr(d.adbin,d.adrelid),col_description(a.attrelid,a.attnum))
  FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE a.attrelid=(SELECT oid FROM rel) AND a.attnum>0 AND NOT a.attisdropped
  UNION ALL SELECT '1',indexname::text,indexdef FROM pg_indexes WHERE schemaname=$1 AND tablename=$2
  UNION ALL SELECT '2',conname::text,pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid=(SELECT oid FROM rel) AND contype='f'
@@ -382,7 +390,7 @@ pub(crate) async fn metadata(link: &mut Link, t: &Table) -> Result<Vec<(String, 
  "#).bind(&t.schema).bind(&t.name).fetch_all(c).await,
  }.map_err(|e|catalog_error(&e))
 }
-fn dm_literal(v: &str) -> Result<String> {
+pub(super) fn dm_literal(v: &str) -> Result<String> {
     if v.contains('\0') {
         return Err(INVALID);
     }

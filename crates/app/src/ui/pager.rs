@@ -1,6 +1,5 @@
 //! Shared numeric paging. The UI is one-based, backend requests are zero-based.
 //! An estimate is never used to reject a page. Opaque remote cursors are not page numbers.
-use super::controls::{Role, action_width};
 use super::{Ui, egui, localize as l, theme};
 use crate::catalog::paging::MAX_INDEX;
 
@@ -88,8 +87,6 @@ pub(super) fn cached(
     select(ui, current, total, false, Some(range)).page
 }
 
-const WIDTH: f32 = 216.;
-
 fn select(
     ui: &mut Ui,
     current: usize,
@@ -103,83 +100,116 @@ fn select(
         ui.caption(total.label(current));
         return result;
     }
-    let anchor = ui
-        .add(super::plain(total.label(current)))
-        .on_hover_text(l("跳转到页"));
-    let id = anchor.id.with(("page", current));
-    let width = WIDTH;
-    theme::anchored_panel(ui, egui::Popup::menu(&anchor), anchor.rect, width).show(|ui| {
-        let mut value = if anchor.clicked() {
-            String::new()
-        } else {
-            ui.data_mut(|d| d.remove_temp::<String>(id))
-                .unwrap_or_default()
-        };
-        theme::panel_body(ui, width);
-        ui.label(super::bold(l("跳转到页"), theme::BODY));
-        theme::control_row(ui, |ui| {
-            // Allocate the complete editor, including its internal margins,
-            // after reserving the actual translated label and button padding.
-            let go = l("跳转");
-            let field = ui.available_width()
-                - ui.spacing().item_spacing.x
-                - action_width(ui, go, Role::Primary);
-            let input = ui.add_sized(
-                [field, theme::CONTROL],
-                theme::entry(
-                    theme::line_edit(&mut value)
-                        // Keep one excess digit so a long paste cannot jump to its prefix.
-                        .char_limit(11)
-                        .hint_text((current + 1).to_string()),
-                ),
-            );
-            if anchor.clicked() || ui.is_sizing_pass() {
-                input.request_focus();
+    let id = ui.id().with(("page", ui.next_auto_id(), current));
+    let mut value = ui
+        .data_mut(|d| d.remove_temp::<String>(id))
+        .unwrap_or_else(|| (current + 1).to_string());
+    let parse = |text: &str| {
+        total
+            .index(text)
+            .filter(|n| range.as_ref().is_none_or(|r| r.contains(n)))
+    };
+    let suffix = match total {
+        Total::Exact(n) => format!("/ {n}"),
+        Total::Estimate(n) => format!("/ ≈{n}"),
+        Total::AtLeast(n) => format!("/ ≥{n}"),
+    };
+    let colors = theme::colors(ui);
+    let clickable = allow_count && !matches!(total, Total::Exact(_));
+    let font = egui::FontId::proportional(theme::BODY);
+    let width = ui
+        .painter()
+        .layout_no_wrap(suffix.clone(), font.clone(), colors.muted)
+        .size()
+        .x
+        .ceil();
+    let digits = suffix
+        .chars()
+        .filter(char::is_ascii_digit)
+        .count()
+        .max((current + 1).to_string().len())
+        .max(value.len().min(10));
+    let field = (digits as f32 * 9. + 16.).max(40.);
+    let h = 26.;
+    ui.allocate_ui_with_layout(
+        egui::vec2(field + 5. + width, h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.spacing_mut().interact_size.y = h;
+            let invalid = parse(&value).is_none();
+            let mut input = theme::entry(
+                theme::line_edit(&mut value)
+                    .id(id)
+                    .font(font.clone())
+                    .horizontal_align(egui::Align::Center)
+                    .margin(egui::Margin::symmetric(5, 1))
+                    .desired_width(field - 10.)
+                    .min_size(egui::vec2(field, h))
+                    // Preserve one overflow digit to reject truncated pastes.
+                    .char_limit(11)
+                    .text_color_opt(invalid.then_some(ui.visuals().error_fg_color)),
+            )
+            .show(ui);
+            let hit = input.response;
+            if hit.gained_focus() || hit.clicked() {
+                input
+                    .state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(value.chars().count()),
+                    )));
+                input.state.store(ui.ctx(), id);
             }
-            let target = total
-                .index(&value)
-                .filter(|n| *n != current && range.as_ref().is_none_or(|r| r.contains(n)));
-            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui
-                .add_enabled_ui(target.is_some(), |ui| super::primary(ui, go))
-                .inner
-                || enter
-            {
-                if let Some(index) = target {
-                    result.page = Some(index);
-                    ui.close();
+            // Single-line editors surrender focus on Enter. Never navigate on
+            // blur (for instance, when a user presses an adjacent arrow).
+            if hit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if let Some(n) = parse(&value) {
+                    result.page = (n != current).then_some(n);
                 } else {
-                    input.request_focus();
+                    hit.request_focus();
                 }
             }
-        });
-        if let Some(range) = range {
-            ui.weak(format!(
-                "{} {}–{}",
-                l("已加载页"),
-                range.start() + 1,
-                range.end() + 1
-            ));
-        } else if !matches!(total, Total::Exact(_)) {
-            ui.weak(l(if matches!(total, Total::Estimate(_)) {
-                "总页数为估算值"
+            if hit.has_focus() {
+                ui.data_mut(|d| d.insert_temp(id, value));
+            }
+            if let Some(r) = &range {
+                hit.on_hover_text(format!(
+                    "{} {}–{}",
+                    l("已加载页"),
+                    r.start() + 1,
+                    r.end() + 1
+                ));
             } else {
-                "已知的最少页数"
-            }));
-        }
-        if allow_count
-            && ui
-                .add_sized(
-                    [ui.available_width(), theme::CONTROL],
-                    super::plain(l("统计精确总数")).tint(theme::colors(ui).side),
-                )
-                .clicked()
-        {
-            result.count = true;
-            ui.close();
-        }
-        ui.data_mut(|d| d.insert_temp(id, value));
-    });
+                hit.on_hover_text(l("跳转到页"));
+            }
+            let label = egui::RichText::new(suffix).font(font).color(if clickable {
+                ui.visuals().hyperlink_color
+            } else {
+                colors.muted
+            });
+            let total_hit = ui.add(egui::Label::new(label).selectable(false).extend().sense(
+                if clickable {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            ));
+            if clickable {
+                result.count = total_hit
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(l("统计精确总数"))
+                    .clicked();
+            } else if !matches!(total, Total::Exact(_)) {
+                total_hit.on_hover_text(l(if matches!(total, Total::Estimate(_)) {
+                    "总页数为估算值"
+                } else {
+                    "已知的最少页数"
+                }));
+            }
+        },
+    );
     result
 }
 
@@ -217,35 +247,22 @@ fn pages_do_not_treat_estimates_as_bounds() {
 }
 
 #[test]
-fn accepts_page_number_by_enter_and_click() -> Result<(), Box<dyn std::error::Error>> {
+fn selects_current_page_inline_and_only_commits_on_enter() -> Result<(), Box<dyn std::error::Error>>
+{
     use super::ops_lab::{click, frame, scene};
-    for enter in [false, true] {
+    for key in [egui::Key::Escape, egui::Key::Enter] {
         let ctx = scene();
         let mut result = None;
         let mut draw = |ui: &mut Ui| {
-            if let Some(n) = jump(ui, 0, Total::known(17), false).page {
+            if let Some(n) = jump(ui, 1, Total::known(17), false).page {
                 result = Some(n);
             }
         };
-        click(&ctx, "1 / 17", &mut draw)?;
-        frame(&ctx, vec![], &mut draw);
+        click(&ctx, "2", &mut draw)?;
+        assert!(!egui::Popup::is_any_open(&ctx));
         frame(&ctx, vec![egui::Event::Text("13".into())], &mut draw);
-        if enter {
-            frame(
-                &ctx,
-                vec![egui::Event::Key {
-                    key: egui::Key::Enter,
-                    physical_key: None,
-                    pressed: true,
-                    repeat: false,
-                    modifiers: Default::default(),
-                }],
-                &mut draw,
-            );
-        } else {
-            click(&ctx, l("跳转"), &mut draw)?;
-        }
-        assert_eq!(result, Some(12), "enter {enter}");
+        frame(&ctx, vec![layout::press(key)], &mut draw);
+        assert_eq!(result, (key == egui::Key::Enter).then_some(12));
     }
     Ok(())
 }

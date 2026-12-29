@@ -1,4 +1,4 @@
-//! Exercise the real popup, including menu padding, font fallback and DPI rounding.
+//! Exercise the inline editor, including RTL footers, font fallback and DPI rounding.
 use super::*;
 use crate::locale::Language;
 use egui::{Event, Rect, vec2};
@@ -37,8 +37,8 @@ fn exercise(
         let out = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.add_space(188.);
-                ui.horizontal(|ui| {
-                    ui.add_space(192.);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.);
                     if matches!(total, Total::AtLeast(_)) {
                         cached(ui, 8, 5..=15, true);
                     } else {
@@ -61,35 +61,17 @@ fn exercise(
                 .ok_or_else(|| format!("missing {label} at {scale}x"))
         };
         if step == 1 {
-            pos = text(&total.label(8))?.center();
+            pos = text("9")?.center();
         }
         if step == 19 {
-            let title = text(l("跳转到页"))?;
             let field = text("13")?;
-            let action = text(l("跳转"))?;
-            let px = 1.5 / scale;
+            let suffix = text(&total.label(8)[2..])?;
             assert!(
-                (action.center().y - field.center().y).abs() <= px,
-                "{field:?} {action:?} {scale}"
+                (field.center().y - suffix.center().y).abs() <= 1.5 / scale,
+                "{field:?} {suffix:?} {scale}"
             );
-            assert!(
-                (field.left() - title.left() - 9.).abs() <= px,
-                "{field:?} {title:?} {scale}"
-            );
-            assert!(
-                (action.right() + 16. - title.left() - WIDTH).abs() <= px,
-                "{action:?} {title:?} {scale}"
-            );
-            assert!(field.center().y - title.bottom() >= 22.);
-            assert!(action.right() + 16. < ctx.content_rect().right());
-            if matches!(total, Total::Estimate(_)) {
-                let count = text(l("统计精确总数"))?;
-                assert!(
-                    (count.center().x - title.left() - WIDTH / 2.).abs() <= px,
-                    "{title:?} {count:?} {scale}"
-                );
-                assert!(count.top() > text(l("总页数为估算值"))?.bottom());
-            }
+            assert!(field.right() < suffix.left() && suffix.right() < ctx.content_rect().right());
+            assert!(!egui::Popup::is_any_open(ctx));
         }
         capture(&out, step == 19)?;
     }
@@ -100,9 +82,8 @@ fn exercise(
 fn jump_rows_align_at_display_scale() -> Check {
     for lang in Language::ALL.into_iter().skip(1) {
         lang.activate();
-        let ctx = super::super::ops_lab::scene();
         for scale in [1., 1.25, 1.5, 1.75, 2.] {
-            egui::Popup::close_all(&ctx);
+            let ctx = super::super::ops_lab::scene();
             exercise(&ctx, Total::Estimate(300), scale, |_, _| Ok(()))?;
         }
     }
@@ -111,8 +92,8 @@ fn jump_rows_align_at_display_scale() -> Check {
 }
 
 #[test]
-#[ignore = "GPU popup captures, FDSHELL_SQL_UI_DIR"]
-fn jump_panel_capture() -> Check {
+#[ignore = "GPU inline pager captures, FDSHELL_SQL_UI_DIR"]
+fn inline_pager_capture() -> Check {
     let folder = std::path::PathBuf::from(std::env::var("FDSHELL_SQL_UI_DIR")?);
     let rt = tokio::runtime::Builder::new_current_thread().build()?;
     for (name, total, scheme, scale, glass, lang) in [
@@ -174,15 +155,25 @@ fn long_paste_never_seeks_to_prefix_and_count_is_independent() -> Check {
         assert_eq!(result.page, None);
         count |= result.count;
     };
-    click(&ctx, "1 / ≈200", &mut draw)?;
+    click(&ctx, "1", &mut draw)?;
     frame(&ctx, vec![], &mut draw);
     frame(
         &ctx,
         vec![egui::Event::Paste("12345678901".into())],
         &mut draw,
     );
-    click(&ctx, l("跳转"), &mut draw)?;
-    click(&ctx, l("统计精确总数"), &mut draw)?;
+    frame(&ctx, vec![press(egui::Key::Enter)], &mut draw);
+    click(&ctx, "/ ≈200", &mut draw)?;
     assert!(count);
     Ok(())
+}
+
+pub(super) fn press(key: egui::Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }
 }

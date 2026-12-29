@@ -9,8 +9,7 @@ type R<T> = Result<T, &'static str>;
 const LARGE: &str = "RESULT_TOO_LARGE: narrow the search or request fewer properties.";
 fn scoped(p: &Profile, schema: &str) -> bool {
     !p.database.trim().is_empty()
-        && p.tls
-        && p.mcp_access
+        && p.mcp_endpoint()
         && !schema.trim().is_empty()
         && (p.driver == "postgres" || schema == p.database)
 }
@@ -47,14 +46,14 @@ fn chunk(rows: Vec<Value>, page: usize, more: bool) -> R<String> {
     }
     Ok(res)
 }
-pub(super) async fn catalogue(p: &Profile, secret: &str, line: &str) -> R<String> {
+pub(super) async fn catalogue(p: &mut Profile, secret: &str, line: &str) -> R<String> {
     let a = Kind::SqlCatalog.parse(line).ok_or(INVALID)?;
     let (action, s, t) = (get(&a, "action")?, get(&a, "schema")?, get(&a, "table")?);
     let page = get(&a, "page")?.parse::<usize>().map_err(|_| INVALID)?;
+    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
     if !scoped(p, if s.is_empty() { &p.database } else { s }) {
         return Err(INVALID);
     }
-    let mut link = ReadLease::sql(p, secret).await.map_err(|_| FAILED)?;
     let result = if action == "tables" {
         // Stable subpages inside each catalog page. No metadata call per table.
         let n = 10;
@@ -123,7 +122,7 @@ fn columns(p: &Profile, s: &str, t: &str, raw: &str) -> R<Vec<schema::Column>> {
     }).collect()
 }
 
-pub(super) async fn manage(p: &Profile, secret: &str, line: &str) -> R<String> {
+pub(super) async fn manage(p: &mut Profile, secret: &str, line: &str) -> R<String> {
     let a = Kind::SqlManage.parse(line).ok_or(INVALID)?;
     let arg = |k| get(&a, k);
     let (action, s, t, field, new, raw, confirm) = (
@@ -137,7 +136,6 @@ pub(super) async fn manage(p: &Profile, secret: &str, line: &str) -> R<String> {
     );
     let namespace = matches!(action, "createSchema" | "renameSchema");
     let target = if namespace { s } else { t };
-    check(p, s, target)?;
     if p.mcp_protected()
         || (!confirm.is_empty() && confirm != target)
         || (namespace && (p.driver != "postgres" || !t.is_empty()))
@@ -153,10 +151,11 @@ pub(super) async fn manage(p: &Profile, secret: &str, line: &str) -> R<String> {
     {
         return Err(INVALID);
     }
+    let mut link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
+    check(p, s, target)?;
     if !new.is_empty() {
         check(p, s, new)?
     }
-    let mut link = adapter::sql_link(p, secret).await.map_err(|_| FAILED)?;
     let plan = match action {
         "createSchema" | "renameSchema" => {
             let mut plan = Plan::new(
@@ -240,15 +239,15 @@ pub(super) async fn manage(p: &Profile, secret: &str, line: &str) -> R<String> {
     Ok("APPLIED 1".into())
 }
 
-pub(super) async fn insert(p: &Profile, secret: &str, line: &str) -> R<String> {
+pub(super) async fn insert(p: &mut Profile, secret: &str, line: &str) -> R<String> {
     let a = Kind::SqlInsert.parse(line).ok_or(INVALID)?;
     let (sql, confirm) = (get(&a, "sql")?, get(&a, "confirmTable")?);
+    let link = ReadLease::table_sql(p, secret).await.map_err(|_| FAILED)?;
     let t = transfer::insert_target(p, sql).map_err(|_| INVALID)?;
     check(p, &t.schema, &t.name)?;
     if p.mcp_protected() || (!confirm.is_empty() && confirm != t.name) {
         return Err(INVALID);
     }
-    let link = adapter::sql_link(p, secret).await.map_err(|_| FAILED)?;
     let preview = confirm.is_empty();
     let n = transfer::checked_insert(p, link, sql, preview)
         .await

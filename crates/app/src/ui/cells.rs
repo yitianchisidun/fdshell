@@ -43,6 +43,40 @@ pub(super) fn header(ui: &Ui, rect: Rect, text: &str, ink: Color32, right: bool)
         right,
     )
 }
+pub(super) fn column_detail(ui: &Ui, rect: Rect, ty: &str, comment: &str) {
+    if rect.width() < 24. || !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = super::theme::colors(ui);
+    let mut job = egui::text::LayoutJob::default();
+    for (text, font_id, color, gap) in [
+        (ty, FontId::monospace(11.5), p.blue, 0.),
+        (comment, FontId::proportional(11.5), p.muted, 7.),
+    ] {
+        if !text.is_empty() {
+            let line = text
+                .chars()
+                .take(192)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect::<String>();
+            job.append(
+                &line,
+                gap,
+                egui::TextFormat {
+                    font_id,
+                    color,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    job.wrap.max_rows = 1;
+    job.wrap.max_width = rect.width() - 20.;
+    job.wrap.break_anywhere = true;
+    let label = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    place(ui, rect, label, p.ink, false);
+}
+
 type Label = std::sync::Arc<egui::Galley>;
 
 // Only borrow visible, unchanged values within one grid pass. Repeated

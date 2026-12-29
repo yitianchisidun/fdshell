@@ -542,7 +542,7 @@ impl Workspace {
                 },
             );
         }
-        if picked && !p.protect {
+        if matches!(picked, feed::Change::Selected) && !p.protect {
             self.follow_record();
         }
         if let Some(export) = file {
@@ -770,8 +770,13 @@ impl Workspace {
 }
 
 impl History {
-    pub(super) fn list(&mut self, ui: &mut Ui, height: f32) -> bool {
+    pub(super) fn list(&mut self, ui: &mut Ui, height: f32) -> feed::Change {
         let mut select = None;
+        let mut remove = None;
+        // Keep the row under the pointer while a stream continues to receive.
+        // A menu belongs to one sequence, never the next occupant of its slot.
+        let previous_menu = self.menu_row.take();
+        let hold = previous_menu.is_some() || ui.input(|i| i.pointer.secondary_down());
         let metrics = feed::Metrics::new(ui);
         let gap = ui.spacing().item_spacing.y;
         self.layout_rows(&metrics, gap);
@@ -784,8 +789,9 @@ impl History {
             &self.rows,
             &self.layout,
             bottom,
-            std::mem::take(&mut self.reveal_latest),
-            self.paused.is_none()
+            !hold && std::mem::take(&mut self.reveal_latest),
+            !hold
+                && self.paused.is_none()
                 && self.selected.is_none()
                 && !ui.input(|i| {
                     i.pointer.primary_down()
@@ -821,14 +827,23 @@ impl History {
                 for &i in &indices[start..end] {
                     let r = &self.rows[i];
                     let m = &r.msg;
-                    let selected = self.selected == Some(r.seq);
+                    let selected = self.selected == Some(r.seq) || previous_menu == Some(r.seq);
                     let (hit, _) = r.row(
                         ui,
                         selected,
                         &metrics,
                         self.find.as_deref().filter(|f| f.record == r.seq),
                     );
-                    if hit.clicked() {
+                    if hit.secondary_clicked() || previous_menu == Some(r.seq) {
+                        hit.context_menu(|ui| {
+                            if r.menu(ui) {
+                                remove = Some(r.seq);
+                            }
+                        });
+                        if hit.context_menu_opened() {
+                            self.menu_row = Some(r.seq);
+                        }
+                    } else if hit.clicked() {
                         select = Some((
                             r.seq,
                             if !r.preview.binary && std::str::from_utf8(&m.body).is_ok() {
@@ -850,11 +865,17 @@ impl History {
             target,
             bottom,
         );
+        if let Some(seq) = remove {
+            self.remove_local(seq);
+            ui.ctx().request_repaint();
+            return feed::Change::Removed(seq);
+        }
         if let Some((seq, mode)) = select {
             self.find = None;
             self.select(seq, mode);
+            return feed::Change::Selected;
         }
-        select.is_some()
+        feed::Change::None
     }
     fn detail(
         &mut self,

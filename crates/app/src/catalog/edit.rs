@@ -834,6 +834,9 @@ impl Browser {
             self.matches = Default::default();
         }
         self.editor = None;
+        if let Some(slot) = self.slot() {
+            self.totals.remove(&slot);
+        }
         true
     }
 }

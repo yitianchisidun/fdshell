@@ -1,7 +1,11 @@
 //! Streaming SQL transfer. File contents are parsed before use, never dispatched as scripts.
 #[cfg(test)]
 mod bulk;
+#[cfg(test)]
+mod data_roundtrip;
 mod ddl;
+mod dm_export_ddl;
+mod native;
 pub(in crate::catalog) mod precision;
 pub(super) use precision::pg_scale;
 mod pg_export;
@@ -95,11 +99,11 @@ async fn exec(link: &mut Link, sql: String) -> Result<u64> {
     }
     .map_err(failure)
 }
-// Explicit identity values do not advance a PostgreSQL sequence. Only touch
-// sequences owned by columns of the target, and never move one backwards.
-async fn advance_sequences(link: &mut Link, t: &Table) -> Result<()> {
-    let Link::Pg(c) = link else { return Ok(()) };
-    let owned:Vec<(String,String,String,i64)>=sqlx::query_as(r#"
+async fn owned_sequences(
+    c: &mut sqlx::PgConnection,
+    t: &Table,
+) -> Result<Vec<(String, String, String, i64)>> {
+    sqlx::query_as(r#"
         SELECT a.attname::text, ns.nspname::text, s.relname::text, seq.seqincrement
         FROM pg_catalog.pg_class tab
         JOIN pg_catalog.pg_namespace n ON n.oid=tab.relnamespace
@@ -109,7 +113,14 @@ async fn advance_sequences(link: &mut Link, t: &Table) -> Result<()> {
         JOIN pg_catalog.pg_class s ON d.objid=s.oid AND s.relkind='S'
         JOIN pg_catalog.pg_namespace ns ON ns.oid=s.relnamespace
         JOIN pg_catalog.pg_sequence seq ON seq.seqrelid=s.oid
-        WHERE n.nspname=$1 AND tab.relname=$2"#).bind(&t.schema).bind(&t.name).fetch_all(&mut *c).await.map_err(failure)?;
+WHERE n.nspname=$1 AND tab.relname=$2 ORDER BY a.attnum"#).bind(&t.schema).bind(&t.name).fetch_all(c).await.map_err(failure)
+}
+
+// Explicit identity values do not advance a PostgreSQL sequence. Only touch
+// sequences owned by columns of the target, and never move one backwards.
+async fn advance_sequences(link: &mut Link, t: &Table) -> Result<()> {
+    let Link::Pg(c) = link else { return Ok(()) };
+    let owned = owned_sequences(c, t).await?;
     if !owned.is_empty() {
         let table = source(t, true)?;
         sqlx::query(AssertSqlSafe(format!(
@@ -226,18 +237,6 @@ impl Batch {
         Ok(done)
     }
 }
-// A portable export must be accepted by our restricted importer. A raw
-// database-native export stays available as a separate, explicit option.
-async fn definition_for_import(link: &mut Link, t: &Table) -> Result<String> {
-    if let Link::Pg(c) = link {
-        let custom:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 AND is_identity='YES' AND (identity_start<>'1' OR identity_increment<>'1' OR identity_minimum<>'1' OR identity_cycle='YES' OR identity_maximum<>CASE data_type WHEN 'smallint' THEN '32767' WHEN 'integer' THEN '2147483647' ELSE '9223372036854775807' END))")
-            .bind(&t.schema).bind(&t.name).fetch_one(c).await.map_err(failure)?;
-        if custom {
-            return Err("自定义自增序列无法无损回导，请使用原生备份工具。");
-        }
-    }
-    crate::catalog::edit::actions::definition(link, t).await
-}
 async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
     let path = plan.path.as_ref().ok_or(FILE)?;
     if !path
@@ -254,11 +253,15 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
     let mut writer = BufWriter::with_capacity(128 * 1024, file);
     let pg = matches!(link, Link::Pg(_));
     let mut count = 0;
+    let mut deferred = String::new();
     if !plan.json && plan.mode != 1 {
+        if plan.native_ddl {
+            native::start(link, tables, &mut writer).await?;
+        }
         let mut incompatible = false;
         for t in tables {
-            let ddl = match definition_for_import(link, t).await {
-                Ok(ddl) => ddl,
+            let (ddl, late) = match native::definition(link, t, plan.native_ddl).await {
+                Ok(parts) => parts,
                 Err(e) => {
                     plan.progress
                         .lock()
@@ -280,6 +283,13 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
                     .push((t.label(!pg), "检查失败"));
                 incompatible = true;
                 continue;
+            }
+            if !late.is_empty() {
+                if deferred.len() + late.len() > SIZE as usize {
+                    return Err("表结构过大。");
+                }
+                deferred.push_str(late.trim_end_matches(';'));
+                deferred.push_str(";\n");
             }
             writer
                 .write_all(format!("{};\n", ddl.trim_end_matches(';')).as_bytes())
@@ -311,7 +321,18 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
         let extra = if pg { " OVERRIDING SYSTEM VALUE" } else { "" };
         let start = format!("INSERT INTO {dest} ({}){extra} VALUES (", names.join(", "));
         count += write_table(&mut writer, t, link, plan, &cols, pg, &start).await?;
+        if plan.native_ddl
+            && plan.mode == 2
+            && !plan.json
+            && let Link::Pg(c) = link
+        {
+            pg_export::sequences(c, t, &mut writer).await?;
+        }
     }
+    writer
+        .write_all(deferred.as_bytes())
+        .await
+        .map_err(|_| FILE)?;
     writer.flush().await.map_err(|_| FILE)?;
     writer.get_ref().sync_all().await.map_err(|_| FILE)?;
     drop(writer);
