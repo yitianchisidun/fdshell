@@ -19,6 +19,7 @@ pub(crate) type Rows = Vec<(u64, Entry)>;
 pub(crate) type Batch = (Rows, usize);
 pub(crate) type Reply = mpsc::Receiver<Option<Batch>>;
 pub(crate) const PAGE: usize = 50;
+const MAX_SAVES: usize = 16;
 
 // A seek is relative to the first visible event. New arrivals above that
 // boundary must not move older rows while the user reads previous pages.
@@ -56,6 +57,30 @@ enum Job {
     Detail(u64, mpsc::Sender<Option<String>>),
     Delete(Option<u64>, mpsc::Sender<Option<Batch>>),
 }
+
+// Pull the next job only after inserting the preceding one. This includes
+// writes that arrived during insertion, without waiting or crossing a read
+// or delete. Acknowledgements stay with the transaction until COMMIT.
+fn queued_saves<'a>(
+    rx: &'a mpsc::Receiver<Job>,
+    pending: &'a mut Option<Job>,
+    replies: &'a mut Vec<Ack>,
+) -> impl Iterator<Item = Entry> + 'a {
+    rx.try_iter()
+        .take(MAX_SAVES - 1)
+        .map_while(|job| match job {
+            Job::Save(entries, reply) => {
+                replies.extend(reply);
+                Some(entries)
+            }
+            other => {
+                *pending = Some(other);
+                None
+            }
+        })
+        .flatten()
+}
+
 #[derive(Clone)]
 pub(crate) struct Journal {
     #[cfg(test)]
@@ -100,28 +125,14 @@ impl Journal {
                 }
                 ctx.request_repaint();
                 let mut pending = None;
-                let mut replies = Vec::with_capacity(16);
+                let mut replies = Vec::with_capacity(MAX_SAVES);
                 while let Some(job) = pending.take().or_else(|| rx.recv().ok()) {
                     let saving = matches!(job, Job::Save(..));
                     let ok = match job {
-                        Job::Save(mut entries, reply) => {
-                            // Coalesce only consecutive, already waiting writes. Never
-                            // add a delay, or overtake a page, detail or delete request.
+                        Job::Save(entries, reply) => {
                             replies.extend(reply);
-                            for _ in 1..16 {
-                                match rx.try_recv() {
-                                    Ok(Job::Save(more, ack)) => {
-                                        entries.extend(more);
-                                        replies.extend(ack);
-                                    }
-                                    Ok(other) => {
-                                        pending = Some(other);
-                                        break;
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                            let ok = db.append_batch(&entries).is_ok();
+                            let more = queued_saves(&rx, &mut pending, &mut replies);
+                            let ok = db.append_batch(entries.into_iter().chain(more)).is_ok();
                             if ok {
                                 revision.fetch_add(1, Ordering::Release);
                             }
@@ -224,5 +235,56 @@ impl Journal {
         let (tx, rx) = mpsc::channel();
         self.send(Job::Save(entries, Some(Ack::Shutdown(tx))))
             && tokio::task::block_in_place(|| rx.recv_timeout(Duration::from_secs(4)) == Ok(true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_arriving_during_insert_respect_order_and_batch_limit() {
+        let (tx, rx) = mpsc::channel();
+        let (ack, result) = mpsc::channel();
+        let save = |target| {
+            let event = Entry {
+                at: std::time::SystemTime::now(),
+                client: "Codex #1".into(),
+                target: Some(target),
+                service: "Redis",
+                action: "执行完成",
+                command: Some("fdshell_redis_get(…)"),
+                ok: true,
+                detail: None,
+            };
+            assert!(
+                tx.send(Job::Save([event].into(), Some(Ack::Shutdown(ack.clone()))))
+                    .is_ok()
+            );
+        };
+        let mut pending = None;
+        let mut replies = Vec::new();
+        {
+            let mut entries = queued_saves(&rx, &mut pending, &mut replies);
+            save(1);
+            assert_eq!(entries.next().and_then(|e| e.target), Some(1));
+            save(2);
+            assert!(tx.send(Job::Delete(Some(1), mpsc::channel().0)).is_ok());
+            save(3);
+            assert_eq!(entries.next().and_then(|e| e.target), Some(2));
+            assert!(entries.next().is_none());
+        }
+        assert!(matches!(pending.take(), Some(Job::Delete(Some(1), _))));
+        assert_eq!(replies.len(), 2);
+        assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        for n in 4..=MAX_SAVES + 2 {
+            save(n as u64);
+        }
+        let ids = queued_saves(&rx, &mut pending, &mut replies)
+            .filter_map(|e| e.target)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, (3..MAX_SAVES as u64 + 2).collect::<Vec<_>>());
+        assert!(pending.is_none());
+        assert_eq!(rx.try_iter().count(), 1);
     }
 }

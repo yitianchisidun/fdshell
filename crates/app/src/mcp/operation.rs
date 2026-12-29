@@ -633,6 +633,18 @@ impl Request {
             // may display older data. Never imply the server was polled.
             envelope["result"]["_meta"]["fdshell/cache"] = json!({"source":"desktop","scope":kind,"publishedAgoMs":at.elapsed().as_millis(),"maxAgeMs":5000,"live":live});
         }
+        // Mirror only our own structured responses, after authorization,
+        // redaction and durable completion. Never reinterpret raw user text.
+        if succeeded
+            && let Ok(text) = &result
+            && (matches!(&self.action, Action::List(_))
+                || matches!(&self.action,Action::Run(t,_) if matches!(t.name, "fdshell_sql_query"|"fdshell_sql_catalog"|"fdshell_sftp_log")))
+            && text.len() < 6000
+            && text.starts_with('{')
+            && let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(text)
+        {
+            envelope["result"]["structuredContent"] = value;
+        }
         envelope["result"]["isError"] = json!(result.is_err() || !succeeded);
         envelope["result"]["content"][0]["text"] =
             Value::String(result.unwrap_or_else(String::from));

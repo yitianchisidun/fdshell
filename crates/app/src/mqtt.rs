@@ -16,6 +16,9 @@ pub const INVALID: &str = "请检查 MQTT 参数。";
 pub const PENDING: &str = "未收到确认，请先核实结果。";
 pub const TLS: &str = "请检查服务器证书和主机名。";
 pub const AUTH: &str = "连接被拒绝，请检查客户端 ID 和凭据。";
+pub(crate) const CONNECT_TIMEOUT: &str = "连接超时，请检查网络与防火墙。";
+pub(crate) const UNAVAILABLE: &str = "MQTT 服务暂不可用或连接受限，请稍后再试。";
+pub(crate) const VERSION: &str = "服务器不支持所选 MQTT 版本，请检查协议设置。";
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,15 +195,12 @@ impl Link {
         will: Option<&Message>,
     ) -> Result<Self> {
         let mut link = Self::new(p, secret, temporary, will)?;
-        if !matches!(
-            tokio::time::timeout(TIMEOUT, link.next())
-                .await
-                .map_err(|_| LOST)??,
-            Packet::Connected
-        ) {
-            return Err(LOST);
+        match tokio::time::timeout(TIMEOUT, link.next()).await {
+            Ok(Ok(Packet::Connected)) => Ok(link),
+            Err(_) => Err(CONNECT_TIMEOUT),
+            Ok(Err(LOST) | Ok(_)) => Err(crate::queue::NETWORK),
+            Ok(Err(e)) => Err(e),
         }
-        Ok(link)
     }
     async fn close(&mut self) {
         self.disconnect();
@@ -279,7 +279,9 @@ pub async fn once(
         let mut early = None;
         let mut id = None;
         loop {
-            match link.next().await? {
+            // A transport error after send cannot establish whether a
+            // publication was applied. Keep explicit broker ACKs separate.
+            match link.next().await.map_err(|_| LOST)? {
                 Packet::Sent(0) if matches!(&action, Action::Publish(m) if m.qos == 0) => {
                     return Ok(None);
                 }

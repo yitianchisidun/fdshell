@@ -17,16 +17,16 @@ impl Drop for Temp {
         assert!(!self.0.exists(), "journal worker did not stop");
     }
 }
-struct Client {
+pub(super) struct Client {
     peer: Peer,
-    access: Access,
+    pub(super) access: Access,
     ctx: eframe::egui::Context,
     db: Journal,
     _dir: Temp,
     id: u32,
 }
 impl Client {
-    fn open() -> Check<Self> {
+    pub(super) fn open() -> Check<Self> {
         let path = std::env::temp_dir().join(format!(
             "fdshell-sql-{:016x}",
             getrandom::u64().map_err(|_| "rand")?
@@ -57,13 +57,14 @@ impl Client {
             id: 0,
         })
     }
-    async fn call(
+    pub(super) async fn call(
         &mut self,
         name: &str,
         args: Value,
         grant: Option<Vec<Scope>>,
         ok: bool,
     ) -> Check<String> {
+        let start = std::time::Instant::now();
         self.id += 1;
         let rpc = json!({"jsonrpc":"2.0","id":self.id,"method":"tools/call","params":{"name":name,"arguments":args}});
         let reply = self
@@ -79,6 +80,7 @@ impl Client {
                 let expected = match name {
                     SUMMARY => Scope::Snapshot,
                     "fdshell_mqtt_subscribe" => Scope::Subscribe,
+                    "fdshell_queue_probe" | "fdshell_mqtt_inspect" => Scope::Inspect,
                     "fdshell_sql_query" => Scope::Query,
                     SQL if args["command"] == "loaded_databases" => Scope::Directory,
                     SQL => Scope::Inspect,
@@ -96,7 +98,22 @@ impl Client {
         let envelope: Value = serde_json::from_slice(&answer.ok_or("answer")?)?;
         assert_eq!(envelope["id"], self.id);
         let result = &envelope["result"];
-        assert_eq!(result["isError"], !ok, "{name}");
+        if std::env::var_os("FDSHELL_FIXTURE_TIMINGS").is_some() {
+            eprintln!(
+                "fixture {name} call {} elapsed {:?}",
+                self.id,
+                start.elapsed()
+            );
+        }
+        if ok && result["isError"] == true {
+            let code = result["content"][0]["text"]
+                .as_str()
+                .and_then(|s| s.split([':', ' ']).next())
+                .filter(|s| s.len() <= 40 && s.bytes().all(|c| c.is_ascii_uppercase() || c == b'_'))
+                .unwrap_or("NO_ERROR_CODE");
+            eprintln!("fixture {name} call {} returned {code}", self.id);
+        }
+        assert_eq!(result["isError"], !ok, "{name} call {}", self.id);
         if ok && name == SUMMARY {
             let cache = &result["_meta"]["fdshell/cache"];
             assert_eq!(cache["source"], "desktop");
@@ -105,14 +122,14 @@ impl Client {
         }
         Ok(result["content"][0]["text"].as_str().ok_or("text")?.into())
     }
-    async fn discover(&mut self) -> Check<Value> {
+    pub(super) async fn discover(&mut self) -> Check<Value> {
         let output = self
             .call("fdshell_connections", json!({}), None, true)
             .await?;
         let list: Value = serde_json::from_str(&output)?;
         Ok(list["connections"].clone())
     }
-    fn audited(&self, command: &str, target: u64, ok: bool, action: &str) -> Check {
+    pub(super) fn audited(&self, command: &str, target: u64, ok: bool, action: &str) -> Check {
         let rows = self
             .db
             .page(None, "", None, String::new())
@@ -359,6 +376,23 @@ async fn dm_calls(link: &mut crate::catalog::Link, table: &str, p: &Profile) -> 
     Ok(())
 }
 
+fn dm_tls_fixture() -> Check<Profile> {
+    let mut p = profile("dm", 85);
+    p.port = std::env::var("FDSHELL_MCP_DM_TLS_PORT")?.parse()?;
+    p.user = "SYSDBA".into();
+    p.database = p.user.clone();
+    p.protect = false;
+    p.dm_keystore = std::env::var("FDSHELL_DM_KEYSTORE")?;
+    let secret = |key: &str| -> Check<zeroize::Zeroizing<String>> {
+        Ok(zeroize::Zeroizing::new(fs::read_to_string(
+            std::env::var_os(key).ok_or("fixture")?,
+        )?))
+    };
+    p.set_dm_store_pass(&secret("FDSHELL_DM_KEYSTORE_PASSWORD_FILE")?)?;
+    p.set_password(secret("FDSHELL_DM35")?.trim())?;
+    Ok(p)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the isolated broker in test_mqtt.py"]
 async fn local_broker_plain_rpc() -> Check {
@@ -511,8 +545,7 @@ async fn timed_reads(p: &Profile, password: &str) -> Check {
         let mut direct = Vec::new();
         for _ in 0..32 {
             let start = std::time::Instant::now();
-            let plan =
-                crate::query::read::parse_for(text, p, page.tables.iter().filter(|t| t.base))?;
+            let plan = crate::query::read::prepare(text, p, page.tables.iter().filter(|t| t.base))?;
             let value = link.execute(plan).await?;
             direct.push(start.elapsed());
             assert_eq!(value.rows[0][0], expected.lines().nth(1).ok_or("data")?);
@@ -608,19 +641,7 @@ async fn tls_designer_ops() -> Check {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "disposable DM8 TLS guest with SYSDBA and private data directory"]
 async fn dm_designer_ops() -> Check {
-    let mut p = profile("dm", 85);
-    p.port = std::env::var("FDSHELL_MCP_DM_TLS_PORT")?.parse()?;
-    p.user = "SYSDBA".into();
-    p.database = p.user.clone();
-    p.protect = false;
-    p.dm_keystore = std::env::var("FDSHELL_DM_KEYSTORE")?;
-    let secret = |key: &str| -> Check<zeroize::Zeroizing<String>> {
-        Ok(zeroize::Zeroizing::new(fs::read_to_string(
-            std::env::var_os(key).ok_or("fixture")?,
-        )?))
-    };
-    p.set_dm_store_pass(&secret("FDSHELL_DM_KEYSTORE_PASSWORD_FILE")?)?;
-    p.set_password(secret("FDSHELL_DM35")?.trim())?;
+    let p = dm_tls_fixture()?;
     ddl_rpc(&p).await?;
     namespace_lab(
         &p,
@@ -946,6 +967,12 @@ async fn plain_grants(p: &Profile, table: &str, scope: &str) -> Check {
             c.call(READ, read.clone(), None, true).await?,
             format!("{field}\nbefore")
         );
+        let mut typed = read.clone();
+        typed["command"]["format"] = json!("json");
+        let out: Value = serde_json::from_str(&c.call(READ, typed, None, true).await?)?;
+        assert_eq!(out["columns"][0]["name"], field);
+        assert_eq!(out["rows"][0][0], "before");
+        assert!(out["next"].is_null());
         let update = args(
             json!({"schema":schema, "table":table, "primaryKey":id, "id":"1",
             "field":field, "expected":"before", "value":"after"}),
@@ -1257,6 +1284,8 @@ mod metadata_pages {
             )?);
             p.set_password(pass.trim())?;
             p
+        } else if driver == "dm" && std::env::var_os("FDSHELL_MCP_DM_TLS_PORT").is_some() {
+            dm_tls_fixture()?
         } else {
             catalog::loopback_profile(&driver)?
         };
@@ -1305,6 +1334,8 @@ mod metadata_pages {
             let query="fdshell_sql_query";
             let mut grants=crate::mcp::consent::options(&p);grants.retain(|s|s.read());
             client.call(query,call(&db,json!({"sql":"SELECT 1"})),Some(grants),true).await?;
+            let bridge=client.peer.consent.idle_dm_pid();
+            assert_eq!(bridge.is_some(),dm);
             for action in ["fields","objects","ddl"]{
                 let arg=call(&db,json!({"action":action,"schema":schema,"table":name,"page":"1"}));
                 let output=client.call("fdshell_sql_catalog",arg,None,true).await?;
@@ -1321,16 +1352,24 @@ mod metadata_pages {
             let sql=format!("SELECT {id} FROM {table} ORDER BY {id} LIMIT 1003 OFFSET 5");
             for (page,start,end) in [(1,6,55),(20,956,1005),(21,1006,1008)]{
                 let out=client.call(query,call(&db,json!({"sql":sql,"schema":schema,"table":name,"page":page,"pageSize":50})),None,true).await?;
+if page==21 {
+    let inferred=client.call(query,call(&db,json!({"sql":sql,"page":page,"pageSize":50})),None,true).await?;
+    assert_eq!(inferred,out);
+}
                 let out:Value=serde_json::from_str(&out)?;
                 let ids=out["tsv"].as_str().ok_or("tsv")?.lines().skip(1).map(str::parse::<i32>).collect::<Result<Vec<_>,_>>()?;
                 assert!(ids.into_iter().eq(start..=end));
                 assert_eq!(out["next"].is_null(),page==21);
             }
             if dm{
+                assert_eq!(client.peer.consent.idle_dm_pid(),bridge,"a single schema should reuse its read session");
                 let out=client.call(query,call(&tag,json!({"sql":format!("SELECT {id} FROM {twin} LIMIT 1"),"table":name,"schema":tag})),None,true).await?;
                 assert_eq!(out,"id\n9001");
+                assert_ne!(client.peer.consent.idle_dm_pid(),bridge,"changing schema must open a distinct bridge");
                 let out=client.call("fdshell_sql_catalog",call(&tag,json!({"action":"fields","schema":tag,"table":name,"page":"1"})),None,true).await?;
                 assert!(out.contains("twin note")&&!out.contains("label comment"));
+                tokio::time::sleep(std::time::Duration::from_millis(3250)).await;
+                assert!(client.peer.consent.idle_dm_pid().is_none());
             }
             Ok(())
         }.await;

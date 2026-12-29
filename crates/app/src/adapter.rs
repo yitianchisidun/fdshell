@@ -25,9 +25,11 @@ pub(crate) enum Report {
     Key(Box<crate::keys::Snapshot>),
 }
 pub(crate) type Answer = Result<Report, &'static str>;
+pub(crate) mod host;
+pub(crate) mod sql_error;
+use sql_error::{mysql_error, sql_error};
 #[cfg(test)]
 pub(crate) mod ssh_vm;
-const AUTH: &str = "登录失败。请检查账号、权限、证书和加密设置，不会自动降级。";
 
 #[cfg(test)]
 tokio::task_local! {
@@ -75,25 +77,10 @@ async fn postgres(p: &Profile, secret: &str) -> Result<sqlx::PgConnection, &'sta
 }
 
 pub(crate) const TLS_FAILED: &str = "TLS 握手失败。请检查主机名、证书信任和加密端口。";
-pub(crate) const UNREACHABLE: &str = "无法建立 TCP 连接，请检查地址和端口。";
-const CREDENTIALS: &str = "身份验证失败。请重新输入密码或检查账号权限。";
+pub(crate) const UNREACHABLE: &str = "无法建立 TCP 连接，请检查 VPN、地址和端口。";
+pub(crate) const CREDENTIALS: &str = "身份验证失败。请重新输入密码或检查账号权限。";
 pub(crate) const PG_DATABASE_DENIED: &str = "当前账号无权访问此数据库，请检查 CONNECT 权限。";
 const DATABASE: &str = "无法打开数据库。请检查库名和账号权限。";
-
-fn sql_error(err: &sqlx::Error) -> &'static str {
-    // Display only local templates. Driver text can contain SQL or untrusted input.
-    match err {
-        sqlx::Error::Io(_) => UNREACHABLE,
-        sqlx::Error::Tls(_) => TLS_FAILED,
-        sqlx::Error::Database(db) => match db.code().as_deref() {
-            Some("3D000") => crate::catalog::DATABASE_NOT_FOUND,
-            Some("42501") => PG_DATABASE_DENIED,
-            Some("28P01" | "28000") => CREDENTIALS,
-            _ => AUTH,
-        },
-        _ => AUTH,
-    }
-}
 
 async fn mysql(p: &Profile, secret: &str) -> Result<sqlx::MySqlConnection, &'static str> {
     let options = MySqlConnectOptions::new()
@@ -124,36 +111,15 @@ async fn mysql(p: &Profile, secret: &str) -> Result<sqlx::MySqlConnection, &'sta
         .map_err(|err| mysql_error(p.tls, &err))
 }
 
-fn mysql_error(tls: bool, err: &sqlx::Error) -> &'static str {
-    // SQLx has no typed subtype for this local configuration error.
-    // Never display a server message, trust unverified keys or retry with weaker settings.
-    if !tls
-        && let sqlx::Error::Configuration(reason) = err
-        && reason.to_string().starts_with("RSA auth backend disabled;")
-    {
-        return "MySQL 需要完整身份验证。请开启 TLS 并使用可信证书后重试。";
-    }
-    if let sqlx::Error::Database(db) = err
-        && let Some(mysql) = db.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-    {
-        match mysql.number() {
-            1044 | 1049 => return crate::catalog::catalog_error(err),
-            1045 => return CREDENTIALS,
-            _ => {}
-        }
-    }
-    sql_error(err)
-}
-
 #[test]
 fn mysql_login_hints_only_use_local_configuration_errors() {
     let reason = "RSA auth backend disabled; extra details";
     let local = sqlx::Error::Configuration(reason.into());
     assert!(mysql_error(false, &local).contains("TLS"));
-    assert_eq!(mysql_error(true, &local), AUTH);
-    assert_eq!(
+    assert_ne!(mysql_error(true, &local), mysql_error(false, &local));
+    assert_ne!(
         mysql_error(false, &sqlx::Error::Protocol(reason.into())),
-        AUTH
+        mysql_error(false, &local)
     );
 }
 
@@ -164,6 +130,8 @@ const TIMEOUT: &str = "操作超时，请检查网络和服务器状态。";
 fn connection_budget(p: &Profile) -> Duration {
     if p.driver == "dm" {
         crate::catalog::dm::SESSION_TIMEOUT
+    } else if p.queue() {
+        Duration::from_secs(13)
     } else {
         Duration::from_secs(10)
     }
@@ -268,7 +236,7 @@ async fn establish_catalog(
     }
 }
 
-const LOGIN_TIMEOUT: &str = "建立连接或登录超时，请检查网络和数据库连接数。";
+pub(crate) const LOGIN_TIMEOUT: &str = "建立连接或登录超时，请检查网络和数据库连接数。";
 const LIST_TIMEOUT: &str = "已连接，读取数据库列表超时，请重试。";
 const TABLE_TIMEOUT: &str = "已连接，读取表清单超时，请重试。";
 
@@ -353,7 +321,7 @@ async fn request(p: &Profile, secret: &str, tcp: bool, key: String) -> Answer {
     if tcp {
         let stream = tokio::net::TcpStream::connect((p.host.as_str(), p.port))
             .await
-            .map_err(|_| "无法建立 TCP 连接，请检查地址和端口。")?;
+            .map_err(|_| UNREACHABLE)?;
         drop(stream);
         return Ok(Report::Tcp(start.elapsed().as_millis()));
     }
@@ -367,7 +335,7 @@ async fn request(p: &Profile, secret: &str, tcp: bool, key: String) -> Answer {
             let reply = redis::cmd("PING")
                 .query_async::<String>(&mut c.inner)
                 .await
-                .map_err(|_| "Redis 未响应 PING，请检查访问权限。")?;
+                .map_err(|e| crate::keys::wire::probe_error(&e))?;
             if reply != "PONG" {
                 return Err("Redis 响应异常。");
             }
@@ -399,6 +367,7 @@ enum Mode {
     Probe,
     Confirm,
     InspectHost,
+    Enroll(&'static str),
     Terminal,
     TrustedTerminal,
     Files,
@@ -413,7 +382,8 @@ pub(crate) async fn interactive(
     ssh_command(p, password, Mode::Terminal).await
 }
 
-pub(crate) const HOST_CHANGED: &str = "SSH 主机指纹已变更，已阻止连接。请联系管理员核实。";
+pub(crate) const HOST_CHANGED: &str =
+    "SSH 主机指纹已变更。请检查 VPN 和目标地址，核对指纹后再连接。";
 
 /// Inspect only the client's host check after a strict terminal refusal.
 /// This path has no password, identity agent or remote shell.
@@ -497,8 +467,12 @@ async fn ssh_command(
     if p.driver != "ssh" || !p.valid() {
         return Err("请检查 SSH 用户名与主机。");
     }
-    let probe = matches!(mode, Mode::Probe | Mode::Confirm | Mode::InspectHost);
-    let confirm = matches!(mode, Mode::Confirm | Mode::TrustedTerminal);
+    let inspect = matches!(mode, Mode::InspectHost | Mode::Enroll(_));
+    let probe = matches!(mode, Mode::Probe | Mode::Confirm) || inspect;
+    let confirm = matches!(
+        mode,
+        Mode::Confirm | Mode::TrustedTerminal | Mode::Enroll(_)
+    );
     let pty = matches!(mode, Mode::Terminal | Mode::TrustedTerminal);
     let sftp = mode == Mode::Sftp;
     let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法定位系统目录。")?)
@@ -510,6 +484,23 @@ async fn ssh_command(
     } else {
         ssh.clone()
     });
+    if let Mode::Enroll(algorithm) = mode {
+        command
+            .arg("-o")
+            .arg(format!("HostKeyAlgorithms={algorithm}"));
+        if !password.is_empty() {
+            return Err(SSH_TEST);
+        }
+        // Enrollment always runs in a fresh private temporary directory.
+        command.args([
+            "-o",
+            "UserKnownHostsFile=verified_host",
+            "-o",
+            "HashKnownHosts=no",
+        ]);
+    } else if let Some(pin) = &p.ssh_pin {
+        pin.configure(&mut command, p).await?;
+    }
     #[cfg(test)]
     {
         ssh_vm::secure(&mut command, p)?;
@@ -519,7 +510,10 @@ async fn ssh_command(
         "-F",
         "NUL",
         "-o",
-        if confirm || (matches!(mode, Mode::Sftp | Mode::Console) && password.is_empty()) {
+        if matches!(mode, Mode::Enroll(_))
+            || (p.ssh_pin.is_none()
+                && (confirm || (matches!(mode, Mode::Sftp | Mode::Console) && password.is_empty())))
+        {
             "StrictHostKeyChecking=ask"
         } else {
             "StrictHostKeyChecking=yes"
@@ -629,7 +623,7 @@ async fn ssh_command(
     if mode == Mode::Files {
         command.arg("-s");
     }
-    if mode == Mode::InspectHost {
+    if inspect {
         command.args(["-o", "PubkeyAuthentication=no", "-o", "IdentityAgent=none"]);
     }
     if (probe || embedded) && password.is_empty() {
@@ -644,7 +638,7 @@ async fn ssh_command(
                     "BatchMode=yes"
                 },
                 "-o",
-                if mode == Mode::InspectHost {
+                if inspect {
                     "PreferredAuthentications=none"
                 } else {
                     "PreferredAuthentications=publickey"
@@ -750,6 +744,11 @@ fn fingerprint(line: &str) -> Option<&str> {
     crate::askpass::valid_fingerprint(key).then_some(key)
 }
 
+fn changed(line: &str) -> bool {
+    (line.contains(":check_host_key():") || line.contains(":warn_changed_key():"))
+        && line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+}
+
 async fn read_probe(
     p: &Profile,
     mut cmd: Command,
@@ -774,9 +773,7 @@ async fn read_probe(
         if let Some(hash) = fingerprint(line) {
             key = Some(hash.to_owned());
         }
-        if (line.contains(":check_host_key():") || line.contains(":warn_changed_key():"))
-            && line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
-        {
+        if changed(line) {
             return Err(HOST_CHANGED);
         }
         if line.contains(":check_host_key():") {
@@ -786,6 +783,9 @@ async fn read_probe(
         }
     }
     if unknown && key.is_some() {
+        if p.ssh_pin.is_some() {
+            return Err(HOST_CHANGED);
+        }
         return Ok(key);
     }
     Err(SSH_TEST)
@@ -829,7 +829,7 @@ pub(crate) async fn server_time(link: &mut crate::catalog::Link) -> Result<Strin
                 .next()
                 .and_then(|row| row.into_iter().next().flatten())
                 .filter(|stamp| !stamp.is_empty())
-                .ok_or(AUTH);
+                .ok_or(SQL_TEST);
         }
         Link::Pg(conn) => {
             sqlx::query_scalar::<_, String>("SELECT CURRENT_TIMESTAMP::text")
@@ -842,7 +842,7 @@ pub(crate) async fn server_time(link: &mut crate::catalog::Link) -> Result<Strin
                 .await
         }
     }
-    .map_err(|_| AUTH)
+    .map_err(|_| SQL_TEST)
 }
 
 #[cfg(test)]

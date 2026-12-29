@@ -10,6 +10,10 @@ use std::{
 use tokio::sync::watch;
 
 const IDLE: Duration = Duration::from_secs(15);
+// A DM link owns a JVM. Allow a short sequence of pages to share one
+// authenticated process without keeping one per idle agent.
+const DM_IDLE: Duration = Duration::from_secs(3);
+static DM_SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 enum Transport {
     Redis(u32, Link),
@@ -21,6 +25,7 @@ struct Idle {
     link: Transport,
     until: Instant,
     _alarm: Alarm,
+    _dm: Option<tokio::sync::SemaphorePermit<'static>>,
 }
 
 struct Alarm(tokio::task::JoinHandle<()>);
@@ -57,6 +62,17 @@ pub(in crate::mcp) struct ReadLease {
 }
 
 impl Session {
+    #[cfg(test)]
+    pub(in crate::mcp) fn idle_dm_pid(&self) -> Option<u32> {
+        let slot = self.1.0.lock().ok()?;
+        let Transport::Sql(_, c) = &slot.as_ref()?.link else {
+            return None;
+        };
+        let catalog::Link::Dm(c) = c.as_ref() else {
+            return None;
+        };
+        c.process_id()
+    }
     pub(in crate::mcp) fn reads(&self, permit: &Permit) -> ReadLease {
         ReadLease {
             cache: self.1.clone(),
@@ -161,9 +177,12 @@ impl ReadLease {
         Self::sql(p, password).await
     }
     pub(in crate::mcp) fn release_sql(p: &crate::Profile, link: catalog::Link) {
-        if !matches!(link, catalog::Link::Dm(_)) {
-            Self::save(Transport::Sql(p.database.clone(), Box::new(link)));
+        if let catalog::Link::Dm(c) = &link
+            && (p.database.is_empty() || c.schema != p.database)
+        {
+            return;
         }
+        Self::save(Transport::Sql(p.database.clone(), Box::new(link)));
     }
     // Only after a complete successful, stateless read. Errors and cancellation
     // drop the owned link, and WATCH/SET always use a separate connection.
@@ -181,7 +200,11 @@ impl ReadLease {
             if left.is_zero() {
                 return;
             }
-            let until = Instant::now() + left;
+            let dm=if matches!(&link, Transport::Sql(_, c) if matches!(c.as_ref(), catalog::Link::Dm(_))) {
+                let Ok(permit)=DM_SLOT.try_acquire() else {return;};
+                Some(permit)
+            }else{None};
+            let until = Instant::now() + if dm.is_some(){left.min(DM_IDLE)}else{left};
             let weak = Arc::downgrade(&lease.cache.0);
             let alarm = Alarm(tokio::spawn(async move {
                 tokio::time::sleep_until(until.into()).await;
@@ -197,6 +220,7 @@ impl ReadLease {
                 link,
                 until,
                 _alarm: alarm,
+                _dm:dm,
             });
         });
     }

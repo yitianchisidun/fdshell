@@ -3,6 +3,7 @@ mod sealed;
 use super::Entry;
 use rusqlite::{Connection, Error, OpenFlags, Result, Row, types::Value};
 use std::{
+    borrow::Borrow,
     path::Path,
     time::{Duration, UNIX_EPOCH},
 };
@@ -124,6 +125,7 @@ const COMMANDS: &[&str] = &[
     "fdshell_docker_create(…)",
     "fdshell_docker_rename(…)",
     "fdshell_queue_probe(…)",
+    "fdshell_sftp_log(…)",
 ];
 const APP_ID: i64 = 0x46444D43;
 const VERSION: i64 = 4;
@@ -338,9 +340,9 @@ impl Store {
     fn append(&mut self, e: &Entry) -> Result<()> {
         self.append_batch([e])
     }
-    pub(super) fn append_batch<'a>(
+    pub(super) fn append_batch(
         &mut self,
-        entries: impl IntoIterator<Item = &'a Entry>,
+        entries: impl IntoIterator<Item = impl Borrow<Entry>>,
     ) -> Result<()> {
         #[cfg(test)]
         let mut clock = std::time::Instant::now();
@@ -348,7 +350,7 @@ impl Store {
         let tx = self.0.transaction()?;
         for e in entries {
             next = next.checked_add(1).ok_or(Error::InvalidQuery)?;
-            self.1.insert(&tx, next, e)?;
+            self.1.insert(&tx, next, e.borrow())?;
         }
         #[cfg(test)]
         self.3.lap(&mut clock, "insert");

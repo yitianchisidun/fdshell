@@ -69,6 +69,7 @@ pub static TOOLS: &[Tool] = &[
     data::Kind::SshStop.tool(),
     data::Kind::SftpList.tool(),
     data::Kind::SftpRead.tool(),
+    data::Kind::SftpLog.tool(),
     data::Kind::SftpWrite.tool(),
     data::Kind::SftpManage.tool(),
     Tool {
@@ -102,7 +103,9 @@ pub static TOOLS: &[Tool] = &[
         commands: Commands::Closed(&[("connect", "fdshell_mqtt_inspect(connect)")]),
         handler: |p, password, _| {
             Box::pin(async move {
-                crate::mqtt::probe(p, password).await.map_err(|_| FAILED)?;
+                crate::mqtt::probe(p, password)
+                    .await
+                    .map_err(data::mqtt_probe_error)?;
                 Ok("CONNACK".into())
             })
         },
@@ -345,6 +348,7 @@ impl Tool {
                     | SshProcesses
                     | SftpList
                     | SftpRead
+                    | SftpLog
                     | SftpWrite
                     | SftpManage
                     | SqlCatalog
@@ -373,6 +377,12 @@ impl Tool {
                     | DockerList
                     | DockerEngine
                     | DockerResource
+                    | DockerInspect
+                    | DockerHub
+                    | DockerPlan
+                    | DockerDeploy
+                    | DockerCreate
+                    | DockerRename
             )
         ) && output.starts_with(['{', '['])
             && let Ok(mut data @ (Value::Object(_) | Value::Array(_))) =
@@ -541,10 +551,7 @@ mod tests {
         };
         let answer = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            run_command(
-                cmd(),
-                "for /L %i in (1,1,1000000) do @echo 1234567890123456789012345678901234567890",
-            ),
+            run_command(cmd(), &ssh::overflow_fixture(false)),
         )
         .await
         .map_err(|_| "timed out waiting for the 64 KiB output guard")?;
@@ -687,6 +694,17 @@ mod docker_tests {
             .execute(p.clone(), &json!({"id":id}).to_string())
             .await?;
         assert!(logs.contains("hello"));
+        let nearby = tool("fdshell_docker_logs")?
+            .execute(
+                p.clone(),
+                &json!({"id":id, "filterText":"HELLO", "context":"2"}).to_string(),
+            )
+            .await?;
+        assert!(
+            nearby
+                .lines()
+                .any(|l| l.contains("hello") && l.contains('\t'))
+        );
         let control = tool("fdshell_docker_control")?;
         assert!(control.execute(p.clone(), &cmd("pause")).await.is_err());
         p.protect = false;

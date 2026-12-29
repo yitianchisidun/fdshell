@@ -50,6 +50,30 @@ type result struct {
 }
 
 var invalid = errors.New("invalid request")
+var errTLS = errors.New("tls handshake failed")
+var errConnection = errors.New("connection failed")
+
+// Only classify typed causes. A peer, proxy or VPN can close a perfectly
+// valid TLS connection. EOF alone says nothing about trust or credentials.
+func connectionError(err error) string {
+	var cert *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	var network net.Error
+	switch {
+	case errors.Is(err, errTLS), errors.As(err, &cert), errors.As(err, &record):
+		return "tls"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &network):
+		if network.Timeout() {
+			return "timeout"
+		}
+		return "connection"
+	case errors.Is(err, errConnection), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "connection"
+	}
+	return "broker"
+}
 
 func (q request) config() *tls.Config {
 	host, _, _ := net.SplitHostPort(q.Address)
@@ -64,8 +88,11 @@ func (q request) valid() bool {
 			return false
 		}
 	}
-	if q.Driver == "kafka" && (q.Op == "publish" || q.Op == "create") && (q.Target == "__consumer_offsets" || q.Target == "__transaction_state" || q.Target == "__cluster_metadata") {
-		return false
+	if q.Driver == "kafka" && (q.Op == "publish" || q.Op == "create") {
+		switch q.Target {
+		case "__consumer_offsets", "__transaction_state", "__share_group_state", "__cluster_metadata":
+			return false
+		}
 	}
 	if q.Driver != "rocketmq" && (q.Proxy || q.Namespace != "" || q.Topic != "") {
 		return false
@@ -169,7 +196,7 @@ func execute(in io.Reader, progress io.Writer) (out result) {
 	defer cancel()
 	items, err := run(ctx, q)
 	if err != nil {
-		code := "broker"
+		var code string
 		switch {
 		case errors.Is(err, errTool):
 			code = "tool"
@@ -189,10 +216,10 @@ func execute(in io.Reader, progress io.Writer) (out result) {
 			code = "management"
 		case errors.Is(err, errRouting):
 			code = "routing"
-		case errors.Is(err, context.DeadlineExceeded):
-			code = "timeout"
 		case errors.Is(err, errSize):
 			code = "size"
+		default:
+			code = connectionError(err)
 		}
 		return result{Error: code}
 	}

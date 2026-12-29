@@ -304,17 +304,22 @@ impl Workspace {
         self.remember(&route.target);
         self.show_cached();
     }
-    pub(super) fn replace_history(&mut self) {
+    pub(super) fn replace_history(&mut self, keep_search: bool) {
         // Keep row identities unique across reads, partitions and topic changes.
-        self.history = History {
+        let mut next = History {
             seq: self.history.seq,
             ..Default::default()
         };
+        if keep_search {
+            next.search = std::mem::take(&mut self.history.search);
+            next.search_field = self.history.search_field;
+        }
+        self.history = next;
         self.inspect_next = None;
     }
     // The inspector and the cache marker belong to the same route as the rows.
     pub(super) fn reset_feed(&mut self) {
-        self.replace_history();
+        self.replace_history(false);
         self.monitors.shown = None;
         self.status = "";
     }
@@ -337,7 +342,7 @@ impl Workspace {
                 .iter()
                 .map(|cached| cached.item.clone())
                 .collect::<Vec<_>>();
-            self.replace_history();
+            self.replace_history(true);
             for item in batch {
                 self.append(item, false);
             }
@@ -422,6 +427,65 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watcher_advances_offset_without_moving_the_reader() {
+        use crate::ui::ops_lab::{frame, scene};
+        for driver in ["kafka", "rocketmq"] {
+            let ctx = scene();
+            theme::reduce_motion(&ctx, true);
+            let mut w = Workspace::default();
+            w.request.op = driver.into();
+            w.request.target = "events".into();
+            w.history.search = "item-".into();
+            w.start_current();
+            w.show_cached();
+            assert_eq!(w.history.search, "item-");
+            let route = Route::from(&w.request);
+            let row = |offset| Item {
+                name: "events".into(),
+                offset,
+                body: Some(STANDARD.encode(format!("item-{offset}"))),
+                ..Default::default()
+            };
+            let render = |w: &mut Workspace| {
+                frame(&ctx, vec![], |ui| {
+                    w.history.list(ui, 180., driver);
+                })
+            };
+            let visible = |w: &mut Workspace, body: &str| {
+                render(w).shapes.iter().any(|s| {
+                    matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == body
+                        && s.clip_rect.contains(t.pos + t.galley.size() * 0.5))
+                })
+            };
+            w.receive_watch(route.clone(), Ok((0..12).map(row).collect()));
+            assert!(visible(&mut w, "item-11"));
+            w.receive_watch(route.clone(), Ok(vec![row(12)]));
+            assert!(visible(&mut w, "item-12"));
+            w.history.select(13, 1);
+            w.history.find = Some(Box::default());
+            w.receive_watch(route, Ok((13..20).map(row).collect()));
+            assert!(visible(&mut w, "item-12"));
+            assert!(!visible(&mut w, "item-19"));
+            assert!(w.history.position.detached());
+            assert_eq!(w.history.selected, Some(13));
+            assert!(w.history.find.is_some());
+            assert_eq!(w.monitors.active[0].request(false).offset, 20);
+            assert!(w.pending.is_none());
+            w.stop_current();
+            assert_eq!(w.history.counts(), [20, 0]);
+            w.history.search_field = scope::SearchField::Key;
+            w.start_current();
+            w.show_cached();
+            assert_eq!(w.history.search, "item-");
+            assert!(w.history.search_field == scope::SearchField::Key);
+            assert!(w.switch("second".into()));
+            assert!(w.history.search.is_empty());
+            assert!(w.history.search_field == scope::SearchField::Message);
+        }
+    }
+
     #[test]
     fn background_partitions_are_isolated_and_stopping_drops_late_replies() {
         let mut w = Workspace::default();

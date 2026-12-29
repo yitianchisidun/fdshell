@@ -66,8 +66,8 @@ def main():
                 print("PTY initial request already 105x40", flush=True)
             return self.check_channel_window_change_request(channel, width, height)
 
-        def check_channel_exec_request(self,channel,command):
-            return command==b"sh -s 2>&1"
+        def check_channel_exec_request(self, channel, command):
+            return command == b"sh -s"
 
         def check_channel_shell_request(self, channel):
             ready.set()
@@ -643,12 +643,18 @@ def main():
                     channel.settimeout(5)
                     if not disconnect:
                         channel.sendall(b"".join(f"line-{i:02}\r\n".encode() for i in range(46)))
-                    channel.sendall(b"\x1b[32mfixture\x1b[0m$ ")
                     if disconnect:
+                        # A short Bash prompt only identifies the directory
+                        # when paired with the matching xterm window title.
+                        channel.sendall(
+                            "\x1b]0;fixture@server:/srv/测试 目录\x07"
+                            "[\x1b[32mfixture@server\x1b[0m 测试 目录]$ ".encode()
+                        )
                         if channel.recv(1) != b"":
                             raise RuntimeError("Closing the session injected input")
                         disconnected.set()
                         continue
+                    channel.sendall(b"\x1b[32mfixture\x1b[0m$ ")
                     expected = (
                         b"\x1b[2~\x1b[5~\x1b[6~\x1bOP\x1bOQ\x1bOR\x1bOS"
                         b"\x1b[15~\x1b[17~\x1b[18~\x1b[19~\x1b[20~\x1b[21~\x1b[23~\x1b[24~pwd\r"

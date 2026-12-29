@@ -32,7 +32,7 @@ func TestCLIInputs(t *testing.T) {
 	}
 }
 func TestProtectedTopics(t *testing.T) {
-	for _, target := range []string{"__consumer_offsets", "__transaction_state", "__cluster_metadata", "sample"} {
+	for _, target := range []string{"__consumer_offsets", "__transaction_state", "__share_group_state", "__cluster_metadata", "sample"} {
 		q := request{Target: target, Driver: "kafka", Limit: 1, Partition: 1, Payload: "ok", Writable: true}
 		for _, op := range []string{"create", "publish", "read"} {
 			q.Op = op

@@ -103,12 +103,15 @@ public final class DmBridge {
                 cause instanceof java.net.UnknownHostException) return 2;
             if (cause instanceof java.net.SocketTimeoutException ||
                 cause instanceof SQLTimeoutException) return 5;
-            if (cause instanceof java.net.SocketException) fallback = 6;
+            if (cause instanceof java.net.SocketException || cause instanceof EOFException)
+                fallback = 6;
             if (cause instanceof SQLException sql) {
                 String state = sql.getSQLState();
-                if ("28000".equals(state) || "28P01".equals(state) ||
-                    sql.getErrorCode() == -2501) return 4;
-                if ("08S01".equals(state)) fallback = 6;
+                // An outer authorization error may wrap an interrupted login.
+                // Inspect the transport cause before suggesting a password change.
+                if (state != null && state.startsWith("08")) fallback = 6;
+                else if (fallback == 1 && ("28000".equals(state) || "28P01".equals(state) ||
+                    sql.getErrorCode() == -2501)) fallback = 4;
             }
         }
         return fallback;

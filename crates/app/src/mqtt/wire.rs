@@ -1,13 +1,84 @@
 //! Translate network events without leaking server strings, topics or secrets in errors.
 use super::*;
 use rumqttc::{self as v4, Outgoing, Transport, v5};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use v5::mqttbytes::{QoS as Q5, v5 as packet};
 
 pub(super) enum Link {
     V4(v4::AsyncClient, Box<v4::EventLoop>),
     V5(v5::AsyncClient, Box<v5::EventLoop>),
+    Closed,
 }
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+
+// rustls handshake failures can be wrapped in io::Error and (for WSS)
+// WebSocket errors. A reset/EOF alone is not proof of certificate failure.
+fn transport_error(mut error: &(dyn std::error::Error + 'static)) -> &'static str {
+    loop {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if io.kind() == std::io::ErrorKind::TimedOut {
+                return CONNECT_TIMEOUT;
+            }
+            if let Some(cause) = io.get_ref() {
+                error = cause;
+                continue;
+            }
+        }
+        if error.is::<rustls::Error>() {
+            return crate::adapter::TLS_FAILED;
+        }
+        if error
+            .downcast_ref::<v4::TlsError>()
+            .is_some_and(|e| !matches!(e, v4::TlsError::Io(_)))
+        {
+            return crate::adapter::TLS_FAILED;
+        }
+        let Some(cause) = error.source() else {
+            return LOST;
+        };
+        error = cause;
+    }
+}
+
+fn error4(e: v4::ConnectionError) -> &'static str {
+    use v4::{ConnectReturnCode as Code, ConnectionError as Error};
+    match e {
+        Error::ConnectionRefused(Code::RefusedProtocolVersion) => VERSION,
+        Error::ConnectionRefused(Code::ServiceUnavailable) => UNAVAILABLE,
+        Error::ConnectionRefused(
+            Code::BadClientId | Code::BadUserNamePassword | Code::NotAuthorized,
+        ) => AUTH,
+        Error::NetworkTimeout => CONNECT_TIMEOUT,
+        _ => transport_error(&e),
+    }
+}
+
+fn error5(e: v5::ConnectionError) -> &'static str {
+    use packet::ConnectReturnCode as Code;
+    use v5::ConnectionError as Error;
+    match e {
+        Error::ConnectionRefused(
+            Code::UnsupportedProtocolVersion | Code::RefusedProtocolVersion,
+        ) => VERSION,
+        Error::ConnectionRefused(
+            Code::ServerUnavailable
+            | Code::ServiceUnavailable
+            | Code::ServerBusy
+            | Code::QuotaExceeded
+            | Code::ConnectionRateExceeded,
+        ) => UNAVAILABLE,
+        Error::ConnectionRefused(
+            Code::BadClientId
+            | Code::ClientIdentifierNotValid
+            | Code::BadUserNamePassword
+            | Code::NotAuthorized
+            | Code::BadAuthenticationMethod
+            | Code::Banned,
+        ) => AUTH,
+        Error::ConnectionRefused(_) => DENIED,
+        Error::Timeout(_) => CONNECT_TIMEOUT,
+        _ => transport_error(&e),
+    }
+}
 fn identity(pem: &str) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let certs = CertificateDer::pem_slice_iter(pem.as_bytes())
         .collect::<std::result::Result<Vec<_>, _>>()
@@ -115,6 +186,7 @@ impl Link {
         Ok(if s.v5 {
             let mut opts = v5::MqttOptions::new(id, address, p.port);
             opts.set_transport(transport)
+                .set_connection_timeout(TIMEOUT.as_secs())
                 .set_keep_alive(keep)
                 .set_clean_start(temporary || s.clean)
                 .set_session_expiry_interval(Some(if temporary { 0 } else { s.expiry }))
@@ -152,12 +224,16 @@ impl Link {
                     m.retain,
                 ));
             }
-            let (client, events) = v4::AsyncClient::new(opts, 4);
+            let (client, mut events) = v4::AsyncClient::new(opts, 4);
+            let mut network = events.network_options();
+            network.set_connection_timeout(TIMEOUT.as_secs());
+            events.set_network_options(network);
             Self::V4(client, Box::new(events))
         })
     }
     pub(super) fn disconnect(&self) {
         match self {
+            Self::Closed => (),
             Self::V4(c, _) => {
                 let _ = c.try_disconnect();
             }
@@ -168,6 +244,7 @@ impl Link {
     }
     pub(super) fn send(&self, a: &Action) -> Result<()> {
         match self {
+            Self::Closed => Err(LOST),
             Self::V4(c, _) => match a {
                 Action::Subscribe(f, q) => c.try_subscribe(f, q4(*q)),
                 Action::Unsubscribe(f) => c.try_unsubscribe(f),
@@ -197,20 +274,22 @@ impl Link {
         }
     }
     pub(super) async fn next(&mut self) -> Result<Packet> {
+        let result = self.poll().await;
+        if result.is_err() {
+            // Polling rumqttc again after failure can reconnect and replay
+            // pending packets. Even teardown must not poll that generation.
+            *self = Self::Closed;
+        }
+        result
+    }
+    async fn poll(&mut self) -> Result<Packet> {
         match self {
-            Self::V4(_, events) => match events.poll().await.map_err(|e| match e {
-                v4::ConnectionError::Tls(_) => TLS,
-                v4::ConnectionError::ConnectionRefused(_) => AUTH,
-                _ => LOST,
-            })? {
+            Self::Closed => Err(LOST),
+            Self::V4(_, events) => match events.poll().await.map_err(error4)? {
                 v4::Event::Outgoing(o) => Ok(outgoing(o)),
                 v4::Event::Incoming(p) => incoming4(p),
             },
-            Self::V5(_, events) => match events.poll().await.map_err(|e| match e {
-                v5::ConnectionError::Tls(_) => TLS,
-                v5::ConnectionError::ConnectionRefused(_) => AUTH,
-                _ => LOST,
-            })? {
+            Self::V5(_, events) => match events.poll().await.map_err(error5)? {
                 v5::Event::Outgoing(o) => Ok(outgoing(o)),
                 v5::Event::Incoming(p) => incoming5(p),
             },

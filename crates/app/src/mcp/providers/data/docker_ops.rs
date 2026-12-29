@@ -2,6 +2,89 @@
 use super::*;
 use crate::docker::{Command, run};
 
+fn id_field(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::DockerLogs | Kind::DockerInspect | Kind::DockerControl | Kind::DockerRename => {
+            Some("id")
+        }
+        Kind::DockerPlan | Kind::DockerDeploy => Some("image"),
+        _ => None,
+    }
+}
+
+pub(super) fn schema(kind: Kind, props: &mut Value) {
+    if id_field(kind) == Some("id") {
+        props["id"] = json!({"type":"string","pattern":"^[0-9a-fA-F]{64}$"});
+    }
+    match kind {
+        Kind::DockerLogs => {
+            props["filterText"] = json!({"type":"string","minLength":1,"maxLength":256,"description":"Single line, up to 256 UTF-8 bytes."});
+            props["context"] = json!({"type":"string","enum":["0","2"],"description":"Requires filterText. Default 0."});
+        }
+        Kind::DockerList => {
+            props["offset"] =
+                json!({"type":"string","pattern":"^(?:[0-9]{1,4}|[01][0-9]{4}|20000)$"});
+        }
+        Kind::DockerHub => {
+            props["offset"] = json!({"type":"string","pattern":"^[01]?[0-9]$"});
+            props["target"] = json!({"type":"string","maxLength":180,"pattern":"^[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)?$"});
+            props["filterText"]["description"] = json!(
+                "Filters each returned page. Count is the upstream total, so a filtered page can be empty."
+            );
+            props["page"]["pattern"] = json!(r"^\+?0*(?:[1-9][0-9]?|100)$");
+        }
+        Kind::DockerResource => {
+            props["resourceId"] = json!({"type":"string","pattern":"^(?:sha256:[0-9a-f]{64}|[A-Za-z0-9][A-Za-z0-9_.-]{0,254})$",
+                "description":"Use 64 lowercase hex digits for a network, sha256: plus 64 lowercase hex digits for history or an exact volume name."});
+        }
+        Kind::DockerRename | Kind::DockerCreate | Kind::DockerPlan | Kind::DockerDeploy => {
+            props["name"] = json!({"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,62}$"});
+            if matches!(kind, Kind::DockerCreate | Kind::DockerRename) {
+                props["confirmName"] =
+                    json!({"type":"string","pattern":"^(?:[a-z0-9][a-z0-9-]{0,62})?$"});
+                return;
+            }
+            props["image"] = json!({"type":"string","pattern":"^sha256:[0-9a-fA-F]{64}$"});
+            for field in ["hostPort", "containerPort"] {
+                props[field]["pattern"] = json!("^(?:0*[1-9][0-9]{0,4})?$");
+                props[field]["description"] = json!("1–65535, or empty for both ports");
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn filter_logs(text: &str, query: &str, context: bool) -> Result<String, &'static str> {
+    use std::fmt::Write;
+    let lines: Vec<_> = text.lines().collect();
+    let mut hits = Vec::new();
+    let needle = query.to_lowercase();
+    for (i, line) in lines.iter().enumerate() {
+        if crate::search::contains(line, &needle) {
+            crate::search::add_context(&mut hits, i, lines.len(), if context { 2 } else { 0 });
+        }
+    }
+    let mut result = String::new();
+    for i in hits {
+        if result.len() + lines[i].len() > 65536 {
+            return Err("RESULT_TOO_LARGE: narrow filterText or omit context.");
+        }
+        writeln!(result, "{}\t{}", i + 1, lines[i]).map_err(|_| FAILED)?;
+    }
+    result.pop();
+    Ok(result)
+}
+
+// The Engine bridge and local image list use lowercase IDs. Volume names
+// and other providers' IDs are case-sensitive and must remain unchanged.
+pub(super) fn normalize_ids(kind: Kind, args: &mut Value) {
+    if let Some(field) = id_field(kind)
+        && let Some(Value::String(id)) = args.get_mut(field)
+    {
+        id.make_ascii_lowercase();
+    }
+}
+
 pub(super) fn list(
     rows: &[crate::queue::Item],
     offset: Option<&str>,
@@ -145,22 +228,20 @@ pub(super) async fn manage(
         return Err(INVALID);
     }
     let name = a["name"].as_str().ok_or(INVALID)?;
-    let (list, cmd, driver) = match kind {
+    let (list, cmd) = match kind {
         Kind::DockerCreate if a["action"] == "network" => {
-            ("networks", Command::new("newnet", name), "bridge")
+            ("networks", Command::new("newnet", name))
         }
-        Kind::DockerCreate if a["action"] == "volume" => {
-            ("volumes", Command::new("newvol", name), "local")
-        }
+        Kind::DockerCreate if a["action"] == "volume" => ("volumes", Command::new("newvol", name)),
         Kind::DockerRename => {
             let mut cmd = Command::new("rename", a["id"].as_str().ok_or(INVALID)?);
             cmd.key = name.to_owned();
-            ("containers", cmd, "")
+            ("containers", cmd)
         }
         _ => return Err(INVALID),
     };
     let query = Command::new(list, "");
-    let before = run(p, secret, &query).await.map_err(|_| FAILED)?;
+    let before = run(p, secret, &query).await.map_err(connection_error)?;
     if before.iter().any(|i| i.name == name) {
         return Err("NAME_IN_USE: select a new name.");
     }
@@ -185,13 +266,13 @@ pub(super) async fn manage(
     let after = run(p, secret, &query).await.map_err(|_| UNKNOWN)?;
     let mut matches = after.iter().filter(|i| i.name == name);
     let row = matches.next().ok_or(UNKNOWN)?;
-    if matches.next().is_some()
-        || if previous.is_some() {
-            row.key != cmd.target
-        } else {
-            row.kind != driver
-        }
-    {
+    let verified = match list {
+        "containers" => row.key == cmd.target,
+        "networks" => row.kind == "bridge" && full_id(&row.key),
+        "volumes" => row.kind == "local" && row.key == name,
+        _ => false,
+    };
+    if matches.next().is_some() || !verified {
         return Err(UNKNOWN);
     }
     Ok(json!({"applied":true,"id":row.key,"name":row.name,"kind":row.kind}).to_string())
@@ -200,6 +281,72 @@ pub(super) async fn manage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tail_filter_deduplicates_context_and_never_expands_the_request() -> Result<(), &'static str>
+    {
+        let id = "0".repeat(64);
+        let input = json!({"id":id,"filterText":"超时","context":"2"});
+        Kind::DockerLogs.parse(&input.to_string()).ok_or(INVALID)?;
+        for invalid in [
+            json!({"id":id,"context":"2"}),
+            json!({"id":id,"filterText":"x\ny"}),
+            json!({"id":id,"filterText":"  "}),
+            json!({"id":id,"filterText":"x","context":"4"}),
+        ] {
+            assert!(Kind::DockerLogs.parse(&invalid.to_string()).is_none());
+        }
+        let log = "Error 超时\r\na\r\nb\nerrOR 超时\nc\nd\ne\n";
+        assert_eq!(
+            filter_logs(log, "error", false)?,
+            "1\tError 超时\n4\terrOR 超时"
+        );
+        assert_eq!(
+            filter_logs(log, "超时", true)?,
+            "1\tError 超时\n2\ta\n3\tb\n4\terrOR 超时\n5\tc\n6\td"
+        );
+        assert_eq!(filter_logs(log, "none", true)?, "");
+        assert!(filter_logs(&"x".repeat(65537), "x", false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn docker_only_normalizes_valid_hex_ids() -> Result<(), &'static str> {
+        let raw = "Ab01".repeat(16);
+        let id = raw.to_ascii_lowercase();
+        for (kind, args) in [
+            (Kind::DockerLogs, json!({"id":raw})),
+            (Kind::DockerInspect, json!({"id":raw,"action":"inspect"})),
+            (Kind::DockerControl, json!({"id":raw,"action":"stop"})),
+            (
+                Kind::DockerRename,
+                json!({"id":raw,"name":"new","confirmName":""}),
+            ),
+        ] {
+            assert_eq!(
+                kind.schema()["properties"]["id"]["pattern"],
+                "^[0-9a-fA-F]{64}$"
+            );
+            assert_eq!(kind.parse(&args.to_string()).ok_or(INVALID)?["id"], id);
+        }
+        for kind in [Kind::DockerPlan, Kind::DockerDeploy] {
+            let mut args = json!({"name":"app","image":format!("sha256:{raw}"),"hostPort":"","containerPort":""});
+            assert_eq!(
+                kind.parse(&args.to_string()).ok_or(INVALID)?["image"],
+                format!("sha256:{id}")
+            );
+            args["image"] = json!(format!("SHA256:{raw}"));
+            assert!(kind.parse(&args.to_string()).is_none());
+        }
+        let volume = json!({"action":"volume","resourceId":raw});
+        assert_eq!(
+            Kind::DockerResource.parse(&volume.to_string()),
+            Some(volume)
+        );
+        let invalid = json!({"id":format!("{raw}0")});
+        assert!(Kind::DockerLogs.parse(&invalid.to_string()).is_none());
+        Ok(())
+    }
 
     #[test]
     fn docker_list_keeps_legacy_arrays_and_never_splits_a_row()
@@ -413,7 +560,7 @@ mod tests {
             cleanup.push(Command::new("stop", id));
             let result = json_call(
                 Kind::DockerRename,
-                json!({"id":id,"name":renamed,"confirmName":renamed}),
+                json!({"id":id.to_ascii_uppercase(),"name":renamed,"confirmName":renamed}),
             )
             .await?;
             if result["id"] != id || result["name"] != renamed {

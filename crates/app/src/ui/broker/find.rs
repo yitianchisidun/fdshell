@@ -119,7 +119,7 @@ impl History {
             return false;
         };
         let find = self.find.get_or_insert_with(Box::default);
-        let focus = shortcut || find.record == 0;
+        let focus = shortcut || find.record != record.seq;
         let mut close = false;
         let id = ui.id().with("find-body");
         let ime = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
@@ -212,6 +212,39 @@ mod tests {
             pressed: true,
             repeat: false,
         }
+    }
+    #[test]
+    fn clicking_another_record_keeps_the_query_and_refreshes_hits() -> ops_lab::TestResult {
+        let ctx = ops_lab::scene();
+        let mut h = History::default();
+        for text in ["温度", "温度 温度"] {
+            h.push(
+                Message {
+                    topic: "lab".into(),
+                    body: text.as_bytes().to_vec(),
+                    ..Default::default()
+                },
+                false,
+            );
+        }
+        h.select(1, 1);
+        let draw = |h: &mut History, ui: &mut Ui| {
+            h.find_bar(ui);
+            h.list(ui, 360., "mqtt");
+        };
+        for events in [
+            vec![key(Key::F, Modifiers::COMMAND)],
+            vec![],
+            vec![Event::Text("温度".into())],
+        ] {
+            ops_lab::frame(&ctx, events, |ui| draw(&mut h, ui));
+        }
+        ops_lab::click(&ctx, "温度 温度", |ui| draw(&mut h, ui))?;
+        ops_lab::frame(&ctx, vec![], |ui| draw(&mut h, ui));
+        let f = h.find.as_ref().ok_or("lost body search")?;
+        assert_eq!((f.record, f.hits.len, f.at), (2, 2, 0));
+        assert_eq!(f.query, "温度");
+        Ok(())
     }
     #[test]
     fn message_find_offsets_refresh_on_record_change_and_clear() -> ops_lab::TestResult {
@@ -362,7 +395,7 @@ mod tests {
                                 h.find_button(ui);
                             }
                             ui.separator();
-                            h.list(ui, ui.available_height());
+                            h.list(ui, ui.available_height(), "mqtt");
                         });
                     },
                 );

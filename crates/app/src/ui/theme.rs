@@ -488,6 +488,14 @@ pub fn band(ui: &Ui, rect: Rect, index: usize) {
             .rect_filled(rect, 0., colors(ui).indicator.gamma_multiply(strength));
     }
 }
+pub(crate) fn reading_stripe(ui: &Ui) -> Color32 {
+    let palette = colors(ui);
+    palette.bg.lerp_to_gamma(
+        palette.line,
+        if ui.visuals().dark_mode { 0.44 } else { 0.64 },
+    )
+}
+
 pub fn table_row(ui: &Ui, rect: Rect, hit: &Response, selected: bool) {
     surface(ui, rect, hit, None, selected, 0.);
     if selected {

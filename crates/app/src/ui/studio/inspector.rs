@@ -4,7 +4,7 @@ use crate::ui::value_format as format;
 use crate::{
     catalog::{
         Preview,
-        edit::{Expanded, VALUE_LIMIT},
+        edit::{Expanded, FieldNote, VALUE_LIMIT},
     },
     ui::{self, theme::Caption as _},
 };
@@ -12,6 +12,7 @@ use crate::{
 struct Inspect {
     owner: Option<u64>,
     anchor: egui::Rect,
+    surface: egui::Id,
     layer: egui::LayerId,
     row: usize,
     col: usize,
@@ -30,13 +31,17 @@ pub(in crate::ui) fn inspect(
     col: usize,
     name: &str,
     ty: &str,
-    anchor: Option<egui::Rect>,
+    anchor: Option<(egui::Id, egui::Rect)>,
 ) {
+    let Some((surface, anchor)) = anchor else {
+        return;
+    };
     ui.data_mut(|d| {
         d.insert_temp(
             key(),
             Inspect {
-                anchor: anchor.unwrap_or_else(|| ui.cursor()),
+                surface,
+                anchor,
                 layer: ui.layer_id(),
                 owner: Some(id),
                 row,
@@ -55,16 +60,20 @@ pub(in crate::ui) fn inspect_result(
     v: &Preview,
     row: usize,
     col: usize,
-    anchor: Option<egui::Rect>,
+    anchor: Option<(egui::Id, egui::Rect)>,
 ) {
     let (name, ty) = v.columns[col].clone();
     let result = (!v.nulls[row][col]).then(|| v.rows[row][col].clone());
     let partial = v.excluded[col] || result.as_ref().is_some_and(|s| s.chars().count() > 256);
+    let Some((surface, anchor)) = anchor else {
+        return;
+    };
     ui.data_mut(|d| {
         d.insert_temp(
             key(),
             Inspect {
-                anchor: anchor.unwrap_or_else(|| ui.cursor()),
+                surface,
+                anchor,
                 layer: ui.layer_id(),
                 owner: None,
                 row,
@@ -90,6 +99,9 @@ pub(super) struct Detail {
     nullable: bool,
     error: Option<&'static str>,
     dirty: bool,
+    typed: bool,
+    snapshot: Option<(u64, std::time::Instant)>,
+    source: Option<String>,
     php_decoded: bool,
 }
 impl Desktop {
@@ -99,7 +111,19 @@ impl Desktop {
             d.remove::<Inspect>(key());
             e
         });
-        if let Some(entry) = request {
+        let pass = ctx.cumulative_pass_nr();
+        let visible =
+            |entry: &Inspect| ctx.data(|m| m.get_temp::<u64>(entry.surface)) == Some(pass);
+        if self
+            .studio
+            .detail
+            .as_ref()
+            .is_some_and(|d| request.is_some() || !visible(&d.entry) || !d.current(self))
+            && let Some(d) = self.studio.detail.take()
+        {
+            d.suspend(self);
+        }
+        if let Some(entry) = request.filter(visible) {
             let mut d = Detail {
                 text: entry.result.clone().unwrap_or_default(),
                 null: entry.result.is_none(),
@@ -116,6 +140,9 @@ impl Desktop {
                 nullable: false,
                 error: None,
                 dirty: false,
+                typed: false,
+                snapshot: None,
+                source: None,
                 php_decoded: false,
             };
             if let Some(id) = d.entry.owner {
@@ -129,6 +156,8 @@ impl Desktop {
                             .and_then(Option::as_ref)
                             .is_none_or(|i| i.nullable)
                 });
+                let Some(slot) = b.slot() else { return };
+                d.snapshot = Some((slot, b.scratch.revision));
                 d.scope = Some(ui::sql_grid::data_id(b.target(), b));
                 match b.expanded(d.entry.row, d.entry.col, &self.runtime, ctx) {
                     Ok(task) => d.loading = Some(task),
@@ -148,7 +177,8 @@ impl Desktop {
                     d.editable = v.writable && !v.incomplete;
                     d.original = v.old;
                     d.null = v.current.is_none();
-                    d.text = v.current.unwrap_or_default();
+                    d.source = v.current;
+                    d.restore(self);
                 }
                 Err(msg) => d.error = Some(msg),
             }
@@ -162,7 +192,8 @@ impl Desktop {
         // Never resize the popover based on edits or a change in line count.
         let width = (bounds.width() - 42.).clamp(215., 508.);
         let text = ui::sql_value::is_text(&d.entry.ty);
-        egui::Popup::new(key(), ctx.clone(), d.entry.anchor, d.entry.layer)
+        let popup = key().with((d.entry.surface, d.entry.row, d.entry.col));
+        egui::Popup::new(popup, ctx.clone(), d.entry.anchor, d.entry.layer)
             .open_bool(&mut open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .gap(4.)
@@ -173,7 +204,7 @@ impl Desktop {
                 ui.spacing_mut().item_spacing = vec2(6., 6.);
                 ui.horizontal(|ui| {
                     let title = ui::bold(&d.entry.name, 14.);
-                    let w = (ui.available_width() - if d.editable { 128. } else { 72. }).max(64.);
+                    let w = (ui.available_width() - if d.editable { 150. } else { 94. }).max(64.);
                     ui.allocate_ui_with_layout(
                         vec2(w, 28.),
                         egui::Layout::left_to_right(egui::Align::Center),
@@ -195,6 +226,12 @@ impl Desktop {
                                 d.text.clone()
                             });
                         }
+                        if d.dirty
+                            && icon_button(ui, "cell-undo", l("恢复原文"), ui::TOOL_BUTTON)
+                                .clicked()
+                        {
+                            d.reset();
+                        }
                         if !d.editable && d.loading.is_none() {
                             ui::readonly_mark(ui);
                         }
@@ -202,6 +239,7 @@ impl Desktop {
                             && d.nullable
                             && theme::checkbox(ui, &mut d.null, "NULL").changed()
                         {
+                            d.typed = true;
                             d.dirty = true;
                         }
                     });
@@ -281,6 +319,7 @@ impl Desktop {
                                 );
                                 if hit.changed() {
                                     d.error = None;
+                                    d.typed = true;
                                     d.dirty = true;
                                 }
                             } else {
@@ -313,6 +352,9 @@ impl Desktop {
                             .inner;
                     }
                     close = ui::secondary(ui, l(if d.editable { "取消" } else { "关闭" }));
+                    if d.typed && d.editable && ui.available_width() > 112. {
+                        ui.caption(l("未应用的草稿"));
+                    }
                 });
             });
         if apply && d.php_decoded && !d.null {
@@ -347,14 +389,80 @@ impl Desktop {
                 }
             }
         }
-        if !close
-            && (open || d.dirty && d.editable && !ctx.input(|i| i.key_pressed(egui::Key::Escape)))
-        {
+        if !close && open {
             self.studio.detail = Some(d);
+        } else {
+            if !close && !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                d.suspend(self);
+            }
+            ctx.request_repaint();
         }
     }
 }
 impl Detail {
+    fn reset(&mut self) {
+        let source = if self.entry.owner.is_some() {
+            &self.source
+        } else {
+            &self.entry.result
+        };
+        self.text = source.clone().unwrap_or_default();
+        self.null = source.is_none();
+        self.dirty = false;
+        self.typed = false;
+        self.php_decoded = false;
+        self.error = None;
+    }
+    fn current(&self, app: &Desktop) -> bool {
+        self.entry.owner.is_none_or(|id| {
+            app.databases.get(&id).is_some_and(|b| {
+                self.scope == Some(ui::sql_grid::data_id(b.target(), b))
+                    && self.snapshot == b.slot().map(|s| (s, b.scratch.revision))
+            })
+        })
+    }
+    fn notes<'a>(&self, app: &'a mut Desktop) -> Option<&'a mut crate::catalog::edit::Scratch> {
+        let (slot, revision) = self.snapshot?;
+        app.databases
+            .get_mut(&self.entry.owner?)?
+            .field_notes(slot, revision)
+    }
+    fn restore(&mut self, app: &mut Desktop) {
+        if self.editable
+            && let Some(note) = self
+                .notes(app)
+                .and_then(|notes| notes.cells.remove(&(self.entry.row, self.entry.col)))
+                .filter(|n| n.source == self.source)
+        {
+            self.text = note.text;
+            self.null = note.null;
+            self.mode = note.mode;
+            self.php_decoded = note.decoded;
+            self.dirty = true;
+            self.typed = true;
+        } else {
+            self.text = self.source.clone().unwrap_or_default();
+        }
+    }
+    fn suspend(self, app: &mut Desktop) {
+        // Formatting alone is a view operation until Apply. Preserve real edits
+        // on an outside click without turning them into unrequested SQL updates.
+        if self.typed
+            && self.editable
+            && let Some(notes) = self.notes(app)
+        {
+            notes.cells.insert(
+                (self.entry.row, self.entry.col),
+                FieldNote {
+                    text: self.text,
+                    null: self.null,
+                    mode: self.mode,
+                    decoded: self.php_decoded,
+                    source: self.source,
+                },
+            );
+        }
+    }
     fn format(&mut self, compact: bool) {
         let result = match self.mode {
             1 => format::json(&self.text, compact),
@@ -375,3 +483,6 @@ impl Detail {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

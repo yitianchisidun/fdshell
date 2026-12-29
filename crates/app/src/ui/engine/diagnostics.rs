@@ -93,7 +93,8 @@ pub(super) struct Logs {
     latest: bool,
     query: String,
     issues: bool,
-    matches: crate::search::Rows<bool>,
+    context: bool,
+    matches: crate::search::Rows<(bool, bool)>,
     lines: Vec<(std::ops::Range<usize>, bool)>,
 }
 pub(super) fn issue(s: &str) -> bool {
@@ -118,22 +119,30 @@ impl Logs {
 
     fn filter(&mut self, text: &str) -> bool {
         let lines = &mut self.lines;
-        self.matches.update(&self.query, self.issues, |hits| {
-            let needle = self.query.to_lowercase();
-            let mut offset = 0;
-            lines.clear();
-            for (i, part) in text.split_inclusive('\n').enumerate() {
-                // Match str::lines for CRLF, blank rows and an unterminated tail.
-                let line = part.lines().next().unwrap_or_default();
-                let lower = line.to_lowercase();
-                let highlight = issue(&lower);
-                lines.push((offset..offset + line.len(), highlight));
-                if (!self.issues || highlight) && lower.contains(&needle) {
-                    hits.push(i);
+        let radius = if self.context && (self.issues || !self.query.is_empty()) {
+            2
+        } else {
+            0
+        };
+        self.matches
+            .update(&self.query, (self.issues, self.context), |hits| {
+                if lines.is_empty() {
+                    let mut offset = 0;
+                    for part in text.split_inclusive('\n') {
+                        let line = part.lines().next().unwrap_or_default();
+                        lines.push((offset..offset + line.len(), issue(&line.to_lowercase())));
+                        offset += part.len();
+                    }
                 }
-                offset += part.len();
-            }
-        })
+                let needle = self.query.to_lowercase();
+                for (i, (range, highlight)) in lines.iter().enumerate() {
+                    if (!self.issues || *highlight)
+                        && crate::search::contains(&text[range.clone()], &needle)
+                    {
+                        crate::search::add_context(hits, i, lines.len(), radius);
+                    }
+                }
+            })
     }
 
     pub(super) fn resume(&mut self) {
@@ -148,6 +157,9 @@ impl Logs {
             });
             searching |= theme::checkbox(ui, &mut self.issues, l("仅警告和错误")).changed();
         });
+        if self.issues || !self.query.is_empty() {
+            searching |= theme::checkbox(ui, &mut self.context, l("包含前后各 2 行")).changed();
+        }
         // A tail snapshot can change every row without moving the scrollbar.
         if follow && searching {
             self.held = true;
@@ -268,6 +280,24 @@ pub(super) fn argv(text: &str) -> Option<String> {
     serde_json::to_string(&args)
         .ok()
         .filter(|s| s.len() <= 8192)
+}
+#[test]
+fn log_context_merges_overlapping_windows_without_changing_line_numbers() {
+    let text = "error\n1\n2\n3\n4\n5\nWARN\n7\n错误";
+    let mut logs = Logs {
+        issues: true,
+        context: true,
+        ..Default::default()
+    };
+    assert!(logs.filter(text));
+    assert_eq!(logs.matches.indices(), [0, 1, 2, 4, 5, 6, 7, 8]);
+    logs.query = "WARN".into();
+    assert!(logs.filter(text));
+    assert_eq!(logs.matches.indices(), [4, 5, 6, 7, 8]);
+    assert!(!logs.filter(text));
+    logs.context = false;
+    assert!(logs.filter(text));
+    assert_eq!(logs.matches.indices(), [6]);
 }
 #[test]
 fn log_index_preserves_line_numbers_and_invalidates_on_refresh() {

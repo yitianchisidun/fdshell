@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	md "github.com/apache/rocketmq-clients/golang/v5/metadata"
@@ -29,6 +30,23 @@ import (
 
 var errUnsupported = errors.New("unsupported RPC")
 var errDenied = errors.New("access denied")
+
+// gRPC maps failed handshakes to Unavailable. Remember only a typed TLS
+// failure from this call's own channel, never parse the remote status text.
+type proxyTLS struct {
+	credentials.TransportCredentials
+	failed *atomic.Bool
+}
+
+func (p proxyTLS) Clone() credentials.TransportCredentials {
+	return proxyTLS{p.TransportCredentials.Clone(), p.failed}
+}
+
+func (p proxyTLS) ClientHandshake(ctx context.Context, authority string, raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	conn, info, err := p.TransportCredentials.ClientHandshake(ctx, authority, raw)
+	p.failed.Store(err != nil && connectionError(err) == "tls")
+	return conn, info, err
+}
 
 func id() string {
 	var b [16]byte
@@ -64,6 +82,8 @@ func checked(st *v2.Status, err error) error {
 			return errDenied
 		case codes.DeadlineExceeded:
 			return context.DeadlineExceeded
+		case codes.Unavailable:
+			return errConnection
 		}
 		return err
 	}
@@ -91,8 +111,9 @@ func proxy(ctx context.Context, q request) ([]item, error) {
 		return nil, invalid
 	}
 	cred := insecure.NewCredentials()
+	var tlsFailed atomic.Bool
 	if q.TLS {
-		cred = credentials.NewTLS(q.config())
+		cred = proxyTLS{credentials.NewTLS(q.config()), &tlsFailed}
 	}
 	conn, e := grpc.NewClient("passthrough:///"+q.Address, grpc.WithTransportCredentials(cred), grpc.WithDisableRetry(), grpc.WithDisableServiceConfig())
 	if e != nil {
@@ -109,6 +130,9 @@ func proxy(ctx context.Context, q request) ([]item, error) {
 	}
 	eps := &v2.Endpoints{Scheme: scheme, Addresses: []*v2.Address{{Host: host, Port: int32(n)}}}
 	route, e := s.QueryRoute(s.signed(), &v2.QueryRouteRequest{Topic: s.resource(q.Target), Endpoints: eps})
+	if status.Code(e) == codes.Unavailable && tlsFailed.Load() {
+		return nil, errTLS
+	}
 	if e = checked(route.GetStatus(), e); e != nil {
 		return nil, e
 	}

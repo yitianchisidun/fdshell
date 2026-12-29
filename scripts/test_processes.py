@@ -61,6 +61,14 @@ class Processes(unittest.TestCase):
         self.assertEqual(monitor.submit(self.handles, b"TERM 5\n"), "sent")
         self.signal.pidfd_send_signal.assert_called_with(101, self.signal.SIGTERM)
 
+    def test_ssh_helpers_and_shells_are_protected_even_on_matching_pid(self):
+        for name in ("sshd", "sshd-auth", "sshd-session", "ash", "bash", "sftp-server"):
+            with patch.object(monitor, "stat", return_value=((name, 123), 1, 5, 30)):
+                self.assertIsNone(monitor.pin(81, (name, 123), {1}))
+        self.start = 0
+        self.assertIsNone(monitor.pin(81, ("worker", 0), {1}))
+        self.signal.pidfd_send_signal.assert_not_called()
+
     def test_reused_pid_changed_permissions_and_unknown_requests(self):
         for request in [b"", b"TERM 81\n", b"TERM 5 extra\n", b"TERM -1\n"]:
             self.assertEqual(monitor.submit(self.handles, request), "denied")

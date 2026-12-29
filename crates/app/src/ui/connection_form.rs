@@ -74,14 +74,44 @@ impl Desktop {
 
     pub(super) fn form(&mut self, ui: &mut Ui) {
         let z = self.zh;
-        let blocker = self
-            .draft
-            .as_ref()
-            .filter(|p| p.id != 0)
-            .and_then(|p| self.save_blocker(p.id));
         let Some(p) = &mut self.draft else {
             return;
         };
+        if let Some(panel) = &mut self.check.identity {
+            let direct = panel.direct;
+            let verified_source = self
+                .book
+                .profiles
+                .iter()
+                .find(|old| direct && old.id == p.id && old.same_target(p));
+            let had_pin = p.ssh_pin.clone();
+            if !panel.show(ui, p, &self.runtime) {
+                return;
+            }
+            self.check.invalidate_input();
+            self.notice.clear();
+            if !direct {
+                return;
+            }
+            if had_pin == p.ssh_pin {
+                self.cancel_profile();
+                return;
+            }
+            let Some(source) = verified_source else {
+                self.notice = crate::adapter::host::STALE.into();
+                return;
+            };
+            // A change-of-key approval includes explicit credential consent,
+            // only for the original saved profile behind this failed terminal.
+            if source.has_password()
+                && let Err(e) = self.check.destination.authorize(p, Some(source), true)
+            {
+                self.notice = e.into();
+                return;
+            }
+            self.save_profile_form(ui.ctx());
+            return;
+        }
         let original = p.clone();
         let remember = self.shell.remember;
         let mut password_changed = false;
@@ -531,6 +561,18 @@ impl Desktop {
                             ));
                         }
                     }
+                    if ssh && p.ssh_pin.is_some() {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(localize("已绑定主机指纹"));
+                            if secondary(ui, localize("恢复系统校验")) {
+                                p.ssh_pin = None;
+                            }
+                        });
+                        if let Some(key) = p.ssh_pin.as_ref().and_then(|pin| pin.key()) {
+                            check::identity::fingerprint(ui, &key);
+                        }
+                    }
                     if (!mqtt || page == 2) && (!queue || page == 1) {
                         if !ssh {
                             ui.separator();
@@ -747,72 +789,84 @@ impl Desktop {
             });
         });
         if save {
-            if let Some(error) = p.validation_error() {
-                self.notice = error.into();
-                return;
-            }
-            if ssh
-                && !self.draft_secret.is_empty()
-                && !crate::askpass::valid_password(self.draft_secret.as_bytes())
-            {
-                self.notice = "SSH 密码不能包含换行或空字符，最多 1022 字节。".into();
-                return;
-            }
-            let mut book = self.book.clone();
-            if p.id != 0
-                && self
-                    .book
-                    .queries
-                    .iter()
-                    .any(|q| q.owner == p.id && !q.belongs(p))
-            {
-                self.notice = crate::query::BOUND.into();
-                return;
-            }
-            if let Some(id) = book.put(p.clone()) {
-                if p.id == 0
-                    && let Some(path) = &self.shell.organize.creating
-                {
-                    book.placements.insert(id, path.clone());
-                }
-                let Some(stored) = book.profiles.iter_mut().find(|item| item.id == id) else {
-                    return;
-                };
-                if self.shell.remember && self.draft_secret.is_empty() && !stored.has_password() {
-                    self.notice = localize("请先输入密码。").into();
-                    return;
-                }
-                if (!self.shell.remember || !self.draft_secret.is_empty())
-                    && let Err(e) = stored.set_password(if self.shell.remember {
-                        &self.draft_secret
-                    } else {
-                        ""
-                    })
-                {
-                    self.notice = e.into();
-                    return;
-                }
-                if p.id != 0 {
-                    if self.book.profiles.iter().find(|old| old.id == id) == Some(stored)
-                        && self.draft_secret.is_empty()
-                    {
-                        self.cancel_profile();
-                        return;
-                    }
-                    if let Some(reason) = blocker {
-                        self.notice = reason.into();
-                        return;
-                    }
-                }
-                self.save(ui.ctx(), book, Some(id));
-            } else {
-                self.notice = p
-                    .validation_error()
-                    .unwrap_or("目标无效，请编辑连接。")
-                    .into();
-            }
+            self.save_profile_form(ui.ctx());
         } else if cancel {
             self.cancel_profile();
+        }
+    }
+    fn save_profile_form(&mut self, ctx: &egui::Context) {
+        let blocker = self
+            .draft
+            .as_ref()
+            .filter(|p| p.id != 0)
+            .and_then(|p| self.save_blocker(p.id));
+        let Some(p) = self.draft.as_ref() else {
+            return;
+        };
+        let ssh = p.driver == "ssh";
+        if let Some(error) = p.validation_error() {
+            self.notice = error.into();
+            return;
+        }
+        if ssh
+            && !self.draft_secret.is_empty()
+            && !crate::askpass::valid_password(self.draft_secret.as_bytes())
+        {
+            self.notice = "SSH 密码不能包含换行或空字符，最多 1022 字节。".into();
+            return;
+        }
+        let mut book = self.book.clone();
+        if p.id != 0
+            && self
+                .book
+                .queries
+                .iter()
+                .any(|q| q.owner == p.id && !q.belongs(p))
+        {
+            self.notice = crate::query::BOUND.into();
+            return;
+        }
+        if let Some(id) = book.put(p.clone()) {
+            if p.id == 0
+                && let Some(path) = &self.shell.organize.creating
+            {
+                book.placements.insert(id, path.clone());
+            }
+            let Some(stored) = book.profiles.iter_mut().find(|item| item.id == id) else {
+                return;
+            };
+            if self.shell.remember && self.draft_secret.is_empty() && !stored.has_password() {
+                self.notice = localize("请先输入密码。").into();
+                return;
+            }
+            if (!self.shell.remember || !self.draft_secret.is_empty())
+                && let Err(e) = stored.set_password(if self.shell.remember {
+                    &self.draft_secret
+                } else {
+                    ""
+                })
+            {
+                self.notice = e.into();
+                return;
+            }
+            if p.id != 0 {
+                if self.book.profiles.iter().find(|old| old.id == id) == Some(stored)
+                    && self.draft_secret.is_empty()
+                {
+                    self.cancel_profile();
+                    return;
+                }
+                if let Some(reason) = blocker {
+                    self.notice = reason.into();
+                    return;
+                }
+            }
+            self.save(ctx, book, Some(id));
+        } else {
+            self.notice = p
+                .validation_error()
+                .unwrap_or("目标无效，请编辑连接。")
+                .into();
         }
     }
 }

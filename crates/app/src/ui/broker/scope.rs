@@ -34,7 +34,7 @@ impl Topic {
             _ => "",
         }
     }
-    fn matches(&self, name: &str) -> bool {
+    pub(super) fn matches(&self, name: &str) -> bool {
         match self {
             Self::All => true,
             Self::Exact(s) => s == name,
@@ -136,7 +136,7 @@ impl SearchCache {
     }
 }
 impl History {
-    fn matches_text(&self, r: &Record) -> bool {
+    pub(super) fn matches_text(&self, r: &Record) -> bool {
         if self.search.is_empty() {
             return true;
         }
@@ -151,9 +151,7 @@ impl History {
             .matches(self.search_field, &self.search, r.seq, scan)
     }
     pub(super) fn in_scope(&self, r: &Record) -> bool {
-        self.paused.is_none_or(|n| r.seq <= n)
-            && self.scope.matches(&r.msg.topic)
-            && self.matches_text(r)
+        r.on_screen(self.paused) && self.scope.matches(&r.msg.topic) && self.matches_text(r)
     }
     pub(super) fn visible(&self, r: &Record) -> bool {
         self.direction.is_none_or(|out| r.out == out) && self.in_scope(r)
@@ -183,6 +181,7 @@ impl History {
     pub(super) fn clear_visible(&mut self) {
         let mut rows = std::mem::take(&mut self.rows);
         rows.retain(|r| !self.visible(r));
+        self.revision += 1;
         self.rows = rows;
         self.search_cache.get_mut().hits.clear();
         self.size = self.rows.iter().map(Record::size).sum();

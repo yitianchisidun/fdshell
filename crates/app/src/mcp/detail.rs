@@ -139,7 +139,8 @@ pub(super) fn describe(tool: &str, line: &str) -> String {
                 | "authorization"
                 | "fileContent"
                 | "privateKey"
-        ) || (hide_values && matches!(key.as_str(), "expected" | "value"))
+        ) || (tool == "fdshell_docker_logs" && key == "filterText")
+            || (hide_values && matches!(key.as_str(), "expected" | "value"))
             || (hide_id && key == "id")
             || sensitive(s)
             || !displayable(s)
@@ -162,6 +163,17 @@ pub(super) fn describe(tool: &str, line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{super::providers::EXEC, *};
+    #[test]
+    fn log_search_redacts_the_needle_only() {
+        let shown = describe(
+            "fdshell_docker_logs",
+            r#"{"id":"container","filterText":"needle","context":"2"}"#,
+        );
+        assert!(
+            !shown.contains("needle") && shown.contains("container") && shown.contains("context")
+        );
+    }
+
     #[test]
     fn paired_values_are_protected_without_hiding_unrelated_parameters() {
         let update = serde_json::json!({

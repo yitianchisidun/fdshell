@@ -280,6 +280,11 @@ impl Terminal {
         status
     }
     pub fn fit(&self, rows: u16, cols: u16) {
+        // A collapsing pane may briefly be narrower than a single tab stop.
+        // Keep the last usable PTY size: resizing back cannot undo hard wraps.
+        if rows < 2 || cols < 8 || !self.visible.load(Ordering::Relaxed) {
+            return;
+        }
         self.resize.send_if_modified(|current| {
             if *current == (rows, cols) {
                 return false;
@@ -611,6 +616,14 @@ mod tests {
             self.state = watch::channel(Status::Interactive).1;
             self.identity = Some(p);
         }
+        pub(crate) fn capture_input(&mut self) -> mpsc::Receiver<Bytes> {
+            let (tx, rx) = mpsc::channel(8);
+            self.input = tx;
+            rx
+        }
+        pub(crate) fn watch_grid(&self) -> watch::Receiver<(u16, u16)> {
+            self.resize.subscribe()
+        }
         pub(crate) fn simulate_disconnect(&mut self, idle: bool) {
             self.was_live = true;
             self.idle.expired = idle;
@@ -766,10 +779,17 @@ mod tests {
             // Exercise parsing and full-screen resize while the tab is hidden.
             let visible = std::sync::atomic::AtomicBool::new(false);
             let prompt = async {
-                while !screen
-                    .lock()
-                    .is_ok_and(|s| s.screen().contents().contains("fixture$"))
-                {
+                let mut follow = location::Follow::default();
+                while !screen.lock().is_ok_and(|s| {
+                    if disconnect {
+                        follow
+                            .target(&ctx, &s, &p.user, "/home/fixture", "/")
+                            .as_deref()
+                            == Some("/srv/测试 目录")
+                    } else {
+                        s.screen().contents().contains("fixture$")
+                    }
+                }) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             };

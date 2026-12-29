@@ -3,6 +3,152 @@ use crate::ui::{ops_lab::scene, test_frame::Capture};
 use std::path::PathBuf;
 
 #[test]
+fn copy_identifier_from_empty_message_never_uses_the_composite_caption()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::ui::ops_lab::frame;
+    use egui::{Event, OutputCommand, PointerButton};
+    let long = "长".repeat(300);
+    for (driver, key, body, label, expected) in [
+        ("mqtt", "ignored", None, "复制主题", "sensors/a"),
+        ("kafka", long.as_str(), None, "复制 Key", long.as_str()),
+        ("kafka", "a\0b", Some(""), "复制 Key 为 Base64", "YQBi"),
+        ("rocketmq", "red blue", None, "复制 Key", "red blue"),
+        ("rabbitmq", "jobs.*", None, "复制路由键", "jobs.*"),
+    ] {
+        let ctx = scene();
+        let mut w = Workspace::default();
+        w.request.op = driver.into();
+        if driver == "mqtt" {
+            w.history.push(
+                Message {
+                    topic: "sensors/a".into(),
+                    content_type: "fdshell/queue".into(),
+                    properties: vec![("Key".into(), "untrusted".into())],
+                    ..Default::default()
+                },
+                false,
+            );
+        } else {
+            w.append(
+                Item {
+                    name: "orders".into(),
+                    key: key.into(),
+                    body: body.map(str::to_owned),
+                    kafka: (driver == "kafka").then(|| queue::KafkaFields {
+                        key: Some(STANDARD.encode(key)),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                false,
+            );
+        }
+        let mut draw = |events| {
+            frame(&ctx, events, |ui| {
+                w.history.list(ui, 260., driver);
+            })
+        };
+        let text = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+        };
+        let empty = if driver == "kafka" && body.is_none() {
+            "Value · NULL"
+        } else {
+            l("空载荷")
+        };
+        let pos = text(&draw(vec![]), empty).ok_or("empty message display")?;
+        let mut click = |pos, button| {
+            draw(vec![Event::PointerMoved(pos)]);
+            let press = |pressed| {
+                vec![Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Default::default(),
+                }]
+            };
+            draw(press(true));
+            draw(press(false));
+            draw(vec![])
+        };
+        let menu = click(pos, PointerButton::Secondary);
+        let pos = text(&menu, l(label)).ok_or("missing copy action")?;
+        draw(vec![Event::PointerMoved(pos)]);
+        let press = |pressed| {
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]
+        };
+        draw(press(true));
+        let output = draw(press(false));
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| { matches!(c, OutputCommand::CopyText(text) if text == expected) })
+        );
+        assert!(w.history.selected.is_none() && w.pending.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn return_to_tab_dismisses_transient_panels_without_losing_drafts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::ui::ops_lab::frame;
+    let rt = tokio::runtime::Builder::new_current_thread().build()?;
+    let ctx = scene();
+    let mut p = Profile::new("mqtt");
+    p.protect = false;
+    let mut m = super::super::Workspace {
+        options_open: true,
+        options_tab: 1,
+        ..Default::default()
+    };
+    m.draft.content_type = "application/custom".into();
+    let mut q = Workspace {
+        started: true,
+        ..Default::default()
+    };
+    let kafka = Profile::new("kafka");
+    q.request.op = kafka.driver.clone();
+    q.request.payload = "draft".into();
+    q.history.push(
+        Message {
+            topic: "example".into(),
+            body: b"selected".to_vec(),
+            ..Default::default()
+        },
+        false,
+    );
+    q.history.select(1, 1);
+    for _ in 0..2 {
+        frame(&ctx, vec![], |ui| m.show(ui, &p, &rt));
+        assert!(m.options_open);
+    }
+    frame(&ctx, vec![], |ui| q.show(ui, &kafka, &rt));
+    q.inspect_next = Some(1);
+    frame(&ctx, vec![], |ui| m.show(ui, &p, &rt));
+    assert!(!m.options_open);
+    assert_eq!(m.draft.content_type, "application/custom");
+    frame(&ctx, vec![], |ui| q.show(ui, &kafka, &rt));
+    assert!(q.inspect_next.is_none() && !egui::Popup::is_any_open(&ctx));
+    assert_eq!(q.history.selected, Some(1));
+    assert_eq!(q.request.payload, "draft");
+    assert!(m.pending.is_none() && q.pending.is_none());
+    Ok(())
+}
+
+#[test]
 fn rail_thumb_does_not_drag_the_splitter() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = scene();
     theme::reduce_motion(&ctx, true);

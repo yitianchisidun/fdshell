@@ -58,9 +58,12 @@ func management(ctx context.Context, q request) ([]item, error) {
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errManagement
+		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, errDenied
+	}
 	if resp.StatusCode != 200 {
 		return nil, errManagement
 	}
@@ -72,7 +75,10 @@ func management(ctx context.Context, q request) ([]item, error) {
 		RoutingKey                      string `json:"routing_key"`
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
-	if err != nil || len(data) > 8<<20 {
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 8<<20 {
 		return nil, errSize
 	}
 	if json.Unmarshal(data, &rows) != nil {

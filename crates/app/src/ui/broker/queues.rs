@@ -234,6 +234,7 @@ impl Workspace {
     fn dispatch(&mut self, ui: &Ui, p: &Profile, rt: &Runtime, req: Request) {
         self.error = "";
         self.status = "";
+        self.history.last_send = None;
         if req.op == "read" {
             self.stop_current();
         }
@@ -333,15 +334,13 @@ impl Workspace {
                 }
                 _ => {
                     let sent = req.op == "publish";
+                    if sent && items.len() != 1 {
+                        self.error = "操作结果未知，请先核实服务器状态。";
+                        return;
+                    }
                     if !sent {
-                        let filter = std::mem::take(&mut self.history.search);
-                        let field = self.history.search_field;
-                        self.replace_history();
-                        self.history.search_field = field;
                         // Never hide the one message just removed by an explicit ACK.
-                        if req.op != "ack" {
-                            self.history.search = filter;
-                        }
+                        self.replace_history(req.op != "ack");
                     }
                     for item in items {
                         // Only filter the fetched batch. Never hide an acknowledged delivery.
@@ -353,6 +352,10 @@ impl Workspace {
                             continue;
                         }
                         self.append(item, sent);
+                    }
+                    if sent && self.history.last_send.is_none() {
+                        self.error = "操作结果未知，请先核实服务器状态。";
+                        return;
                     }
                     self.status = if sent {
                         "已发布"
@@ -458,6 +461,8 @@ impl Workspace {
             self.error = "格式无效";
             return;
         };
+        // A fresh history starts at its tail. Appends must respect the
+        // reader's anchor, selection and in-message search like MQTT does.
         self.history.push_with_packet(
             Message {
                 topic,
@@ -478,7 +483,9 @@ impl Workspace {
         {
             last.time = item.time as u64;
         }
-        self.history.reveal_latest = true;
+        if sent {
+            self.history.published("已发布");
+        }
     }
     fn rabbit(&self) -> bool {
         self.request.op == "rabbitmq"
@@ -588,6 +595,7 @@ impl Workspace {
         egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = theme::CONTROL;
                 ui.horizontal_wrapped(|ui| {
                     if narrow && icon(ui, "workspace", "消息队列") {
                         self.sidebar = !self.sidebar;
@@ -634,7 +642,11 @@ impl Workspace {
                     let showing_error = self.notice.show(ui, &mut self.error);
                     if !showing_error && busy {
                         ui.caption(l("处理中"));
-                    } else if !showing_error && !self.status.is_empty() {
+                    } else if !showing_error
+                        && !self.history.receipt(ui)
+                        && !self.status.is_empty()
+                        && self.status != "已发布"
+                    {
                         ui.caption(l(self.status));
                     }
                     if !self.request.target.is_empty() {
@@ -835,6 +847,10 @@ impl Workspace {
                     || crate::search::contains(&v.info, &term)
             })
             .collect::<Vec<_>>();
+        if filtered.is_empty() && !self.resources.is_empty() {
+            ui.weak(l("无匹配项"));
+            return;
+        }
         let mut chosen = None;
         let symbol = match tabs[self.tab].1 {
             "bindings" => "transfer",
@@ -911,19 +927,13 @@ impl Workspace {
         if kafka {
             self.history.search_field.picker(ui);
         }
-        let w = (ui.available_width() - reserve).clamp(65., 340.);
-        ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
-            search_box(
-                ui,
-                &mut self.history.search,
-                l("搜索消息"),
-                "",
-                theme::CONTROL,
-            );
-        });
+        self.history.search_bar(ui, ui.available_width() - reserve);
     }
 
     fn console(&mut self, ui: &mut Ui, p: &Profile, rt: &Runtime, blocked: bool) {
+        if self.history.returned_to_console(ui.ctx()) {
+            self.inspect_next = None;
+        }
         let rabbit = self.rabbit();
         let mut cmd = "";
         ui.horizontal_wrapped(|ui| {
@@ -1054,10 +1064,11 @@ impl Workspace {
         ui.separator();
         self.show_cached();
         self.history.reconcile();
+        let inspect = self.inspect_next.take();
         if !self.history.find_bar(ui) {
             let kafka_search = p.driver == "kafka";
             let stacked =
-                (kafka_search && ui.available_width() < 540.) || ui.available_width() < 370.;
+                (kafka_search && ui.available_width() < 540.) || ui.available_width() < 400.;
             if stacked {
                 control_row(ui, |ui| self.message_search(ui, kafka_search, 0.));
             }
@@ -1076,7 +1087,7 @@ impl Workspace {
                     if let Some(draft) = panels::inspect(
                         ui,
                         r,
-                        self.inspect_next.take() == Some(r.seq),
+                        inspect == Some(r.seq),
                         !p.protect && !blocked && self.replay.is_none() && p.driver == "kafka",
                     ) {
                         self.replay = Some(Box::new(draft));
@@ -1210,12 +1221,8 @@ impl Workspace {
                                     );
                                 }
                                 let internal = p.driver == "kafka"
-                                    && matches!(
-                                        self.request.target.as_str(),
-                                        "__consumer_offsets"
-                                            | "__transaction_state"
-                                            | "__cluster_metadata"
-                                    );
+                                    && queue::KAFKA_INTERNAL
+                                        .contains(&self.request.target.as_str());
                                 if internal {
                                     ui.colored_label(theme::colors(ui).warn, l("内部主题只读"));
                                 }
@@ -1252,7 +1259,7 @@ impl Workspace {
             if blocked && self.pending.is_some() && self.history.rows.is_empty() {
                 loading_panel(ui, log, false);
             } else {
-                match self.history.list(ui, log.height().max(1.)) {
+                match self.history.list(ui, log.height().max(1.), &p.driver) {
                     feed::Change::Selected => {
                         self.inspect_next = self.history.selected;
                         ui.ctx().request_repaint();

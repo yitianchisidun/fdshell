@@ -146,6 +146,9 @@ pub(crate) struct Hints {
     pub selected: Option<usize>,
 }
 impl Hints {
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
     pub fn reset(&mut self) {
         self.prefix.clear();
         self.dismiss();
@@ -309,7 +312,9 @@ impl Hints {
         }
         self.dismiss();
         match packet.as_slice() {
-            b"\x1b[A" | b"\x1b[B" | b"\x10" | b"\x0e" => self.browsing_history = true,
+            b"\x1b[A" | b"\x1b[B" | b"\x1bOA" | b"\x1bOB" | b"\x10" | b"\x0e" => {
+                self.browsing_history = true
+            }
             b"\r" | b"\x03" => {
                 self.browsing_history = false;
             }

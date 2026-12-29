@@ -569,7 +569,7 @@ pub(crate) async fn update_one(
     patch.write(link, Some(value)).await
 }
 mod expanded;
-pub(crate) use expanded::{Expanded, TOO_BIG, VALUE_LIMIT};
+pub(crate) use expanded::{Expanded, FieldNote, Scratch, TOO_BIG, VALUE_LIMIT};
 impl Editor {
     pub fn revert_current(&mut self) -> bool {
         self.inline = false;
@@ -581,7 +581,7 @@ impl Editor {
     pub fn dirty(&self) -> bool {
         self.added > 0 || self.changed() || !self.other.is_empty() || !self.removed.is_empty()
     }
-    pub(super) fn pending_cell(&self, row: usize, col: usize) -> Option<Option<&str>> {
+    pub(crate) fn pending_cell(&self, row: usize, col: usize) -> Option<Option<&str>> {
         if (row, col) == self.position() && self.changed() {
             return Some((!self.null).then_some(self.value.as_str()));
         }
@@ -837,6 +837,7 @@ impl Browser {
             }
             self.matches = Default::default();
         }
+        self.scratch = Default::default();
         self.editor = None;
         if let Some(slot) = self.slot() {
             self.totals.remove(&slot);

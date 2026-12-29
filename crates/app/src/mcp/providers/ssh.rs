@@ -159,11 +159,32 @@ pub(super) async fn execute(
 ) -> Result<String, &'static str> {
     let (cmd, _lease) = adapter::approved_ssh(p, password)
         .await
-        .map_err(|_| SPAWN_ERROR)?;
+        .map_err(|e| match e {
+            adapter::host::BLOCKED
+            | adapter::host::CACHE
+            | adapter::host::STALE
+            | adapter::HOST_CHANGED => {
+                "SSH_HOST_KEY: verify the host key in the desktop before reconnecting."
+            }
+            _ => SPAWN_ERROR,
+        })?;
     let output = tokio::time::timeout(Duration::from_secs(30), collect(cmd, line))
         .await
         .map_err(|_| "SSH_TIMEOUT: command timed out. Remote outcome unknown. Do not replay.")??;
     Ok(present(output, password, &p.user))
+}
+
+// Emit in blocks so the wall-clock guard tests the pipe, not thousands
+// of cmd.exe formatting and stderr redirection operations on a busy host.
+#[cfg(test)]
+pub(super) fn overflow_fixture(stderr: bool) -> String {
+    let suffix = if stderr { " 1>&2" } else { "" };
+    let command = format!(
+        "for /L %i in (1,1,100000) do @echo {}{suffix}",
+        "1234567890".repeat(44)
+    );
+    assert!(command.len() <= 512);
+    command
 }
 
 #[cfg(test)]
@@ -250,10 +271,9 @@ mod tests {
 
     #[tokio::test]
     async fn stderr_limit_does_not_block_or_hide_status() -> TestResult {
-        let command =
-            "for /L %i in (1,1,20000) do @echo 1234567890123456789012345678901234567890 1>&2";
+        let command = overflow_fixture(true);
         let result =
-            tokio::time::timeout(Duration::from_secs(8), collect(client(), command)).await?;
+            tokio::time::timeout(Duration::from_secs(8), collect(client(), &command)).await?;
         assert!(matches!(result, Err(OVERFLOW)));
         let raw = collect(client(), "echo good&echo diagnostic 1>&2&exit /b 9").await?;
         assert_eq!(raw.code, 9);

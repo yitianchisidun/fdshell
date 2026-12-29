@@ -22,7 +22,10 @@ const CAP: usize = 512 * 1024;
 tokio::task_local! {
     pub(crate) static LOOPBACK_CA: (u16, tokio_native_tls::native_tls::Certificate);
 }
-pub(super) const AUTH: &str = "登录失败。请检查账号、权限、证书和加密设置，不会自动降级。";
+pub(super) const AUTH: &str = "身份验证失败。请重新输入密码或检查账号权限。";
+pub(crate) const DISCONNECTED: &str = "连接已中断。请检查网络或 VPN，确认服务可达后重新连接。";
+pub(crate) const DATABASE: &str = "无法切换 Redis 逻辑库。请检查库编号、SELECT 权限和集群模式。";
+const RESPONSE: &str = "Redis 响应异常。";
 // Only a desktop directory, its key tabs and its console can retain this.
 // Logical DB selection may change; switching endpoints or TLS settings may not.
 #[derive(Clone)]
@@ -79,13 +82,42 @@ impl Link {
         self.next.store(true, Ordering::Release);
     }
 }
-pub(super) fn probe_error(err: &redis::RedisError) -> &'static str {
-    if err.is_io_error() {
-        crate::adapter::UNREACHABLE
+pub(crate) fn probe_error(err: &redis::RedisError) -> &'static str {
+    if err.code() == Some("NOPERM") {
+        return "读取失败，请检查权限或重新连接。";
+    }
+    read_error(err, RESPONSE)
+}
+
+pub(super) fn read_error(err: &redis::RedisError, fallback: &'static str) -> &'static str {
+    if err.is_timeout() {
+        "操作超时，请检查网络和服务器状态。"
+    } else if err.is_connection_dropped() {
+        DISCONNECTED
+    } else if err.is_io_error() {
+        // redis-rs 1.8 exposes its I/O source behind Arc<dyn Error>.
+        // A missing route is not a stale socket eligible for another probe.
+        let kind = std::error::Error::source(err)
+            .and_then(|cause| {
+                cause.downcast_ref::<io::Error>().or_else(|| {
+                    cause
+                        .downcast_ref::<Arc<dyn std::error::Error + Send + Sync>>()?
+                        .downcast_ref::<io::Error>()
+                })
+            })
+            .map(io::Error::kind);
+        match kind {
+            Some(
+                io::ErrorKind::NetworkDown
+                | io::ErrorKind::NetworkUnreachable
+                | io::ErrorKind::HostUnreachable,
+            ) => crate::adapter::UNREACHABLE,
+            _ => RESPONSE,
+        }
     } else if matches!(err.code(), Some("NOAUTH" | "WRONGPASS")) {
         AUTH
     } else {
-        "Redis 响应异常。"
+        fallback
     }
 }
 
@@ -121,31 +153,26 @@ pub(crate) async fn connect(p: &Profile, secret: &str) -> Result<Link, &'static 
     let db = if p.database.is_empty() {
         0u32
     } else {
-        p.database.parse().map_err(|_| AUTH)?
+        p.database.parse().map_err(|_| DATABASE)?
     };
     let named = !p.user.is_empty() && p.user != "default";
     if named && secret.is_empty() {
         return Err(AUTH);
     }
-    let mut opts = RedisConnectionInfo::default().set_skip_set_lib_name();
-    if !named {
-        opts = opts.set_db(i64::from(db));
-        if !secret.is_empty() {
-            opts = opts.set_password(secret);
-        }
-    }
+    let opts = RedisConnectionInfo::default().set_skip_set_lib_name();
     let socket = TcpStream::connect((p.host.as_str(), p.port))
         .await
         .map_err(|_| crate::adapter::UNREACHABLE)?;
     let mut link = if p.tls {
-        let tls = tokio_native_tls::native_tls::TlsConnector::new().map_err(|_| AUTH)?;
+        let tls = tokio_native_tls::native_tls::TlsConnector::new()
+            .map_err(|_| crate::adapter::TLS_FAILED)?;
         #[cfg(test)]
         let tls = match LOOPBACK_CA.try_with(Clone::clone) {
             Ok((port, ca)) if p.host == "127.0.0.1" && p.port == port => {
                 tokio_native_tls::native_tls::TlsConnector::builder()
                     .add_root_certificate(ca)
                     .build()
-                    .map_err(|_| AUTH)?
+                    .map_err(|_| crate::adapter::TLS_FAILED)?
             }
             _ => tls,
         };
@@ -157,21 +184,43 @@ pub(crate) async fn connect(p: &Profile, secret: &str) -> Result<Link, &'static 
     } else {
         start(socket, &opts).await
     }?;
-    if named {
-        // redis-rs retries a rejected two-argument AUTH without the username
-        // on legacy servers. A named account must never become "default".
-        let mut auth = redis::pipe();
-        auth.cmd("AUTH").arg(&p.user).arg(secret);
-        if db != 0 {
-            auth.cmd("SELECT").arg(db);
+    if secret.is_empty() && db == 0 {
+        return Ok(link);
+    }
+    // Keep the replies separate in one round trip. redis-rs can otherwise
+    // retry AUTH without a rejected username or hide a failed SELECT.
+    let mut setup = redis::pipe();
+    if !secret.is_empty() {
+        setup.cmd("AUTH");
+        if named {
+            setup.arg(&p.user);
         }
-        let reply = auth
-            .query_async::<Vec<redis::Value>>(&mut link.inner)
-            .await
-            .map_err(|_| AUTH)?;
-        if reply.len() != 1 + usize::from(db != 0) || reply.iter().any(|v| *v != redis::Value::Okay)
-        {
-            return Err(AUTH);
+        setup.arg(secret);
+    }
+    if db != 0 {
+        setup.cmd("SELECT").arg(db);
+    }
+    let redis::Value::Array(replies) = setup
+        .ignore_errors()
+        .query_async::<redis::Value>(&mut link.inner)
+        .await
+        .map_err(|e| probe_error(&e))?
+    else {
+        return Err(RESPONSE);
+    };
+    if replies.len() != usize::from(!secret.is_empty()) + usize::from(db != 0) {
+        return Err(RESPONSE);
+    }
+    for (i, reply) in replies.iter().enumerate() {
+        match reply {
+            redis::Value::Okay => {}
+            redis::Value::ServerError(error) => match error.code() {
+                "NOAUTH" | "WRONGPASS" => return Err(AUTH),
+                "ERR" | "NOPERM" if i == 0 && !secret.is_empty() => return Err(AUTH),
+                "ERR" | "NOPERM" => return Err(DATABASE),
+                _ => return Err(RESPONSE),
+            },
+            _ => return Err(RESPONSE),
         }
     }
     Ok(link)
@@ -192,7 +241,7 @@ async fn start<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         redis::AsyncConnectionConfig::default(),
     )
     .await
-    .map_err(|_| AUTH)?;
+    .map_err(|e| probe_error(&e))?;
     Ok(Link {
         temporary: None,
         inner,
@@ -337,6 +386,20 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Limited<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lost_route_is_distinct_from_a_dropped_socket_or_invalid_reply() {
+        use io::ErrorKind::*;
+        for (kind, expected) in [
+            (NetworkDown, crate::adapter::UNREACHABLE),
+            (NetworkUnreachable, crate::adapter::UNREACHABLE),
+            (HostUnreachable, crate::adapter::UNREACHABLE),
+            (ConnectionReset, DISCONNECTED),
+            (InvalidData, RESPONSE),
+        ] {
+            assert_eq!(probe_error(&io::Error::from(kind).into()), expected);
+        }
+    }
+
     #[tokio::test]
     async fn renew_budget_at_completed_reply_only() -> io::Result<()> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

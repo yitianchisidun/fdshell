@@ -1208,7 +1208,7 @@ fn row_menu_copies_exact_wire_text_or_binary_without_changing_selection()
         let label = h.rows[0].copy_label();
         let draw = |h: &mut History, events| {
             frame(&ctx, events, |ui| {
-                h.list(ui, 240.);
+                h.list(ui, 240., "mqtt");
             })
         };
         let press = |pos, button, pressed| {
@@ -1413,7 +1413,7 @@ fn tall_bubble_and_lane_have_stable_click_targets_for_both_directions() {
             let mut previous = None;
             for _ in 0..45 {
                 let result = frame(&ctx, vec![Event::PointerMoved(at)], |ui| {
-                    h.list(ui, 670.);
+                    h.list(ui, 670., "mqtt");
                 });
                 let bubble = result.shapes.iter().find_map(|s| match &s.shape {
                     egui::Shape::Rect(r)
@@ -1441,7 +1441,7 @@ fn tall_bubble_and_lane_have_stable_click_targets_for_both_directions() {
                         modifiers: Modifiers::NONE,
                     }],
                     |ui| {
-                        h.list(ui, 670.);
+                        h.list(ui, 670., "mqtt");
                     },
                 );
             }

@@ -18,6 +18,7 @@ mod find;
 mod options;
 mod panes;
 pub(crate) mod queues;
+mod receipt;
 mod scope;
 mod settings;
 #[cfg(test)]
@@ -138,9 +139,20 @@ struct Record {
     time: u64,
     msg: Message,
     out: bool,
+    live_send: bool,
     preview: feed::Preview,
 }
 impl Record {
+    fn detail_mode(&self) -> usize {
+        if self.preview.binary || std::str::from_utf8(&self.msg.body).is_err() {
+            3
+        } else {
+            1
+        }
+    }
+    fn on_screen(&self, paused: Option<u64>) -> bool {
+        self.live_send || paused.is_none_or(|end| self.seq <= end)
+    }
     fn size(&self) -> usize {
         self.msg.size() + self.packet.as_deref().map_or(0, Packet::size)
     }
@@ -153,7 +165,12 @@ struct History {
     seq: u64,
     selected: Option<u64>,
     menu_row: Option<u64>,
+    last_console: Option<u64>,
     paused: Option<u64>,
+    // Hidden arrivals never invalidate the virtual list unless they evict a row.
+    revision: u64,
+    last_send: Option<receipt::Published>,
+    locate: Option<u64>,
     direction: Option<bool>,
     search: String,
     find: Option<Box<find::BodyFind>>,
@@ -186,13 +203,18 @@ impl History {
             time,
             msg,
             out,
+            live_send: false,
             preview,
         };
+        if self.paused.is_none() {
+            self.revision += 1;
+        }
         self.size += record.size();
         self.rows.push_back(record);
         while (self.size > 16 * 1024 * 1024 || self.rows.len() > 5000)
             && let Some(old) = self.rows.pop_front()
         {
+            self.revision += 1;
             self.size -= old.size();
             self.search_cache.get_mut().evict(old.seq);
             if self.selected == Some(old.seq) {
@@ -206,7 +228,9 @@ impl History {
         self.rendered = String::new();
     }
     fn current(&self) -> Option<&Record> {
-        let seq = self.selected?;
+        self.record(self.selected?)
+    }
+    fn record(&self, seq: u64) -> Option<&Record> {
         self.rows
             .get(self.rows.binary_search_by_key(&seq, |r| r.seq).ok()?)
     }
@@ -217,6 +241,7 @@ impl History {
         let Some(row) = self.rows.remove(i) else {
             return;
         };
+        self.revision += 1;
         self.size -= row.size();
         self.search_cache.get_mut().evict(seq);
         if self.selected == Some(seq) {
@@ -454,6 +479,9 @@ impl Workspace {
         if !self.ready || self.pending.is_some() {
             return;
         }
+        if matches!(a, Action::Publish(_)) {
+            self.history.last_send = None;
+        }
         if !a.valid(p.protect) {
             self.error = mqtt::INVALID;
             return;
@@ -500,8 +528,13 @@ impl Workspace {
                     self.forget(&f);
                 }
             }
-            (Some(Action::Publish(m)), Ok(Receipt::Sent | Receipt::Confirmed)) => {
+            (Some(Action::Publish(m)), Ok(result @ (Receipt::Sent | Receipt::Confirmed))) => {
                 self.history.push(m, true);
+                self.history.published(if matches!(result, Receipt::Sent) {
+                    "已发出 · QoS 0"
+                } else {
+                    "服务器已确认"
+                });
             }
             (_, Err(e)) => {
                 self.timer = None;
@@ -551,7 +584,10 @@ impl Workspace {
                     };
                     let retry = (self.ready || self.retries > 0)
                         && p.mqtt.as_ref().is_some_and(|s| s.reconnect)
-                        && e == mqtt::LOST;
+                        && matches!(
+                            e,
+                            mqtt::LOST | mqtt::CONNECT_TIMEOUT | crate::queue::NETWORK
+                        );
                     self.error = e;
                     self.stop();
                     if retry {

@@ -66,21 +66,21 @@ def run(root, listener, tests, app):
     def serve():
         # Each first-use attempt starts with a strict refusal and a probe.
         # Rotate before confirmation, then again after the successful reconnect.
-        for n in range(1, 10):
+        for n in range(1, 17):
             try:
                 conn, _ = listener.accept()
             except OSError:
                 return
             stages.append(n)
             with conn, paramiko.Transport(conn) as ssh:
-                ssh.add_server_key(changed if n in (3, 4, 9) else stable)
+                ssh.add_server_key(changed if n in (3, 4, 9, 10, 12, 13, 14) else stable)
                 try:
                     ssh.start_server(server=Fixture())
                     channel = ssh.accept(5)
                     if channel is not None:
                         ssh.join(3)
                 except (EOFError, OSError, paramiko.SSHException):
-                    if n in (7, 8) and n not in accepted:
+                    if n in (7, 8, 14, 16) and n not in accepted:
                         raise
 
     threading.Thread(target=serve, daemon=True).start()
@@ -92,15 +92,16 @@ def run(root, listener, tests, app):
             FDSHELL_LOOP_PORT=str(listener.getsockname()[1]),
             FDSHELL_TRUST_APP=str(app),
             FDSHELL_TRUST_KEY=key,
+            FDSHELL_CHANGED_KEY="SHA256:" + base64.b64encode(hashlib.sha256(changed.asbytes()).digest()).decode("ascii").rstrip("="),
         ),
         stdout=sys.stdout,
         stderr=sys.stderr,
         timeout=85,
         check=True,
     )
-    if accepted != {7, 8} or len(stages) != 9:
+    if accepted != {7, 8, 14, 16} or len(stages) != 16:
         raise RuntimeError(f"Unexpected auth attempts {accepted} across {len(stages)} handshakes")
-    print("Verified 9 SSH handshakes, authentication only after approval and on pinned reconnect")
+    print("Verified 16 SSH handshakes, authentication only after approval and on pinned reconnect")
 
 
 if __name__ == "__main__":

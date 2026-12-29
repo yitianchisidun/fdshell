@@ -157,13 +157,21 @@ pub(super) fn show(
     if d.suggestions.is_empty() || d.busy {
         return;
     }
-    if !out.response.has_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
-        || out.response.clicked()
-    {
+    let menu = out.response.id.with("completion");
+    if ui.is_enabled() && super::controls::choosing_completion(ui, &out.response, menu) {
+        out.response.request_focus();
+    }
+    if !out.response.has_focus() || out.response.clicked() || !ui.is_enabled() {
         d.suggestions.clear();
         return;
     }
-    let Some(cursor) = out.cursor_range.map(|v| v.primary) else {
+    // TextEditOutput omits the cursor on the exact frame focus changed.
+    let Some(cursor) = out
+        .cursor_range
+        .or_else(|| out.state.cursor.range(&out.galley))
+        .map(|v| v.primary)
+    else {
+        d.suggestions.clear();
         return;
     };
     let r = out
@@ -184,7 +192,7 @@ pub(super) fn show(
     } else {
         (egui::Align2::LEFT_TOP, r.left_bottom() + vec2(0., 3.))
     };
-    egui::Area::new(out.response.id.with("completion"))
+    egui::Area::new(menu)
         .order(egui::Order::Foreground)
         .movable(false)
         .pivot(pivot)
@@ -228,6 +236,42 @@ pub(super) fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn click_completes_and_returns_to_sql_editor() -> crate::ui::ops_lab::TestResult {
+        use crate::ui::ops_lab::{click, frame, scene};
+        let ctx = scene();
+        let p = crate::Profile::new("postgres");
+        let page = crate::catalog::List {
+            tables: vec![crate::catalog::Preview::fixture().table],
+            stats: vec![],
+            more: false,
+            index: 0,
+        };
+        let b = Browser::from_page(page, None, &p, 0);
+        let mut ws = query::Workspace::default();
+        let id = ws.insert(query::Document::new(&p, None, "test".into()))?;
+        let d = ws.open.get_mut(&id).ok_or("missing")?;
+        let editor = egui::Id::new("test-editor");
+        d.doc.text = "sel".into();
+        d.range = 3..3;
+        ctx.memory_mut(|m| m.request_focus(editor));
+        candidates(d, &b, false);
+        let mut paint = |ui: &mut Ui| {
+            let keys = keys(ui, d, editor);
+            let out = egui::TextEdit::multiline(&mut d.doc.text)
+                .id(editor)
+                .code_editor()
+                .show(ui);
+            show(ui, d, &b, out, keys);
+        };
+        frame(&ctx, vec![], &mut paint);
+        click(&ctx, "SELECT ", &mut paint)?;
+        assert!(ctx.memory(|m| m.has_focus(editor)));
+        frame(&ctx, vec![egui::Event::Text("*".into())], &mut paint);
+        assert_eq!(d.doc.text, "SELECT *");
+        Ok(())
+    }
+
     #[test]
     fn dm_uses_ansi_identifiers_and_local_functions() -> Result<(), &'static str> {
         let mut p = crate::Profile::new("dm");

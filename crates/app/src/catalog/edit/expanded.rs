@@ -2,6 +2,38 @@
 use super::*;
 pub const VALUE_LIMIT: usize = 1024 * 1024;
 pub const TOO_BIG: &str = "单个字段编辑上限为 1 MiB。";
+/// Manually typed but not applied. These values are never part of a SQL patch,
+/// clipboard export or saved connection. Positions belong to one snapshot only.
+pub(crate) struct FieldNote {
+    pub text: String,
+    pub null: bool,
+    pub mode: usize,
+    pub decoded: bool,
+    pub source: Option<String>,
+}
+pub(crate) struct Scratch {
+    pub revision: Instant,
+    pub cells: std::collections::BTreeMap<(usize, usize), FieldNote>,
+}
+impl Default for Scratch {
+    fn default() -> Self {
+        Self {
+            revision: Instant::now(),
+            cells: Default::default(),
+        }
+    }
+}
+impl Browser {
+    pub fn field_notes(&mut self, slot: u64, revision: Instant) -> Option<&mut Scratch> {
+        let scratch = if self.slot() == Some(slot) {
+            &mut self.scratch
+        } else {
+            &mut self.parked.get_mut(&slot)?.scratch
+        };
+        (scratch.revision == revision).then_some(scratch)
+    }
+}
+
 pub(crate) struct Expanded {
     pub old: Option<String>,
     pub current: Option<String>,

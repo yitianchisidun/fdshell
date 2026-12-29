@@ -21,7 +21,7 @@ pub(super) fn sql_open_error(err: &'static str) -> &'static str {
         catalog::dm::ACCESS => {
             "DATABASE_ACCESS_DENIED: check the selected DM8 schema and account permissions."
         }
-        _ => FAILED,
+        _ => connection_error(err),
     }
 }
 

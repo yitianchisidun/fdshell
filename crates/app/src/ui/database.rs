@@ -687,6 +687,7 @@ impl Desktop {
             find.viewport_height = Some(height);
             find.actions = Some(&mut b.actions);
             find.writable = writable;
+            find.notes = Some(&b.scratch);
             find.editor = b.editor.as_mut();
             let count = v.rows.len() + find.editor.as_ref().map_or(0, |e| e.added);
             let rows = (0..count).collect::<Vec<_>>();

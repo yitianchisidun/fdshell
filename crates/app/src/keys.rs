@@ -97,13 +97,15 @@ async fn read_at(
     }
     meta.cmd("TYPE").arg(&key).cmd("TTL").arg(&key);
     let (kind, ttl): (String, i64) = if p.protect {
-        meta.query_async(&mut c.inner).await.map_err(|_| READ)?
+        meta.query_async(&mut c.inner)
+            .await
+            .map_err(|e| wire::read_error(&e, READ))?
     } else {
         const WATCH_FAILED: &str = "无法监视或读取该键，请检查权限或开启只读保护。";
         let (ack, kind, ttl): (String, String, i64) = meta
             .query_async(&mut c.inner)
             .await
-            .map_err(|_| WATCH_FAILED)?;
+            .map_err(|e| wire::read_error(&e, WATCH_FAILED))?;
         if ack != "OK" {
             return Err(WATCH_FAILED);
         }

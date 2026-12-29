@@ -2,6 +2,7 @@
 mod compare;
 mod log;
 mod placement;
+pub(super) mod ruling;
 use super::{Profile, localize as l};
 use crate::files::preview::{Page, Preview};
 use crate::files::text::{Confirm, Draft};
@@ -459,13 +460,23 @@ fn editor(
 ) -> egui::scroll_area::ScrollAreaOutput<egui::text_edit::TextEditOutput> {
     // Keep padding outside TextEdit. Its automatic scroll-to-caret includes
     // its own margin, which otherwise pushes a visible first row downward.
-    let padding = egui::Margin::symmetric(14, 12);
+    // The small editor promotes to virtual lines at 64 KiB. Reserve the
+    // largest possible label once so edits never move the text horizontally.
+    let rows = ruling::Ruling::new(ui, 65536, false);
+    let padding = egui::Margin {
+        left: rows.left as i8,
+        right: 14,
+        top: 12,
+        bottom: 12,
+    };
     let area = (ui.available_size() - padding.sum()).max(egui::Vec2::splat(1.));
     let output = egui::ScrollArea::both()
         .id_salt(id)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            egui::Frame::NONE
+            rows.clip(ui);
+            let slot = rows.reserve();
+            let response = egui::Frame::NONE
                 .inner_margin(padding)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -486,7 +497,9 @@ fn editor(
                     ui.add_enabled_ui(active, |ui| super::caret::code_edit(ui, edit))
                         .inner
                 })
-                .inner
+                .inner;
+            rows.text(slot, &response, 0, usize::MAX);
+            response
         });
     super::chrome::protect_scroll(ui.ctx(), &output);
     output
@@ -505,6 +518,11 @@ fn render(
     search: &mut crate::files::find::Find,
     mut log: Option<&mut crate::files::preview::log::Log>,
 ) {
+    let rows = ruling::Ruling::new(
+        ui,
+        body.len(),
+        body.wrapped || log.as_ref().is_some_and(|s| s.start != 0),
+    );
     ui.spacing_mut().item_spacing.y = 2.;
     let mut scroll = egui::ScrollArea::both()
         .id_salt(("file", index))
@@ -528,9 +546,20 @@ fn render(
         scroll
             .auto_shrink([false, false])
             .show_rows(ui, 20., body.len() + 1, |ui, range| {
+                rows.clip(ui);
+                let slot = rows.reserve();
+                let first = range.start;
+                let origin = ui.cursor().min.y + 11.;
+                rows.draw(
+                    slot,
+                    range.clone().take_while(|i| *i < body.len()).map(|i| {
+                        let top = origin + 22. * (i - first) as f32;
+                        (i, top, top + 22.)
+                    }),
+                );
                 egui::Frame::NONE
                     .inner_margin(egui::Margin {
-                        left: 14,
+                        left: rows.left as i8,
                         right: 14,
                         top: 12,
                         bottom: 0,
@@ -993,6 +1022,128 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    #[ignore = "File window screenshots require a graphics adapter and FDSHELL_GLASS_PATH"]
+    fn filewindow_capture_rows() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::files::{find::Find, preview::log::Log};
+        let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+        std::fs::create_dir_all(&root)?;
+        let rt = tokio::runtime::Runtime::new()?;
+        let sample = "name: preview\n\nservices:\n  web:\n    image: nginx:stable\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:8080:80\"\n    environment:\n      APP_NAME: \"本地预览\"\n      DEBUG: \"false\"\n    volumes:\n      - ./site:/usr/share/nginx/html:ro\n      - ./logs:/var/log/nginx\n";
+        for (mode, dark) in [("light", false), ("dark", true)] {
+            let ctx = egui::Context::default();
+            crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+            crate::ui::theme::install(&ctx);
+            ctx.set_theme(if dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+            let mut cap = crate::ui::test_frame::Capture::new(&rt, &ctx)?;
+            let mut d = Draft::new(sample)?;
+            let mut chunk = Draft::new(&sample.repeat(500))?;
+            assert!(chunk.lines.is_some());
+            let mut search = Find::default();
+            let mut log = Log::default();
+            log.start = 2048;
+            let page = Page::new("09:40:01 INFO  starting\n09:40:02 INFO  ready\n\n09:40:03 WARN  retry\n09:40:04 INFO  completed\n".repeat(10));
+            for (name, file) in [
+                ("compose", "compose.yaml"),
+                ("large", "batch.yaml"),
+                ("log", "server.log"),
+            ] {
+                for scale in [100, 125, 150, 175, 200] {
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(640., 380.),
+                        )),
+                        ..Default::default()
+                    };
+                    raw.viewports
+                        .entry(egui::ViewportId::ROOT)
+                        .or_default()
+                        .native_pixels_per_point = Some(scale as f32 / 100.);
+                    let out = ctx.run(raw, |ctx| {
+                        crate::ui::chrome::file_window(
+                            ctx,
+                            &format!("demo · /srv/app/{file}"),
+                            false,
+                            None,
+                            |ui| match name {
+                                "compose" => {
+                                    editor(ui, egui::Id::new(name), &mut d, "yaml");
+                                }
+                                "large" => crate::ui::document::editor(
+                                    ui,
+                                    egui::Id::new(name),
+                                    &mut chunk,
+                                    "yaml",
+                                    &mut search,
+                                    rt.handle(),
+                                ),
+                                _ => render(ui, &page, "纯文本", 0, &mut search, Some(&mut log)),
+                            },
+                        )
+                    });
+                    let path = root.join(format!("{name}-{mode}-{scale}.png"));
+                    cap.push(&ctx, &out, Some(&path))?;
+                    let pix = image::open(&path)?.into_rgb8();
+                    let px = |y: u32| pix.get_pixel(pix.width() / 2, y * scale / 100);
+                    assert_ne!(px(57), px(79), "{path:?}");
+                    assert_eq!(px(57), px(100), "{path:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn editor_copy_excludes_ruling_and_preserves_spaces() -> Result<(), &'static str> {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("copy-doc");
+        let sample = "name: 例子\n\n  key: true\n";
+        let mut d = Draft::new(sample)?;
+        let mut output = Vec::new();
+        for frame in 0..3 {
+            let mut raw = egui::RawInput::default();
+            if frame == 1 {
+                let modifiers = egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                };
+                raw.modifiers = modifiers;
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                });
+            }
+            if frame == 2 {
+                raw.events.push(egui::Event::Copy);
+            }
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if frame == 0 {
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
+                    editor(ui, id, &mut d, "yaml");
+                });
+            });
+            for cmd in out.platform_output.commands {
+                if let egui::OutputCommand::CopyText(s) = cmd {
+                    output.push(s);
+                }
+            }
+        }
+        assert_eq!(output, [sample]);
+        assert!(!d.dirty());
+        Ok(())
+    }
+
     #[test]
     fn editing_text_and_saving_requires_an_explicit_shortcut() -> Result<(), &'static str> {
         let ctx = egui::Context::default();

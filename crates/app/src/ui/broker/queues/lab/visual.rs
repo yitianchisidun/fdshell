@@ -402,8 +402,28 @@ fn mqtt_service_views() -> TestResult {
     steps(&mut mqtt, &[l("发布"), l("冻结显示")])?;
     assert_eq!(mqtt.history.paused, Some(2));
     mqtt.draft.body = r#"{"reading":18,"voltage":208}"#.into();
+    mqtt.draft.qos = 1;
     steps(&mut mqtt, &[l("发布"), "#mqtt-paused"])?;
-    assert_eq!(mqtt.history.counts(), [1, 1]);
+    assert_eq!(mqtt.history.counts(), [1, 2]);
+    assert_eq!(mqtt.history.rows.len(), 4);
+    assert_eq!(mqtt.history.paused, Some(2));
+    assert!(
+        mqtt.history
+            .rows
+            .iter()
+            .filter(|r| r.seq > 2)
+            .all(|r| mqtt.history.visible(r) == r.out)
+    );
+    mqtt.history.search = "no-such-message".into();
+    steps(
+        &mut mqtt,
+        &["#mqtt-filtered", l("清除筛选并查看"), "#mqtt-reveal"],
+    )?;
+    assert_eq!(mqtt.history.paused, Some(2));
+    assert_eq!(mqtt.history.counts(), [1, 2]);
+    assert!(mqtt.history.selected.is_some());
+    mqtt.history.deselect();
+    mqtt.draft.qos = 0;
     steps(
         &mut mqtt,
         &[
@@ -539,7 +559,17 @@ fn queue_service_views() -> TestResult {
             assert!(w.request.key.is_empty());
             steps(&mut w, &[l("绑定"), "#rabbitmq-bind", label("bind")])?;
             assert_eq!(w.request.exchange, fanout);
-            steps(&mut w, &[l("发布")])?;
+            w.history.search = "hidden-value".into();
+            steps(
+                &mut w,
+                &[
+                    l("发布"),
+                    "#rabbitmq-sent-filtered",
+                    l("清除筛选并查看"),
+                    "#rabbitmq-sent",
+                ],
+            )?;
+            assert!(w.history.current().is_some_and(|r| r.out));
             assert_eq!(w.status, "已发布");
             assert_eq!(w.history.rows.len(), 1);
             assert_eq!(w.history.rows[0].msg.topic, fanout);
@@ -571,6 +601,7 @@ fn queue_service_views() -> TestResult {
             w.request.key = "sensor-37".into();
             w.request.payload = "status-online".into();
             w.format = false;
+            w.history.search = "hidden-value".into();
             if driver == "rocketmq" {
                 w.request.tags = "green".into();
             }
@@ -578,6 +609,9 @@ fn queue_service_views() -> TestResult {
                 &mut w,
                 &[
                     l("发布"),
+                    &format!("#{driver}-sent-filtered"),
+                    l("清除筛选并查看"),
+                    &format!("#{driver}-sent"),
                     l("收起发布区"),
                     l("最新"),
                     l("时间"),
@@ -587,6 +621,7 @@ fn queue_service_views() -> TestResult {
                 ],
             )?;
             assert_eq!(w.status, "已发布");
+            assert!(w.history.current().is_some_and(|r| r.out));
             assert!(w.request.timestamp > 0);
             if driver == "kafka" {
                 assert!(w.partitions[1].metrics.is_none());

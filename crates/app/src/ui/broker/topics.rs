@@ -44,25 +44,25 @@ fn trend_cache_tracks_pause_clear_and_message_direction() {
     assert_eq!(history.trend.values, [202.]);
 }
 
-// Topics are immutable within a record. An append changes the sequence even
-// when eviction keeps the row count constant. A selective clear changes len.
+// A frozen feed may interleave hidden deliveries with live sends. The
+// revision tracks visible appends, selective clears and index-changing evictions.
 // Retain only the first row index and count per topic, never payloads or names.
 #[derive(Default)]
 pub(super) struct TopicCounts {
-    stamp: Option<(u64, usize, Option<u64>)>,
+    stamp: Option<(u64, Option<u64>)>,
     entries: Vec<(usize, usize)>,
 }
 
 impl TopicCounts {
-    fn update(&mut self, rows: &VecDeque<Record>, seq: u64, paused: Option<u64>) {
-        let stamp = Some((seq, rows.len(), paused));
+    fn update(&mut self, rows: &VecDeque<Record>, revision: u64, paused: Option<u64>) {
+        let stamp = Some((revision, paused));
         if self.stamp == stamp {
             return;
         }
         let mut counts = BTreeMap::new();
         for (i, r) in rows.iter().enumerate() {
-            if paused.is_some_and(|end| r.seq > end) {
-                break;
+            if !r.on_screen(paused) {
+                continue;
             }
             counts.entry(r.msg.topic.as_str()).or_insert((i, 0)).1 += 1;
         }
@@ -80,7 +80,7 @@ fn topic_counts_track_pause_clear_and_rolling_history() {
         ..Default::default()
     };
     let check = |h: &mut History, expected: &[(usize, usize)]| {
-        h.topic_counts.update(&h.rows, h.seq, h.paused);
+        h.topic_counts.update(&h.rows, h.revision, h.paused);
         assert_eq!(h.topic_counts.entries, expected);
     };
     h.push(msg("b"), true);
@@ -89,6 +89,10 @@ fn topic_counts_track_pause_clear_and_rolling_history() {
     check(&mut h, &[(1, 2), (0, 1)]);
     h.paused = Some(2);
     check(&mut h, &[(1, 1), (0, 1)]);
+    // An echo may arrive before the publish acknowledgement.
+    h.push(msg("c"), true);
+    h.published("服务器已确认");
+    check(&mut h, &[(1, 1), (0, 1), (3, 1)]);
     h.direction = Some(true);
     h.clear_visible();
     check(&mut h, &[(0, 1)]);
@@ -105,7 +109,8 @@ fn topic_counts_track_pause_clear_and_rolling_history() {
 
 impl History {
     pub(super) fn topic_tree(&mut self, ui: &mut Ui) -> Option<Topic> {
-        self.topic_counts.update(&self.rows, self.seq, self.paused);
+        self.topic_counts
+            .update(&self.rows, self.revision, self.paused);
         // Flat visual rows prevent recursion on very deep, untrusted topics.
         let mut entries = Vec::new();
         let mut last = "";

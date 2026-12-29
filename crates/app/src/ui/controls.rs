@@ -265,6 +265,18 @@ pub(crate) fn page_arrow(ui: &mut Ui, first: bool, name: &str) -> bool {
     )
     .clicked()
 }
+/// Keep the owner active through a foreground completion click, but never
+/// take focus back from an unrelated control or a different editor.
+pub(crate) fn choosing_completion(ui: &Ui, owner: &egui::Response, id: egui::Id) -> bool {
+    owner.lost_focus()
+        && ui.memory(|m| m.focused().is_none())
+        && ui.input(|i| i.pointer.primary_pressed() || i.pointer.primary_clicked())
+        && ui
+            .input(|i| i.pointer.interact_pos())
+            .and_then(|p| ui.ctx().layer_id_at(p))
+            == Some(egui::LayerId::new(egui::Order::Foreground, id))
+}
+
 pub(crate) fn row(
     ui: &mut Ui,
     icon: &str,

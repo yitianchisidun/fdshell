@@ -15,6 +15,22 @@ const BRIDGE: &[u8] = &BRIDGE_BYTES;
 const BRIDGE_HASH: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/queuebridge.sha256"));
 const FAILED: &str = "消息队列请求失败，请检查地址、协议和权限。";
 const UNKNOWN: &str = "操作结果未知，请先核实服务器状态。";
+// Kafka 4.3 Topic.validate / Topic.isInternal and the KRaft metadata log.
+pub const KAFKA_INTERNAL: [&str; 4] = [
+    "__consumer_offsets",
+    "__transaction_state",
+    "__share_group_state",
+    "__cluster_metadata",
+];
+
+pub fn kafka_topic(name: &str) -> bool {
+    (1..=249).contains(&name.len())
+        && !matches!(name, "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 #[derive(Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]
 pub struct KafkaFields {
@@ -236,6 +252,9 @@ pub async fn run(p: &Profile, password: &str, r: &Request) -> Result<Vec<Item>, 
     if !p.queue()
         || p.validation_error().is_some()
         || p.protect && r.write()
+        || (p.driver == "kafka"
+            && matches!(r.op.as_str(), "publish" | "create")
+            && (!kafka_topic(&r.target) || KAFKA_INTERNAL.contains(&r.target.as_str())))
         || r.partition > i32::MAX as u32
         || (r.kafka.is_some() && (p.driver != "kafka" || r.op != "publish" || !r.key.is_empty()))
         || (r.binary && r.kafka.is_none())
@@ -274,6 +293,8 @@ pub async fn run(p: &Profile, password: &str, r: &Request) -> Result<Vec<Item>, 
         "" => reply.items.ok_or(err),
         "unsupported" => Err(UNSUPPORTED),
         "denied" => Err(DENIED),
+        "tls" if !r.write() => Err(crate::adapter::TLS_FAILED),
+        "connection" if !r.write() => Err(NETWORK),
         "timeout" if !r.write() => Err(READ_TIMEOUT),
         "management" => Err(MANAGEMENT),
         "routing" => Err(ROUTING),
@@ -284,6 +305,7 @@ pub async fn run(p: &Profile, password: &str, r: &Request) -> Result<Vec<Item>, 
 pub(crate) const UNSUPPORTED: &str = "此 Proxy 不支持该操作，请改用 Remoting。";
 pub(crate) const DENIED: &str = "请检查凭据、命名空间和资源权限。";
 pub(crate) const READ_TIMEOUT: &str = "请求超时";
+pub(crate) const NETWORK: &str = "无法连接消息服务，请检查 VPN、网络和服务端口。";
 pub(crate) const MANAGEMENT: &str = "无法读取管理 API，可直接输入队列名。";
 pub(crate) const ROUTING: &str = "未确认路由，请检查交换机和路由键。";
 pub(crate) const TOO_LARGE: &str = "结果过大，请减少读取条数。";

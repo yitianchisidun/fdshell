@@ -139,6 +139,35 @@ impl Session {
         s.read(&mut self.channel, 0).await
     }
 
+    pub(crate) async fn log(
+        &mut self,
+        path: &str,
+        offset: Option<u64>,
+        padding: u64,
+    ) -> Result<(u64, u64, Vec<u8>)> {
+        use super::preview::log;
+        let (parent, name) = self.target(path, false).await?;
+        let source = self.source(&parent, &name, usize::MAX).await?;
+        if !log::matches(&source.entry) || padding > 12 * 1024 {
+            return Err(INVALID);
+        }
+        let raw = log::window(
+            &mut self.channel,
+            &source,
+            |size| {
+                let start = offset
+                    .unwrap_or_else(|| size.saturating_sub(MAX_TEXT as u64))
+                    .min(size);
+                start.saturating_sub(padding)
+                    ..start.saturating_add(MAX_TEXT as u64 + padding).min(size)
+            },
+            false,
+        )
+        .await?
+        .ok_or(INVALID)?;
+        Ok((raw.entry.size.ok_or(INVALID)?, raw.range.start, raw.bytes))
+    }
+
     async fn create(&mut self, parent: &str, name: &str, value: &str) -> Result<()> {
         let path = destination(parent, name).ok_or(INVALID)?;
         self.channel

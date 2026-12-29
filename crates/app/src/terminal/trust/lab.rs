@@ -11,6 +11,10 @@ struct Fixture {
 
 static LAB: OnceLock<Fixture> = OnceLock::new();
 
+pub(crate) fn directory() -> Option<PathBuf> {
+    LAB.get().map(|lab| lab.dir.clone())
+}
+
 pub(crate) fn isolate(cmd: &mut Command, p: &Profile) -> Result<(), &'static str> {
     let Some(lab) = LAB.get() else { return Ok(()) };
     if p.host != "127.0.0.1" || p.port != lab.port || p.user != "fixture" || p.has_password() {
@@ -109,5 +113,52 @@ fn host_review_loopback() -> Result<(), Box<dyn std::error::Error>> {
     assert!(wait(&changed) == Status::Failed(adapter::HOST_CHANGED));
     assert!(changed.fingerprint(&p).is_none());
     assert_eq!(std::fs::read(dir.join("review_hosts"))?, saved);
+    let review = rt.block_on(adapter::host::inspect(p.clone()))?;
+    assert!(review.old.iter().any(|v| v.hash == key));
+    let new = std::env::var("FDSHELL_CHANGED_KEY")?;
+    assert_eq!(review.current.hash, new);
+    assert!(!review.accepts(&p, &key));
+    let mut other = p.clone();
+    other.user = "someone".into();
+    assert!(!review.accepts(&other, &new));
+    // A different key at the second handshake must never be bound.
+    assert!(
+        rt.block_on(adapter::host::enroll(p.clone(), review, new.clone()))
+            .is_err()
+    );
+    let mut scoped = crate::Desktop::bind_loopback_from_terminal(&p, &dir)?;
+    assert_eq!(
+        scoped
+            .ssh_pin
+            .as_deref()
+            .and_then(|key| key.key())
+            .map(|k| k.hash),
+        Some(new)
+    );
+    assert!(scoped.valid());
+    rt.block_on(adapter::host::check_modes(&scoped))?;
+    let from_disk: crate::model::Profile = serde_json::from_slice(&serde_json::to_vec(&scoped)?)?;
+    assert!(from_disk.same_target(&scoped));
+    let mut old = p.clone();
+    old.id = scoped.id;
+    old.set_password("loopback-only")?;
+    scoped.restore_credential(&old);
+    assert!(!scoped.has_password() && scoped.password().is_err());
+    scoped.set_password("")?;
+    let mut moved = scoped.clone();
+    moved.port = port.saturating_sub(1);
+    assert!(!moved.valid());
+    let wrong = Terminal::connect(&rt, ctx.clone(), scoped.clone(), Zeroizing::default());
+    assert!(wait(&wrong) == Status::Failed(adapter::HOST_CHANGED));
+    assert_eq!(std::fs::read(dir.join("review_hosts"))?, saved);
+    let original = connect();
+    assert!(wait(&original) == Status::Interactive);
+    drop(original);
+    // A later managed revocation must override the private connection pin.
+    let record = std::str::from_utf8(&saved)?.trim();
+    std::fs::write(dir.join("review_hosts"), format!("@revoked {record}\n"))?;
+    let stopped = rt.block_on(adapter::file_channel(&scoped, ""));
+    assert!(matches!(stopped, Err(adapter::host::BLOCKED)));
+    std::fs::write(dir.join("review_hosts"), &saved)?;
     Ok(())
 }

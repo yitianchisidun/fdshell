@@ -109,7 +109,7 @@ impl Destination {
         remember && saved.is_some_and(|old| old.credential_target() != p.credential_target())
     }
 
-    fn authorize(
+    pub(in crate::ui) fn authorize(
         &mut self,
         p: &mut Profile,
         saved: Option<&Profile>,

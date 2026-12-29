@@ -2,9 +2,48 @@
 use super::*;
 use keys::{Expiry, console::Query, directory, hash, logical, members, wire::Link};
 
-pub(super) const TYPES: &[&str] = &["string", "hash", "list", "set", "zset", "stream"];
+const TYPES: &[&str] = &["string", "hash", "list", "set", "zset", "stream"];
 const PAGE: usize = 24;
 const BUDGET: usize = 4600;
+
+pub(super) fn schema(kind: Kind, props: &mut Value) {
+    let key = |min| {
+        json!({"type":"string","minLength":min,"maxLength":1024,
+        "description":"Up to 1024 UTF-8 bytes without control characters"})
+    };
+    match kind {
+        Kind::Get | Kind::Set | Kind::RedisRead | Kind::RedisHset | Kind::RedisExpire => {
+            props["key"] = key(1);
+        }
+        Kind::RedisConsole => props["line"] = key(1),
+        Kind::RedisScan => {
+            props["prefix"] = key(0);
+            props["cursor"]["pattern"] = json!("^[0-9]+(?::[0-9]+)?$");
+            props["keyType"] = json!({"type":"string","enum":TYPES,
+                "description":"Optional on Redis 6+. Keep the same type and prefix for each page."});
+        }
+        _ => return,
+    }
+    match kind {
+        Kind::RedisRead => {
+            props["position"]["pattern"] = json!("^[0-9]+(?:[:-][0-9]+)?$");
+        }
+        Kind::RedisHset => {
+            props["field"] = key(1);
+            props["confirmKey"] = key(0);
+            for field in ["expected", "value"] {
+                props[field]["pattern"] = json!(r"^[^\r\n]*$");
+            }
+        }
+        Kind::RedisExpire => {
+            props["keyType"] = json!({"type":"string","enum":TYPES});
+            props["deadlineMs"]["pattern"] = json!("^(?:-1|0*[1-9][0-9]{0,18})$");
+            props["seconds"]["pattern"] = json!("^(?:persist|0*[1-9][0-9]{0,9})$");
+            props["confirmKey"] = key(0);
+        }
+        _ => {}
+    }
+}
 
 fn number(s: &str) -> Option<u64> {
     s.bytes()
@@ -41,6 +80,7 @@ pub(super) fn valid(kind: Kind, a: &Value) -> bool {
         Kind::RedisScan => {
             cursor(get("cursor")).is_some()
                 && (get("prefix").is_empty() || keys::valid_key(get("prefix")))
+                && (a.get("keyType").is_none() || TYPES.contains(&get("keyType")))
         }
         Kind::RedisRead => cursor(get("position")).is_some() || stream_id(get("position")),
         Kind::RedisHset => {
@@ -73,10 +113,14 @@ pub(super) async fn execute(
         if p.mcp_protected() {
             return Err(INVALID);
         }
-        let mut link = keys::wire::connect(p, secret).await.map_err(|_| FAILED)?;
+        let mut link = keys::wire::connect(p, secret)
+            .await
+            .map_err(connection_error)?;
         return change(&mut link, &a, kind).await;
     }
-    let mut link = ReadLease::connect(p, secret).await.map_err(|_| FAILED)?;
+    let mut link = ReadLease::connect(p, secret)
+        .await
+        .map_err(connection_error)?;
     let result = match kind {
         Kind::RedisConsole => {
             let query = Query::parse(a["line"].as_str().ok_or(INVALID)?).map_err(|_| INVALID)?;
@@ -88,7 +132,15 @@ pub(super) async fn execute(
             let prefix = a["prefix"].as_str().ok_or(INVALID)?;
             let token = a["cursor"].as_str().ok_or(INVALID)?;
             let mut page = json!({"db": p.db_index()});
-            scan(&mut link, "keys", prefix, token, &mut page).await?;
+            scan(
+                &mut link,
+                "keys",
+                prefix,
+                token,
+                a["keyType"].as_str(),
+                &mut page,
+            )
+            .await?;
             page.to_string()
         }
         Kind::RedisRead => {
@@ -132,6 +184,7 @@ async fn scan(
     kind: &str,
     target: &str,
     token: &str,
+    key_type: Option<&str>,
     page: &mut Value,
 ) -> Result<(), &'static str> {
     let (start, skip) = cursor(token).ok_or(INVALID)?;
@@ -149,6 +202,9 @@ async fn scan(
         cmd.arg("MATCH").arg(directory::prefix_glob(target));
     }
     cmd.arg("COUNT").arg(PAGE);
+    if let Some(filter) = key_type {
+        cmd.arg("TYPE").arg(filter);
+    }
     if kind == "hash" {
         cmd.arg("NOVALUES");
     }
@@ -156,7 +212,13 @@ async fn scan(
     let raw = cmd
         .query_async::<redis::Value>(&mut link.inner)
         .await
-        .map_err(|_| FAILED)?;
+        .map_err(|_| {
+            if key_type.is_some() {
+                "READ_FAILED: SCAN TYPE requires Redis 6+ and permission to scan the configured database."
+            } else {
+                FAILED
+            }
+        })?;
     let (next, count, n) = if kind == "set" {
         let (next, items): (u64, Vec<Vec<u8>>) =
             redis::from_redis_value(raw).map_err(|_| FAILED)?;
@@ -180,13 +242,21 @@ async fn scan(
             .collect::<Vec<_>>();
         let n = if kind == "keys" {
             let info = logical::metadata(link, &batch).await.map_err(|_| FAILED)?;
-            rows(
+            let consumed = rows(
                 page,
                 batch
                     .iter()
                     .zip(info)
                     .map(|(key, i)| json!({"key":key,"type":i.kind,"ttl":i.ttl,"length":i.length})),
-            )
+            );
+            if let Some(filter) = key_type {
+                // A key may expire or change type between SCAN and TYPE. Advance
+                // by the original batch positions even when a row disappears.
+                let rows = page["rows"].as_array_mut().ok_or(FAILED)?;
+                rows.retain(|row| row["type"] == filter && row["ttl"] != -2);
+                page["skipped"] = json!(skipped + consumed - rows.len());
+            }
+            consumed
         } else {
             let fields = hash::read_fields(link, target, batch)
                 .await
@@ -227,7 +297,7 @@ async fn read(link: &mut Link, key: &str, position: &str) -> Result<String, &'st
     }
     let mut page = json!({"type":kind,"ttl":ttl,"next":null});
     match kind.as_str() {
-        "hash" | "set" => scan(link, &kind, key, position, &mut page).await?,
+        "hash" | "set" => scan(link, &kind, key, position, None, &mut page).await?,
         "string" => {
             const WINDOW: usize = 1400;
             let start = number(position)
@@ -361,6 +431,52 @@ mod tests {
     type Test = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
+    fn redis_schema_and_parser_keep_page_tokens_and_expiry_guards() {
+        let read = Kind::RedisRead.schema();
+        assert_eq!(read["properties"]["key"]["minLength"], 1);
+        assert_eq!(read["properties"]["key"]["maxLength"], 1024);
+        assert!(read["properties"]["position"]["pattern"].is_string());
+        for position in ["0", "8:12", "1700000000000-1"] {
+            let args = json!({"key":"key","position":position});
+            assert_eq!(Kind::RedisRead.parse(&args.to_string()), Some(args));
+        }
+        let scan = Kind::RedisScan.schema();
+        assert_eq!(scan["properties"]["prefix"]["minLength"], 0);
+        assert_eq!(scan["properties"]["keyType"]["enum"], json!(TYPES));
+        assert_eq!(scan["required"], json!(["prefix", "cursor"]));
+        for key_type in TYPES {
+            let args = json!({"prefix":"a[*]","cursor":"0","keyType":key_type});
+            assert_eq!(Kind::RedisScan.parse(&args.to_string()), Some(args));
+        }
+        for key_type in [
+            json!(""),
+            json!("HASH"),
+            json!("hash MATCH *"),
+            json!(null),
+            json!(1),
+        ] {
+            let args = json!({"prefix":"","cursor":"0","keyType":key_type});
+            assert!(Kind::RedisScan.parse(&args.to_string()).is_none());
+        }
+        for cursor in ["-1", "1:2049", "2-0", "3:4:5"] {
+            let args = json!({"prefix":"","cursor":cursor});
+            assert!(Kind::RedisScan.parse(&args.to_string()).is_none());
+        }
+        let expire = Kind::RedisExpire.schema();
+        assert_eq!(expire["properties"]["keyType"]["enum"], json!(TYPES));
+        for (deadline, seconds, valid) in [
+            ("-1", "2147483647", true),
+            ("1700000000000", "persist", true),
+            ("-2", "1", false),
+            ("-1", "2147483648", false),
+            ("-1", "0", false),
+        ] {
+            let args = json!({"key":"key","keyType":"hash","deadlineMs":deadline,"seconds":seconds,"confirmKey":""});
+            assert_eq!(Kind::RedisExpire.parse(&args.to_string()).is_some(), valid);
+        }
+    }
+
+    #[test]
     fn redis_tools_cannot_change_databases_or_bypass_protection() {
         let mut p = Profile::new("redis");
         p.mcp_access = true;
@@ -368,6 +484,10 @@ mod tests {
         for (kind, args) in [
             (Kind::RedisConsole, json!({"line":"GETRANGE k 0 4095"})),
             (Kind::RedisScan, json!({"prefix":"a[*]","cursor":"5:2"})),
+            (
+                Kind::RedisScan,
+                json!({"prefix":"","cursor":"0","keyType":"hash"}),
+            ),
             (Kind::RedisRead, json!({"key":"k","position":"0"})),
             (
                 Kind::RedisHset,
@@ -417,6 +537,60 @@ mod tests {
         }
         let hset = json!({"key":"k","field":"f","expected":"a","value":"b","confirmKey":"other"});
         assert!(Kind::RedisHset.parse(&hset.to_string()).is_none());
+    }
+
+    #[tokio::test]
+    async fn typed_scan_keeps_empty_pages_and_skips_changed_keys() -> Test {
+        use keys::respond;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut p = Profile::new("redis");
+        p.host = "127.0.0.1".into();
+        p.port = listener.local_addr()?.port();
+        p.tls = false;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            respond(
+                &mut socket,
+                r"SCAN 0 MATCH a\** COUNT 24 TYPE hash",
+                "*2\r\n$1\r\n9\r\n*0\r\n",
+            )
+            .await?;
+            respond(
+                &mut socket,
+                r"SCAN 9 MATCH a\** COUNT 24 TYPE hash",
+                "*2\r\n$1\r\n0\r\n*3\r\n$3\r\na*A\r\n$3\r\na*B\r\n$3\r\na*C\r\n",
+            )
+            .await?;
+            respond(
+                &mut socket,
+                "TYPE a*A;TTL a*A;TYPE a*B;TTL a*B;TYPE a*C;TTL a*C",
+                "+string\r\n:-1\r\n+none\r\n:-2\r\n+hash\r\n:42\r\n",
+            )
+            .await?;
+            respond(&mut socket, "STRLEN a*A;HLEN a*C", ":9\r\n:3\r\n").await?;
+            respond(
+                &mut socket,
+                "SCAN 0 COUNT 24 TYPE stream",
+                "-ERR syntax error\r\n",
+            )
+            .await
+        });
+        let mut link = keys::wire::connect(&p, "").await?;
+        let mut page = json!({});
+        scan(&mut link, "keys", "a*", "0", Some("hash"), &mut page).await?;
+        assert_eq!(page, json!({"rows":[],"skipped":0,"next":"9"}));
+        scan(&mut link, "keys", "a*", "9", Some("hash"), &mut page).await?;
+        assert_eq!(
+            page,
+            json!({"rows":[{"key":"a*C","type":"hash","ttl":42,"length":3}],"skipped":2,"next":null})
+        );
+        assert!(
+            scan(&mut link, "keys", "", "0", Some("stream"), &mut page)
+                .await
+                .is_err()
+        );
+        server.await??;
+        Ok(())
     }
 
     #[tokio::test]

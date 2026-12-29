@@ -148,7 +148,13 @@ impl Workspace {
                             }
                         }
                     }
-                    self.notice.show(ui, &mut self.error);
+                    if !self.notice.show(ui, &mut self.error) {
+                        if matches!(self.pending, Some(Action::Publish(_))) {
+                            ui.caption(l("发送中…"));
+                        } else {
+                            self.history.receipt(ui);
+                        }
+                    }
                 });
             });
         ui.separator();
@@ -372,6 +378,9 @@ impl Workspace {
         }
     }
     fn console(&mut self, ui: &mut Ui, p: &Profile, v5: bool, rt: &Runtime) {
+        if self.history.returned_to_console(ui.ctx()) {
+            self.options_open = false;
+        }
         let mut file = None;
         let mut reset = false;
         if !self.history.find_bar(ui) {
@@ -393,19 +402,9 @@ impl Workspace {
                     let reserve = 3
                         + usize::from(has_listener)
                         + usize::from(self.history.selected.is_some());
-                    let w = (ui.available_width() - reserve as f32 * 34. - display_width - 12.)
-                        .clamp(96., 340.);
+                    let w = ui.available_width() - reserve as f32 * 34. - display_width - 12.;
                     let h = &mut self.history;
-                    ui.allocate_ui(vec2(w, theme::CONTROL), |ui| {
-                        if search_box(ui, &mut h.search, l("搜索消息"), "", theme::CONTROL)
-                            .changed()
-                            && h.mode == 4
-                            && let Some(r) = h.current()
-                            && h.visible(r)
-                        {
-                            h.rendered = h.compare(r);
-                        }
-                    });
+                    h.search_bar(ui, w);
                     h.find_button(ui);
                     if let Some(f) = self.selected_listener()
                         && self.listener(ui, p, f)
@@ -437,7 +436,7 @@ impl Workspace {
                         }
                     });
                     if theme::compact_option(ui, frozen, display, Some([display_width, 28.]), false)
-                        .on_hover_text(l("仅冻结消息列表，仍会接收消息"))
+                        .on_hover_text(l("冻结新收到的消息，发送记录仍会显示"))
                         .clicked()
                     {
                         h.paused = (!frozen).then_some(h.seq);
@@ -526,7 +525,7 @@ impl Workspace {
                 egui::UiBuilder::new().id_salt("mqtt-list").max_rect(area),
                 |ui| {
                     ui.shrink_clip_rect(area.with_max_x(area.right() + f32::from(panes::FEED_PAD)));
-                    h.list(ui, area.height().max(1.))
+                    h.list(ui, area.height().max(1.), &p.driver)
                 },
             )
             .inner;
@@ -775,7 +774,53 @@ impl Workspace {
 }
 
 impl History {
-    pub(super) fn list(&mut self, ui: &mut Ui, height: f32) -> feed::Change {
+    // A different tab or the narrow sidebar can hide the whole console. Keep
+    // its drafts and reading position, but don't reopen transient panels.
+    pub(super) fn returned_to_console(&mut self, ctx: &egui::Context) -> bool {
+        let frame = ctx.cumulative_frame_nr();
+        let returned = self
+            .last_console
+            .replace(frame)
+            .is_some_and(|last| frame.saturating_sub(last) > 1);
+        if returned {
+            self.menu_row = None;
+        }
+        returned
+    }
+
+    pub(super) fn search_bar(&mut self, ui: &mut Ui, width: f32) {
+        // Use the end of the search slot so the other toolbar buttons keep
+        // their positions and widget IDs as the reader leaves the tail.
+        let width = width.clamp(116., 340.);
+        ui.allocate_ui_with_layout(
+            vec2(width, theme::CONTROL),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let jump = self.position.detached();
+                let field = if jump {
+                    width - crate::ui::TOOL_BUTTON.x - ui.spacing().item_spacing.x
+                } else {
+                    width
+                };
+                ui.allocate_ui(vec2(field, theme::CONTROL), |ui| {
+                    if search_box(ui, &mut self.search, l("搜索消息"), "", theme::CONTROL).changed()
+                        && self.mode == 4
+                        && let Some(r) = self.current()
+                        && self.visible(r)
+                    {
+                        self.rendered = self.compare(r);
+                    }
+                });
+                if jump && icon(ui, "find-next", "跳到列表末尾") {
+                    self.deselect();
+                    self.reveal_latest = true;
+                    ui.ctx().request_repaint();
+                }
+            },
+        );
+    }
+
+    pub(super) fn list(&mut self, ui: &mut Ui, height: f32, driver: &str) -> feed::Change {
         let mut select = None;
         let mut remove = None;
         // Keep the row under the pointer while a stream continues to receive.
@@ -796,7 +841,6 @@ impl History {
             bottom,
             !hold && std::mem::take(&mut self.reveal_latest),
             !hold
-                && self.paused.is_none()
                 && self.selected.is_none()
                 && !ui.input(|i| {
                     i.pointer.primary_down()
@@ -805,6 +849,11 @@ impl History {
                             .is_some_and(|pos| ui.clip_rect().contains(pos))
                 }),
         );
+        if let Some(seq) = self.locate.take()
+            && let Ok(i) = indices.binary_search_by_key(&seq, |&i| self.rows[i].seq)
+        {
+            target = offsets[i].min(bottom);
+        }
         if let Some(find) = &mut self.find
             && let Some((seq, byte)) = find.take_jump()
             && let Ok(i) = indices.binary_search_by_key(&seq, |&i| self.rows[i].seq)
@@ -834,7 +883,6 @@ impl History {
                     ui.skip_ahead_auto_ids(start);
                     for &i in &indices[start..end] {
                         let r = &self.rows[i];
-                        let m = &r.msg;
                         let selected = self.selected == Some(r.seq) || previous_menu == Some(r.seq);
                         let (hit, _) = r.row(
                             ui,
@@ -844,7 +892,7 @@ impl History {
                         );
                         if hit.secondary_clicked() || previous_menu == Some(r.seq) {
                             hit.context_menu(|ui| {
-                                if r.menu(ui) {
+                                if r.menu(ui, driver) {
                                     remove = Some(r.seq);
                                 }
                             });
@@ -852,33 +900,41 @@ impl History {
                                 self.menu_row = Some(r.seq);
                             }
                         } else if hit.clicked() {
-                            select = Some((
-                                r.seq,
-                                if !r.preview.binary && std::str::from_utf8(&m.body).is_ok() {
-                                    1
-                                } else {
-                                    3
-                                },
-                            ));
+                            select = Some((r.seq, r.detail_mode()));
                         }
                     }
                     if indices.is_empty() {
-                        ui.centered_and_justified(|ui| ui.weak(l("暂无消息")));
+                        let empty = if !self.search.is_empty() && !self.rows.is_empty() {
+                            "无匹配项"
+                        } else {
+                            "暂无消息"
+                        };
+                        ui.centered_and_justified(|ui| ui.weak(l(empty)));
                     }
                 });
             offset = output.state.offset.y;
             output
         });
-        self.position
-            .track(&self.rows, &self.layout, offset, target, bottom);
+        let detached = self.position.detached();
+        self.position.track(
+            &self.rows,
+            &self.layout,
+            offset,
+            target,
+            bottom,
+            self.selected.is_some(),
+        );
+        if detached != self.position.detached() {
+            ui.ctx().request_repaint();
+        }
         if let Some(seq) = remove {
             self.remove_local(seq);
             ui.ctx().request_repaint();
             return feed::Change::Removed(seq);
         }
         if let Some((seq, mode)) = select {
-            self.find = None;
             self.select(seq, mode);
+            ui.ctx().request_repaint();
             return feed::Change::Selected;
         }
         feed::Change::None

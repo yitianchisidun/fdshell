@@ -52,8 +52,7 @@ fn pointer_for_drop(ui: &Ui) -> Option<egui::Pos2> {
 }
 fn shell_directory(t: &Terminal, user: &str) -> Option<String> {
     let parser = t.screen.try_lock().ok()?;
-    t.follow
-        .current_prompt(parser.screen(), user, &t.browser.home)
+    t.follow.current_prompt(&parser, user, &t.browser.home)
 }
 // Keep the keyboard owner stable when a live pane becomes a scrollback pane.
 fn terminal_id(session: u64) -> egui::Id {
@@ -1108,13 +1107,14 @@ impl Desktop {
                 super::progress_line(ui, rect);
             }
         }
+        // A failed refresh prevents changes in that directory, but a new
+        // terminal path can still recover via the read-only browser.
         if load.is_none()
-            && writable
             && t.transfer.available()
             && editor.draft.is_none()
             && !busy
             && !dragging
-            && !files.path.is_empty()
+            && (!files.path.is_empty() || files.read_error.is_some())
             && files.path_input == files.path
             && !files.editing_path
             && ui.is_enabled()
@@ -1122,10 +1122,10 @@ impl Desktop {
             && ui.ctx().memory(|m| m.top_modal_layer().is_none())
             && !ui.input(|i| i.pointer.any_down())
             && let Ok(parser) = t.screen.try_lock()
-            && !parser.screen().alternate_screen()
         {
-            t.follow.observe(parser.screen(), &p.user, &files.home);
-            load = t.follow.target(ui.ctx(), parser.callbacks(), &files.path);
+            load = t
+                .follow
+                .target(ui.ctx(), &parser, &p.user, &files.home, &files.path);
         }
         if let Some(path) = load {
             files.load(
@@ -1353,8 +1353,7 @@ impl Desktop {
                         size.x -= pane.clamp(super::theme::FILES_MIN, file_width_limit(size.x));
                     }
                 }
-                let (rows, cols) = grid_size(size, cell);
-                t.fit(rows, cols);
+                fit_terminal(ui, t, size, cell);
             }
             super::loading_content(ui, false);
             return;
@@ -1465,6 +1464,21 @@ impl Desktop {
                             .is_some_and(|t| t.password_attempted))
                 {
                     ui.colored_label(ui.visuals().error_fg_color, l(reason));
+                }
+                if status == Some(Status::Failed(crate::adapter::HOST_CHANGED))
+                    && enabled
+                    && secondary(ui, l("核对主机指纹"))
+                {
+                    self.connection_action(ui.ctx(), p.id, super::tabs::Action::Edit);
+                    if let Some(draft) = self
+                        .draft
+                        .as_ref()
+                        .filter(|d| d.id == p.id && d.driver == "ssh")
+                    {
+                        self.check
+                            .begin_identity(draft, &self.runtime, ui.ctx(), true);
+                    }
+                    return;
                 }
                 if status == Some(Status::Failed(crate::terminal::UNTRUSTED))
                     && self.external.is_none()
@@ -1836,7 +1850,23 @@ pub(super) fn file_row(
     );
     (r.on_hover_cursor(egui::CursorIcon::PointingHand), more)
 }
+mod navigation;
+
+#[cfg(test)]
 pub(super) fn input(event: &Event) -> Option<Vec<u8>> {
+    terminal_input(event, false)
+}
+fn terminal_input(event: &Event, application: bool) -> Option<Vec<u8>> {
+    if let Event::Key {
+        key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+        && let Some(bytes) = navigation::key(*key, *modifiers, application)
+    {
+        return Some(bytes);
+    }
     match event {
         Event::Text(s) if !s.chars().any(char::is_control) => Some(s.as_bytes().to_vec()),
         Event::Paste(s) if s.len() <= 4096 && !s.chars().any(char::is_control) => {
@@ -1860,10 +1890,6 @@ pub(super) fn input(event: &Event) -> Option<Vec<u8>> {
                     Key::Tab => "\t",
                     Key::Escape => "\x1b",
                     Key::Backspace => "\x7f",
-                    Key::Insert => "\x1b[2~",
-                    Key::Delete => "\x1b[3~",
-                    Key::PageUp => "\x1b[5~",
-                    Key::PageDown => "\x1b[6~",
                     // Both OpenSSH and Docker Exec advertise xterm-256color.
                     Key::F1 => "\x1bOP",
                     Key::F2 => "\x1bOQ",
@@ -1877,12 +1903,6 @@ pub(super) fn input(event: &Event) -> Option<Vec<u8>> {
                     Key::F10 => "\x1b[21~",
                     Key::F11 => "\x1b[23~",
                     Key::F12 => "\x1b[24~",
-                    Key::ArrowUp => "\x1b[A",
-                    Key::ArrowDown => "\x1b[B",
-                    Key::ArrowRight => "\x1b[C",
-                    Key::ArrowLeft => "\x1b[D",
-                    Key::Home => "\x1b[H",
-                    Key::End => "\x1b[F",
                     _ => return None,
                 }
                 .as_bytes()
@@ -1971,9 +1991,24 @@ fn terminal_font(ui: &Ui, size: f32) -> (egui::FontId, egui::Vec2) {
 
 fn grid_size(size: egui::Vec2, cell: egui::Vec2) -> (u16, u16) {
     (
-        ((size.y - 18.) / cell.y).floor().clamp(2., 180.) as u16,
-        ((size.x - 24.) / cell.x).floor().clamp(4., 400.) as u16,
+        ((size.y - 18.) / cell.y).floor().clamp(0., 180.) as u16,
+        ((size.x - 24.) / cell.x).floor().clamp(0., 400.) as u16,
     )
+}
+
+fn fit_terminal(ui: &Ui, t: &Terminal, size: egui::Vec2, cell: egui::Vec2) {
+    // Layout probes and a minimized viewport are not remote resize events.
+    if !size.is_finite()
+        || !ui.is_visible()
+        || ui.is_sizing_pass()
+        || !ui.clip_rect().intersect(ui.max_rect()).is_positive()
+        || ui.ctx().will_discard()
+        || ui.input(|i| i.viewport().minimized == Some(true))
+    {
+        return;
+    }
+    let (rows, cols) = grid_size(size, cell);
+    t.fit(rows, cols);
 }
 
 // Read the modifier attached to the wheel event, even if Ctrl was released in this frame.
@@ -2121,16 +2156,41 @@ pub(super) fn paint(
     let char_width = cell.x;
     let line_height = cell.y;
     if live {
-        let (rows, cols) = grid_size(viewport, cell);
-        t.fit(rows, cols);
+        fit_terminal(ui, t, viewport, cell);
     }
-    if active && ((t.focus && !ui.ctx().wants_keyboard_input()) || hit.clicked()) {
+    let commands = hit.id.with("commands");
+    let choosing = active
+        && !t.hints.items.is_empty()
+        && super::controls::choosing_completion(ui, &hit, commands);
+    if active && ((t.focus && !ui.ctx().wants_keyboard_input()) || hit.clicked() || choosing) {
         t.focus = false;
         hit.request_focus();
     }
     t.view.focused = hit.has_focus();
+    let mut remote_wheel = std::collections::VecDeque::new();
     if active || t.view.find.is_some() && ui.is_enabled() {
         if let Ok(mut parser) = t.screen.try_lock() {
+            let screen = parser.screen();
+            t.view.application_cursor = screen.application_cursor();
+            t.view.alternate = screen.alternate_screen();
+            if active
+                && hit.has_focus()
+                && hit.hovered()
+                && !zoomed
+                && !t.view.searching()
+                && t.view.selection.is_none()
+                && let Some(pos) = ui.input(|i| i.pointer.hover_pos())
+            {
+                remote_wheel = ui.input(|i| {
+                    navigation::wheels(
+                        screen,
+                        !parser.callbacks().no_alt_scroll,
+                        &i.events,
+                        pos - (r.min + vec2(12., 9.)),
+                        cell,
+                    )
+                });
+            }
             tty::display(&mut parser, |screen, _| {
                 console::pointer(ui, &hit, &mut t.view, r.min + vec2(12., 9.), cell, screen)
             });
@@ -2141,11 +2201,12 @@ pub(super) fn paint(
     }
     let mut copy_now = false;
     let mut ok = true;
-    if !active || !hit.has_focus() {
+    if !active || !hit.has_focus() || t.view.alternate {
         t.hints.reset();
     }
     let mut pending = Vec::new();
     let mut latest = false;
+    let mut forwarded = false;
     if active && hit.has_focus() && !hit.gained_focus() {
         hit.ctx.memory_mut(|m| {
             m.set_focus_lock_filter(
@@ -2159,11 +2220,16 @@ pub(super) fn paint(
             )
         });
         ui.input(|i| {
-            for event in &i.events {
+            for (index, event) in i.events.iter().enumerate() {
+                if let Some((_, packet)) = remote_wheel.pop_front_if(|(at, _)| *at == index) {
+                    pending.push((None, packet));
+                    forwarded = true;
+                    continue;
+                }
                 if console::local_key(&mut t.view, event, i.modifiers, &mut copy_now) {
                     continue;
                 }
-                if let Some(packet) = input(event) {
+                if let Some(packet) = terminal_input(event, t.view.application_cursor) {
                     latest = true;
                     let key = match event {
                         Event::Key { key, modifiers, .. } if modifiers.is_none() => Some(*key),
@@ -2177,7 +2243,14 @@ pub(super) fn paint(
             }
         });
     }
-    let delta = if hit.hovered() && !zoomed {
+    if forwarded {
+        // Consume only vertical scrolling, never a simultaneous horizontal gesture.
+        ui.input_mut(|i| {
+            i.raw_scroll_delta.y = 0.;
+            i.smooth_scroll_delta.y = 0.;
+        });
+    }
+    let delta = if !forwarded && hit.hovered() && !zoomed {
         ui.input(|i| {
             i.raw_scroll_delta.y.signum() * if i.raw_scroll_delta.y == 0. { 0. } else { 3. }
         })
@@ -2333,10 +2406,7 @@ pub(super) fn paint(
         // same rhythm. Wrapped rows share one band, prompts draw their own.
         // Opaque sRGB keeps adjacent rows distinct across translucent themes
         // and compositor blend modes. Application-provided ANSI colours win.
-        let palette = super::theme::colors(ui);
-        let shade = palette
-            .bg
-            .lerp_to_gamma(palette.line, if dark { 0.44 } else { 0.64 });
+        let shade = super::theme::reading_stripe(ui);
         let mut stripe = false;
         let clip = painter.clip_rect();
         for (row, (&continues, &prompt)) in wrapped.iter().zip(&prompts).enumerate() {
@@ -2384,6 +2454,26 @@ pub(super) fn paint(
             painter.rect_filled(band, 0., ink);
         }
     });
+    // Keep the current cell locatable even when the blinking caret is off
+    // or the remote editor draws a reverse-video status line.
+    if let Some((row, col)) = cursor {
+        let span = 1 + u16::from(
+            cells
+                .binary_search_by_key(&(row, col), |(y, x, _)| (*y, *x))
+                .is_ok_and(|i| cells[i].2.is_wide()),
+        );
+        let rect = egui::Rect::from_min_size(
+            pos(row, col),
+            vec2(char_width * f32::from(span), line_height),
+        );
+        let ink = super::theme::colors(ui).blue;
+        painter.rect_filled(rect, 1., ink.gamma_multiply(0.16));
+        painter.hline(
+            rect.x_range(),
+            rect.bottom() - 1.,
+            egui::Stroke::new(1.5_f32, ink),
+        );
+    }
     for (row, mark_row) in marks.chunks_exact(cols).enumerate() {
         let mut col = 0;
         while col < cols {
@@ -2522,7 +2612,7 @@ pub(super) fn paint(
                 anchor.y + line_height + 2.
             };
             let mut picked = None;
-            egui::Area::new(hit.id.with("commands"))
+            egui::Area::new(commands)
                 .order(egui::Order::Foreground)
                 .movable(false)
                 .fixed_pos(egui::pos2(left, top))
@@ -2539,17 +2629,22 @@ pub(super) fn paint(
                             } else {
                                 description
                             };
-                            if super::styled_row(
-                                ui,
-                                if dir { "folder" } else { "ssh" },
-                                name,
-                                t.hints.selected == Some(i),
-                                28.,
-                                super::RowStyle::Completion,
-                                detail,
-                            )
-                            .clicked()
-                            {
+                            // A delayed PTY echo can replace a candidate while
+                            // the pointer is down. Never accept a different row.
+                            let row = ui
+                                .push_id((t.hints.prefix(), name), |ui| {
+                                    super::styled_row(
+                                        ui,
+                                        if dir { "folder" } else { "ssh" },
+                                        name,
+                                        t.hints.selected == Some(i),
+                                        28.,
+                                        super::RowStyle::Completion,
+                                        detail,
+                                    )
+                                })
+                                .inner;
+                            if row.clicked_by(egui::PointerButton::Primary) {
                                 picked = Some(i);
                             }
                         }

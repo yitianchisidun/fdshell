@@ -390,6 +390,23 @@ fn prompt(ui: &mut Ui, c: &mut Console, db: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn click_completes_and_returns_to_redis_prompt() -> crate::ui::ops_lab::TestResult {
+        use crate::ui::ops_lab::{click, frame, scene};
+        let ctx = scene();
+        let mut c = Console::default();
+        *c.text = "GE".into();
+        c.focus = true;
+        let mut paint = |ui: &mut Ui| {
+            assert!(!prompt(ui, &mut c, "0"));
+        };
+        frame(&ctx, vec![], &mut paint);
+        click(&ctx, "GET <key>", &mut paint)?;
+        frame(&ctx, vec![], &mut paint);
+        frame(&ctx, vec![egui::Event::Text("demo".into())], &mut paint);
+        assert_eq!(c.text.as_str(), "GET demo");
+        Ok(())
+    }
+    #[test]
     fn measured_history_keeps_content_height_and_last_reply_through_resize() {
         let mut c = Console::default();
         for i in 0..100 {

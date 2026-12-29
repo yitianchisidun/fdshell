@@ -25,6 +25,9 @@ pub(super) async fn inspect(
     tx: oneshot::Sender<Review>,
     approved: Option<&str>,
 ) -> Result<(), &'static str> {
+    if profile.ssh_pin.is_some() {
+        return Err(adapter::HOST_CHANGED);
+    }
     match adapter::inspect_host(&profile).await {
         Ok(key) if approved.is_some_and(|expected| expected != key) => {
             return Err(adapter::HOST_CHANGED);

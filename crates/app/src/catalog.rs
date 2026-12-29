@@ -520,6 +520,7 @@ impl Task {
             Self::Count(table) => {
                 let data = link
                     .execute(Plan::Table(Box::new(Select {
+                        lookup: None,
                         explain: false,
                         count: true,
                         filter: None,
@@ -572,6 +573,7 @@ type Boundaries = Option<[Option<Window>; 2]>;
 mod packed;
 pub(crate) use packed::{PackedRows, RowBuffers};
 struct Snapshot {
+    scratch: edit::Scratch,
     packed: Option<PackedRows>,
     editor: Option<edit::Editor>,
     bounds: Boundaries,
@@ -622,6 +624,7 @@ pub(crate) fn metadata_timeout(p: &Profile, seconds: u64) -> Duration {
 }
 
 pub(crate) struct Browser {
+    pub(crate) scratch: edit::Scratch,
     pub tree: Tree,
     pub editor: Option<edit::Editor>,
     bounds: Boundaries,
@@ -664,6 +667,7 @@ impl Browser {
         Self {
             page,
             tree: Default::default(),
+            scratch: Default::default(),
             editor: None,
             bounds: None,
             actions: Default::default(),
@@ -743,6 +747,7 @@ impl Browser {
             return None;
         }
         let text = Plan::Table(Box::new(Select {
+            lookup: None,
             explain: false,
             count: false,
             filter: None,
@@ -818,6 +823,7 @@ impl Browser {
             self.parked.insert(
                 id,
                 Snapshot {
+                    scratch: std::mem::take(&mut self.scratch),
                     packed: PackedRows::pack(&mut preview, &mut reuse),
                     editor: self.editor.take().filter(edit::Editor::dirty),
                     bounds: self.bounds.take(),
@@ -835,6 +841,7 @@ impl Browser {
             if let Some(packed) = view.packed {
                 packed.restore(&mut view.preview, reuse);
             }
+            self.scratch = view.scratch;
             self.editor = view.editor;
             self.bounds = view.bounds;
             self.preview = Some(view.preview);
@@ -922,6 +929,7 @@ impl Browser {
         self.matches = Default::default();
         self.editor = None;
         self.bounds = None;
+        self.scratch = Default::default();
         self.preview = Some(data);
     }
     pub fn loading(&self) -> bool {
@@ -1046,7 +1054,12 @@ impl Browser {
         let task = match req {
             Request::Query(id, plan) => {
                 if let Plan::Table(v) = plan.as_ref()
-                    && (!v.table.base || !self.tables().any(|t| t == &v.table))
+                    && match &v.lookup {
+                        Some(db) => {
+                            db != &p.database || (p.driver != "postgres" && v.table.schema != *db)
+                        }
+                        None => !v.table.base || !self.tables().any(|t| t == &v.table),
+                    }
                 {
                     return;
                 }
@@ -1888,7 +1901,13 @@ fn prepare(
 impl Link {
     pub(crate) async fn execute(&mut self, plan: Plan) -> Result<Preview> {
         match plan {
-            Plan::Table(v) => {
+            Plan::Table(mut v) => {
+                if let Some(db) = v.lookup.take() {
+                    v.table = self
+                        .resolve_base(Some(&db), &v.table.schema, &v.table.name)
+                        .await
+                        .map_err(lookup::LookupError::desktop)?;
+                }
                 self.preview(v.table.clone(), Window::first(v.limit), Some(&v))
                     .await
             }
@@ -2472,6 +2491,7 @@ mod tests {
             ),
         ];
         let mut v = Select {
+            lookup: None,
             explain: false,
             count: false,
             filter: None,

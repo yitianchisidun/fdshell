@@ -1,7 +1,7 @@
 //! Full wire values stay separate from formatted, virtualized message bodies.
 use super::*;
 use egui::{Align2, FontId, Rect, TextFormat, pos2, text::LayoutJob};
-use std::cell::RefCell;
+use std::{borrow::Cow, cell::RefCell};
 
 pub(super) enum Change {
     None,
@@ -14,7 +14,7 @@ pub(super) enum Change {
 // retained, and a new sequence invalidates it even after a front eviction.
 #[derive(Default)]
 pub(super) struct Layout {
-    stamp: Option<(u64, usize, Option<u64>, Option<bool>)>,
+    stamp: Option<(u64, Option<u64>, Option<bool>)>,
     topic: Topic,
     field: scope::SearchField,
     query: String,
@@ -26,7 +26,7 @@ pub(super) struct Layout {
 }
 impl Layout {
     pub(super) fn matches(&self, h: &History) -> bool {
-        self.stamp == Some((h.seq, h.rows.len(), h.paused, h.direction))
+        self.stamp == Some((h.revision, h.paused, h.direction))
             && self.topic == h.scope
             && self.field == h.search_field
             && self.query == h.search
@@ -37,7 +37,7 @@ impl History {
     pub(super) fn layout_rows(&mut self, metrics: &Metrics, gap: f32) {
         if !self.layout.matches(self) {
             let mut layout = std::mem::take(&mut self.layout);
-            layout.stamp = Some((self.seq, self.rows.len(), self.paused, self.direction));
+            layout.stamp = Some((self.revision, self.paused, self.direction));
             layout.field = self.search_field;
             layout.query.clone_from(&self.search);
             if layout.topic != self.scope {
@@ -134,6 +134,10 @@ pub(super) struct Position {
 }
 
 impl Position {
+    pub(super) fn detached(&self) -> bool {
+        self.anchor.is_some() && !self.following
+    }
+
     pub(super) fn target(
         &self,
         ui: &Ui,
@@ -174,6 +178,7 @@ impl Position {
         y: f32,
         target: f32,
         bottom: f32,
+        inspecting: bool,
     ) {
         let offsets = &layout.offsets;
         let i = offsets.partition_point(|top| *top <= y).saturating_sub(1);
@@ -181,7 +186,10 @@ impl Position {
             .indices
             .get(i)
             .map(|&idx| (rows[idx].seq, y - offsets[i]));
-        self.following = y >= bottom - 0.5 || (self.following && (y - target).abs() < 0.01);
+        // An animation or a pointer hold can lag behind the tail. Reading a
+        // selected record instead pins the viewport until the reader returns.
+        self.following =
+            y >= bottom - 0.5 || (!inspecting && self.following && (y - target).abs() < 0.01);
     }
 }
 
@@ -372,10 +380,48 @@ impl Record {
         };
         ui.ctx().copy_text(text);
     }
-    pub(super) fn menu(&self, ui: &mut Ui) -> bool {
-        if !self.msg.body.is_empty() {
-            if menu_item(ui, "copy", self.copy_label()).clicked() {
-                self.copy_body(ui);
+    // Use the trusted workspace driver, never a publisher's Content-Type
+    // or a parsed row caption. The latter can include a truncated key.
+    fn identifier(&self, driver: &str) -> Option<(&'static str, Cow<'_, str>)> {
+        let (label, field) = match driver {
+            "mqtt" => return Some((l("复制主题"), self.msg.topic.as_str().into())),
+            "kafka" => {
+                let raw = self.packet.as_ref()?.fields.key.as_deref()?;
+                if raw.is_empty() {
+                    return None;
+                }
+                let bytes = STANDARD.decode(raw).ok()?;
+                return if let Ok(text) = String::from_utf8(bytes)
+                    && !text.chars().any(char::is_control)
+                {
+                    Some((l("复制 Key"), text.into()))
+                } else {
+                    Some((l("复制 Key 为 Base64"), raw.into()))
+                };
+            }
+            "rocketmq" => (l("复制 Key"), "Key"),
+            "rabbitmq" => (l("复制路由键"), "Routing key"),
+            _ => return None,
+        };
+        let (_, value) = self
+            .msg
+            .properties
+            .iter()
+            .find(|(key, value)| key == field && !value.is_empty())?;
+        Some((label, value.as_str().into()))
+    }
+    pub(super) fn menu(&self, ui: &mut Ui, driver: &str) -> bool {
+        let body = !self.msg.body.is_empty();
+        if body && menu_item(ui, "copy", self.copy_label()).clicked() {
+            self.copy_body(ui);
+            ui.close();
+        }
+        let identifier = self.identifier(driver);
+        if body || identifier.is_some() {
+            if let Some((label, value)) = identifier
+                && menu_item(ui, "copy", label).clicked()
+            {
+                ui.ctx().copy_text(value.into_owned());
                 ui.close();
             }
             ui.separator();
@@ -521,11 +567,13 @@ impl Record {
         let end = first + (ui.clip_rect().height() / LINE).ceil() as usize + 2;
         let text = self.preview.visible_text(columns, first, end);
         let mut body = if m.body.is_empty() {
-            let label = l(if self.out && m.retain {
-                "清除保留消息"
+            let label = if self.packet.as_ref().is_some_and(|packet| packet.null_body) {
+                "Value · NULL"
+            } else if self.out && m.retain {
+                l("清除保留消息")
             } else {
-                "空载荷"
-            });
+                l("空载荷")
+            };
             LayoutJob::simple_singleline(label.into(), FontId::proportional(13.), p.muted)
         } else {
             value_format::styled(ui, &text, self.preview.lang)
@@ -620,6 +668,75 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn end_button_resumes_only_the_filtered_list_and_preserves_freeze() {
+        use crate::ui::ops_lab::{frame, scene};
+        use egui::{Event, PointerButton};
+        let ctx = scene();
+        theme::reduce_motion(&ctx, true);
+        let mut h = History::default();
+        let msg = |topic: &str| Message {
+            topic: topic.into(),
+            body: b"sample".to_vec(),
+            ..Default::default()
+        };
+        for _ in 0..20 {
+            h.push(msg("included"), false);
+        }
+        h.search = "included".into();
+        let wheel_pos = pos2(90., 130.);
+        let draw = |h: &mut History, wheel, events| {
+            let mut button = egui::Pos2::ZERO;
+            frame(&ctx, events, |ui| {
+                ui.spacing_mut().item_spacing.x = 7.;
+                let width = 116.;
+                button = ui.cursor().min + vec2(width - 14., theme::CONTROL * 0.5);
+                h.search_bar(ui, width);
+                ui.input_mut(|i| i.smooth_scroll_delta.y = wheel);
+                h.list(ui, 200., "mqtt");
+            });
+            button
+        };
+        let click = |h: &mut History, pos| {
+            draw(h, 0., vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(
+                    h,
+                    0.,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+        };
+        draw(&mut h, 0., vec![Event::PointerMoved(wheel_pos)]);
+        let pos = draw(&mut h, 280., vec![Event::PointerMoved(wheel_pos)]);
+        assert!(h.position.detached());
+        let anchor = h.position.anchor;
+        h.push(msg("included"), false);
+        h.push(msg("hidden"), false);
+        draw(&mut h, 0., vec![]);
+        assert_eq!(h.position.anchor, anchor);
+        h.select(15, 1);
+        click(&mut h, pos);
+        assert!(!h.position.detached());
+        assert!(h.selected.is_none());
+        assert_eq!(h.search, "included");
+        assert_eq!(h.layout.indices.last(), Some(&20));
+        h.paused = Some(h.seq);
+        draw(&mut h, 0., vec![Event::PointerMoved(wheel_pos)]);
+        draw(&mut h, 280., vec![Event::PointerMoved(wheel_pos)]);
+        h.push(msg("included"), false);
+        draw(&mut h, 0., vec![]);
+        assert!(h.position.detached());
+        assert_eq!(h.paused, Some(22));
+        assert_eq!(h.layout.indices.last(), Some(&20));
+    }
+
     #[test]
     fn message_scroll_tracks_arrivals_until_the_reader_scrolls_up() -> Result<(), &'static str> {
         let ctx = egui::Context::default();
@@ -647,7 +764,7 @@ mod tests {
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.input_mut(|i| i.smooth_scroll_delta.y = wheel);
-                    h.list(ui, 340.);
+                    h.list(ui, 340., "mqtt");
                 });
             });
             // Read the visible row after scrolling, independent of the panel's UI id.

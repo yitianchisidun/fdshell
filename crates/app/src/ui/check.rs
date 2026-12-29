@@ -6,12 +6,14 @@ use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
 
 mod destination;
+pub(super) mod identity;
 #[cfg(test)]
 mod scope_tests;
 type Outcome = Result<u128, &'static str>;
 type Pending = crate::task::Task<(u128, Option<String>)>;
 #[derive(Default)]
 pub(crate) struct Check {
+    pub(super) identity: Option<Box<identity::Panel>>,
     pub(super) destination: destination::Destination,
     pub(super) connection_page: usize,
     pub(super) confirm_full: bool,
@@ -29,6 +31,17 @@ pub(crate) struct Check {
     pub(crate) access: super::connect::Access,
 }
 impl Check {
+    pub(super) fn begin_identity(
+        &mut self,
+        p: &Profile,
+        rt: &Runtime,
+        ctx: &egui::Context,
+        direct: bool,
+    ) {
+        self.invalidate_input();
+        self.identity = Some(Box::new(identity::Panel::new(p, rt, ctx, direct)));
+    }
+
     pub(super) fn reset_form(&mut self) {
         *self = Self {
             access: std::mem::take(&mut self.access),
@@ -456,6 +469,12 @@ impl Check {
         remember: bool,
         runtime: &Runtime,
     ) {
+        if p.driver == "ssh" && matches!(self.result, Some(Err(crate::adapter::HOST_CHANGED))) {
+            if super::secondary(ui, l("核对主机指纹")) {
+                self.begin_identity(p, runtime, ui.ctx(), false);
+            }
+            return;
+        }
         let stop = self.running();
         let label = l(if self.directory.is_some() {
             "停止获取"

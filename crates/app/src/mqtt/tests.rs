@@ -1,4 +1,106 @@
 use super::*;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+};
+
+async fn read_small_packet(s: &mut TcpStream) -> std::io::Result<u8> {
+    let kind = s.read_u8().await? >> 4;
+    let length = s.read_u8().await?;
+    assert!(length < 128);
+    s.read_exact(&mut vec![0; length as usize]).await?;
+    Ok(kind)
+}
+
+async fn answer(s: &mut TcpStream, v5: bool, code: u8) -> std::io::Result<()> {
+    assert_eq!(read_small_packet(s).await?, 1);
+    if v5 {
+        s.write_all(&[0x20, 3, 0, code, 0]).await
+    } else {
+        s.write_all(&[0x20, 2, 0, code]).await
+    }
+}
+
+#[tokio::test]
+async fn connack_distinguishes_busy_protocol_and_credentials() -> std::io::Result<()> {
+    for (v5, code, expected) in [
+        (false, 1, VERSION),
+        (false, 3, UNAVAILABLE),
+        (false, 4, AUTH),
+        (true, 0x84, VERSION),
+        (true, 0x86, AUTH),
+        (true, 0x88, UNAVAILABLE),
+        (true, 0x89, UNAVAILABLE),
+        (true, 0x9f, UNAVAILABLE),
+        (true, 0x80, DENIED),
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let mut p = profile(listener.local_addr()?.port());
+        p.mqtt.as_mut().ok_or(std::io::ErrorKind::InvalidInput)?.v5 = v5;
+        let server = async {
+            let (mut s, _) = listener.accept().await?;
+            answer(&mut s, v5, code).await
+        };
+        let (reply, served) = tokio::join!(probe(&p, ""), server);
+        served?;
+        assert_eq!(reply, Err(expected), "{v5} {code}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "loopback CONNACK deliberately delayed beyond rumqttc's five-second default"]
+async fn delayed_connack_uses_the_application_budget() -> std::io::Result<()> {
+    async fn check(v5: bool) -> std::io::Result<()> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let mut p = profile(listener.local_addr()?.port());
+        p.mqtt.as_mut().ok_or(std::io::ErrorKind::InvalidInput)?.v5 = v5;
+        let server = async {
+            let (mut s, _) = listener.accept().await?;
+            tokio::time::sleep(Duration::from_millis(5300)).await;
+            answer(&mut s, v5, 0).await
+        };
+        let (reply, served) = tokio::join!(probe(&p, ""), server);
+        served?;
+        assert_eq!(reply, Ok(()));
+        Ok(())
+    }
+    tokio::try_join!(check(false), check(true))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_publish_teardown_never_redials_or_resends() -> std::io::Result<()> {
+    for v5 in [false, true] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let mut p = profile(listener.local_addr()?.port());
+        p.mqtt.as_mut().ok_or(std::io::ErrorKind::InvalidInput)?.v5 = v5;
+        p.mcp_access = true;
+        let server = async {
+            let (mut s, _) = listener.accept().await?;
+            answer(&mut s, v5, 0).await?;
+            assert_eq!(read_small_packet(&mut s).await?, 3);
+            drop(s);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(250), listener.accept())
+                    .await
+                    .is_err()
+            );
+            Ok::<_, std::io::Error>(())
+        };
+        let publish = Action::Publish(Message {
+            topic: "lab/event".into(),
+            body: vec![1],
+            qos: 1,
+            ..Default::default()
+        });
+        let (reply, served) = tokio::join!(once(&p, "", publish, None), server);
+        served?;
+        assert!(matches!(reply, Err(LOST)));
+    }
+    Ok(())
+}
+
 fn profile(port: u16) -> Profile {
     let mut p = Profile::new("mqtt");
     p.name = "fixture".into();
@@ -116,7 +218,7 @@ fn local_broker() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 s.v5 = v5;
                 s.ws = matches!(i, 1 | 3 | 6);
                 if p.tls {
-                    assert!(probe(&p, "").await.is_err());
+                    assert_eq!(probe(&p, "").await,Err(crate::adapter::TLS_FAILED));
                     p.mqtt.as_mut().ok_or(INVALID)?.ca = ca.clone();
                 }
                 if i >= 5 {

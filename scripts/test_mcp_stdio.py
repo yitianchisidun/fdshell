@@ -1,6 +1,7 @@
 """Windows release smoke test. Isolated desktop, synthetic MCP clients, no remote calls."""
 
 import json
+import re
 import ctypes
 from ctypes import wintypes
 import os
@@ -44,13 +45,42 @@ def query(client, meta):
         started = time.perf_counter()
         data = invoke(client, meta, "fdshell_status", {}, 100 + index)
         timings.append((time.perf_counter() - started) * 1000)
-        assert json.loads(data["content"][0]["text"])["idleTimeoutSeconds"] == 1800
+        details = json.loads(data["content"][0]["text"])
+        assert details["idleTimeoutSeconds"] == 1800
+        assert details == data["structuredContent"]
+        assert details["toolCount"] == len(EXPECTED) and details["version"]
     for index, tool in enumerate(
         ("fdshell_ssh_metrics", "fdshell_sql_summary", "fdshell_redis_summary"), 120
     ):
         assert invoke(client, meta, tool, {}, index)["isError"]
     assert invoke(client, meta, "fdshell_status", {"password": "CANARY"}, 130)["isError"]
     return timings
+
+
+# Independent, explicit inventory. A missing module must not make the
+# negative test suite smaller and still pass.
+FAMILIES = {
+    "ssh": "metrics exec monitor processes stop",
+    "sftp": "list read log write manage",
+    "sql": "summary inspect query catalog update add_column manage insert",
+    "redis": "summary inspect get set console scan read hset expire",
+    "mqtt": "inspect subscribe shared publish retain clear_retained",
+    "queue": "probe",
+    "kafka": "list brokers groups detail lag read publish create",
+    "rocketmq": "list detail lag read publish",
+    "rabbitmq": "list exchanges bindings requeue publish exchange declare bind ack",
+    "docker": "list inspect logs control hub plan deploy engine resource create rename",
+}
+EXPECTED = {"fdshell_status", "fdshell_connections"} | {
+    f"fdshell_{family}_{op}" for family, ops in FAMILIES.items() for op in ops.split()
+}
+MUTATING = set("""
+ssh_exec ssh_stop sftp_write sftp_manage sql_update sql_manage sql_insert sql_add_column
+redis_set redis_hset redis_expire mqtt_shared mqtt_publish mqtt_retain mqtt_clear_retained
+kafka_publish kafka_create rocketmq_publish rabbitmq_ack rabbitmq_declare rabbitmq_bind
+rabbitmq_requeue rabbitmq_exchange rabbitmq_publish docker_control docker_deploy
+docker_rename docker_create
+""".split())
 
 
 def all_tools(client, metadata, tools):
@@ -78,6 +108,8 @@ def all_tools(client, metadata, tools):
                 field: command["properties"][field].get("enum", [samples.get(field, "test")])[0]
                 for field in command["required"]
             }
+            if name == "fdshell_sftp_log":
+                args["command"]["path"] = "test.log"
         elif command:
             args["command"] = command.get("enum", ["pwd"])[0]
         # Only these synthetic expired handles may be repeated. An excess
@@ -111,27 +143,42 @@ def exercise(first, second, root):
         request_id = "t" * 128 if method == "tools/list" else i
         result = send(second, method, params, request_id)["result"]
         assert result["resultType"] == "complete"
+        if method == "tools/list":
+            modern_tools = result["tools"]
         assert result["ttlMs"] == 0 and result["cacheScope"] == "private"
     tools = send(first, "tools/list", {}, 2)["result"]["tools"]
     names = {tool["name"] for tool in tools}
     assert len(names) == len(tools)
     assert {"fdshell_ssh_exec", "fdshell_sql_inspect", "fdshell_redis_inspect", "fdshell_mqtt_inspect"} <= names
-    queues = {
-        "docker": ("list", "inspect", "logs", "control", "hub", "plan", "deploy"),
-        "kafka": ("list", "brokers", "groups", "detail", "lag", "read", "publish"),
-        "rocketmq": ("list", "detail", "lag", "read", "publish"),
-        "rabbitmq": ("list", "exchanges", "bindings", "requeue", "publish"),
-    }
-    by_name = {tool["name"]: tool for tool in tools}
-    for service, operations in queues.items():
-        for op in operations:
-            tool = by_name[f"fdshell_{service}_{op}"]
-            assert tool["annotations"]["readOnlyHint"] == (op not in ("publish", "requeue", "control", "deploy"))
-            assert tool["inputSchema"]["properties"]["command"]["type"] == "object"
-    for name in ("fdshell_sql_query", "fdshell_sql_update", "fdshell_sql_add_column", "fdshell_redis_get", "fdshell_redis_set", "fdshell_mqtt_subscribe", "fdshell_mqtt_publish"):
-        tool = next(t for t in tools if t["name"] == name)
-        assert tool["annotations"]["readOnlyHint"] == name.endswith(("_get", "_query", "_subscribe"))
-        assert tool["inputSchema"]["properties"]["command"]["type"] == "object"
+    assert tools == modern_tools
+    assert names == EXPECTED, sorted(names ^ EXPECTED)
+    doc = Path(__file__).resolve().parents[1] / "docs/mcp-coverage.md"
+    index = doc.read_text(encoding="utf-8").split("## 请求和结果")[0].split("## 工具索引")[-1]
+    listed = re.findall(r"`(fdshell_[a-z_]+)`", index)
+    assert sorted(listed) == sorted(names), "MCP tool index missing or duplicated"
+    writes = {op for row in index.splitlines() if row.startswith("| ")
+              for op in re.findall(r"`fdshell_([a-z_]+)`", row.split("|")[-2])}
+    assert writes == MUTATING, "MCP tool index access mismatch"
+    for tool in tools:
+        op = tool["name"].removeprefix("fdshell_")
+        assert tool["annotations"]["readOnlyHint"] == (op not in MUTATING), op
+        schema = tool["inputSchema"]
+        assert schema["type"] == "object" and schema["additionalProperties"] is False
+        if op in {"redis_scan", "kafka_read", "docker_logs"}:
+            command = schema["properties"]["command"]
+            fields = command["properties"]
+            extra = {"redis_scan": {"keyType"},
+                     "kafka_read": {"messageKey", "keyEncoding", "headers"},
+                     "docker_logs": {"filterText", "context"}}[op]
+            assert extra <= fields.keys() and extra.isdisjoint(command["required"]), op
+            if op == "redis_scan":
+                assert set(fields["keyType"]["enum"]) == {"string", "hash", "list", "set", "zset", "stream"}
+            if op == "docker_logs":
+                assert fields["context"]["enum"] == ["0", "2"]
+    for client, metadata in ((first, {}), (second, modern)):
+        for method in ("tools/list", "resources/list", "resources/templates/list"):
+            assert send(client, method, dict(metadata, cursor="invalid"), 501)["error"]["code"] == -32602
+    print("PASS identical discovery, read/write annotations and invalid cursors", len(names))
     assert "resources" in send(first, "resources/list", {}, 3)["result"]
     assert "result" in send(first, "resources/read", {"uri": "fdshell://session/summary"}, 4)
     rejected = [
@@ -158,7 +205,9 @@ def exercise(first, second, root):
 
     for client, metadata in [(first,{}),(second,modern)]:
         data = invoke(client, metadata, "fdshell_connections", {}, 70)
-        assert json.loads(data["content"][0]["text"])["connections"] == []
+        directory = json.loads(data["content"][0]["text"])
+        assert directory["connections"] == []
+        assert data["structuredContent"] == directory
         data = invoke(client, metadata, "fdshell_ssh_exec", {"connectionId":"expired","command":"echo CANARY"}, 71)
         assert data["isError"] and "CONNECTION_EXPIRED" in data["content"][0]["text"]
     for client in (first, second):

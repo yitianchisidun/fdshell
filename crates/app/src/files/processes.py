@@ -8,8 +8,8 @@ import sys
 import time
 
 LIMIT = 128
-PROTECTED = {"sshd", "sshd-session", "ssh", "sftp-server", "systemd", "login",
-             "sh", "bash", "dash", "zsh", "fish", "ksh", "csh", "tcsh"}
+PROTECTED = {"sshd", "sshd-session", "sshd-auth", "ssh", "sftp-server", "systemd", "login",
+             "sh", "ash", "bash", "dash", "zsh", "fish", "ksh", "csh", "tcsh"}
 
 
 def stat(pid):
@@ -100,6 +100,7 @@ def ancestors():
 
 def permitted(pid, identity, protected):
     if (not protected or pid <= 1 or pid in protected or identity[0] in PROTECTED
+            or identity[1] <= 0
             or stat(pid)[0] != identity
             or not os.readlink("/proc/%d/exe" % pid).startswith("/")):
         return False

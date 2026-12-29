@@ -10,6 +10,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 #[cfg(test)]
 mod queue_lab;
 #[cfg(test)]
+mod rpc_lab;
+#[cfg(test)]
 mod tests;
 
 // filtered() adds a truncation marker at 5800 bytes. Do not split structured
@@ -19,7 +21,13 @@ const LARGE: &str = "RESULT_TOO_LARGE: reduce limit or inspect in desktop. Do no
 
 pub(super) fn optional(kind: Kind) -> &'static [&'static str] {
     match kind {
-        Kind::KafkaRead => &["timestamp", "includeHeaders"],
+        Kind::KafkaRead => &[
+            "timestamp",
+            "includeHeaders",
+            "messageKey",
+            "keyEncoding",
+            "headers",
+        ],
         Kind::RocketRead => &["timestamp", "messageKey"],
         Kind::KafkaPublish => &["encoding", "keyEncoding", "headers"],
         Kind::Subscribe | Kind::Shared => &["qos", "includeProperties", "encoding"],
@@ -44,18 +52,109 @@ fn choices(kind: Kind, field: &str) -> &'static [&'static str] {
         (Kind::RabbitExchange, "exchangeType") => &["direct", "topic", "fanout", "headers"],
         (Kind::Publish | Kind::Retain, "encoding") => &["utf8", "base64", "hex"],
         (Kind::Subscribe | Kind::Shared, "encoding") => &["auto", "base64"],
-        (Kind::KafkaPublish, "encoding" | "keyEncoding") => &["utf8", "base64"],
+        (Kind::KafkaPublish, "encoding" | "keyEncoding") | (Kind::KafkaRead, "keyEncoding") => {
+            &["utf8", "base64"]
+        }
         _ => &[],
     }
 }
 
 pub(super) fn schema(kind: Kind, props: &mut Value) {
+    use Kind::*;
     for &field in kind.fields().iter().chain(optional(kind)) {
         let values = choices(kind, field);
         if !values.is_empty() {
             props[field] = json!({"type":"string","enum":values});
         } else if optional(kind).contains(&field) {
             props[field] = json!({"type":"string","maxLength":2048});
+        }
+        let prop = &mut props[field];
+        match (kind, field) {
+            (KafkaPartitions | KafkaLag | KafkaRead | KafkaPublish | KafkaCreate, "target")
+            | (KafkaCreate, "confirmTarget") => {
+                let mut excluded = vec![".", ".."];
+                if matches!(kind, KafkaPublish | KafkaCreate) {
+                    excluded.extend(queue::KAFKA_INTERNAL);
+                }
+                *prop = json!({"type":"string","maxLength":249,"pattern":"^[a-zA-Z0-9._-]+$","not":{"enum":excluded}});
+            }
+            (KafkaCreate, "partitions") => {
+                prop["pattern"] = json!("^(?:[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-6])$");
+            }
+            (KafkaRead | RocketRead | RabbitRequeue, "limit") => {
+                prop["pattern"] = json!("^(?:[1-9][0-9]?|100)$");
+            }
+            (KafkaRead | RocketRead, "offset") => {
+                prop["pattern"] = json!("^(?:-1|[0-9]{1,19})$");
+                prop["description"] =
+                    json!("Nonnegative int64 offset, or -1 for latest or timestamp lookup.");
+            }
+            (KafkaRead | RocketRead, "timestamp") => {
+                prop["pattern"] = json!("^[1-9][0-9]{0,18}$");
+                prop["description"] = json!("Positive int64 Unix milliseconds. Set offset to -1.");
+            }
+            (KafkaRead | KafkaPublish | RocketRead | RocketPublish | RocketLag, "partition") => {
+                prop["pattern"] = json!("^[0-9]{1,10}$");
+                prop["description"] = json!("Zero-based partition or queue ID, 0–2147483647.");
+            }
+            (KafkaPublish, "headers") => {
+                prop["description"] = json!(
+                    r#"Ordered JSON pairs, e.g. [["x",null],["x",""],["x","/w=="]]. Values are Base64 or null."#
+                );
+            }
+            (KafkaRead, "messageKey") => {
+                prop["description"] = json!(
+                    "Exact match in this batch. Omit for any key. Empty utf8 matches null, empty base64 matches a zero-byte key."
+                );
+            }
+            (KafkaRead, "keyEncoding") => {
+                prop["description"] = json!("Requires messageKey. Defaults to utf8.");
+            }
+            (KafkaRead, "headers") => {
+                prop["description"] = json!(
+                    r#"Match a nonempty JSON list of [UTF-8 name, Base64 value or null] pairs in order, e.g. [["x",null],["x","/w=="]]. Other headers may intervene. Limit applies before filtering."#
+                );
+            }
+            (
+                RocketRoute | RocketRead | RocketPublish | RocketLag,
+                "target" | "broker" | "group" | "tags" | "messageKey",
+            )
+            | (KafkaLag, "group") => prop["maxLength"] = json!(512),
+            (
+                RabbitDeclare | RabbitExchange | RabbitBind | RabbitAck | RabbitRequeue
+                | RabbitPublish,
+                "target" | "confirmTarget" | "exchange" | "routingKey",
+            ) => {
+                prop["maxLength"] = json!(255);
+                prop["description"] = json!("At most 255 UTF-8 bytes.");
+            }
+            (Shared, "group") => prop["pattern"] = json!("^[^/+#]+$"),
+            (Shared | Subscribe, "filter") => {
+                prop["minLength"] = json!(1);
+                prop["description"] = json!(
+                    "Plain topic filter without $share/. Use + for a level or # as the final level."
+                );
+            }
+            (Publish | Retain | ClearRetained, "topic" | "confirmTopic") => {
+                prop["pattern"] = json!("^[^+#]+$");
+            }
+            (Publish | Retain, "expiry") => {
+                prop["pattern"] = json!("^[1-9][0-9]{0,9}$");
+                prop["description"] =
+                    json!("MQTT 5. Message expiry interval in seconds, 1–4294967295.");
+            }
+            (Publish | Retain, "properties") => {
+                prop["description"] = json!(
+                    r#"MQTT 5. JSON string with up to 64 ordered pairs, e.g. [["k","1"],["k","2"]]."#
+                );
+            }
+            (Publish | Retain, "correlationBase64") => prop["contentEncoding"] = json!("base64"),
+            (Publish | Retain, "contentType") => prop["maxLength"] = json!(1023),
+            (Publish | Retain, "responseTopic") => prop["pattern"] = json!("^[^+#]*$"),
+            (Publish | Retain | KafkaPublish | RabbitPublish | RocketPublish, "payload") => {
+                prop["minLength"] = json!(1)
+            }
+            _ => (),
         }
     }
 }
@@ -102,6 +201,30 @@ fn kafka_fields(args: &Value) -> Option<KafkaFields> {
         }
     }
     Some(KafkaFields { key, headers })
+}
+
+// Compare lossless wire fields, never the abbreviated display key. Each
+// required pair consumes a distinct header. Other headers may intervene.
+fn filter_kafka(items: &mut Vec<queue::Item>, args: &Value) -> Result<(), &'static str> {
+    let check_key = args.get("messageKey").is_some();
+    if !check_key && args.get("headers").is_none() {
+        return Ok(());
+    }
+    let wanted = kafka_fields(args).ok_or(INVALID)?;
+    if items.iter().any(|row| row.kafka.is_none()) {
+        return Err(FAILED);
+    }
+    items.retain(|row| {
+        row.kafka.as_ref().is_some_and(|fields| {
+            let mut available = fields.headers.iter();
+            (!check_key || fields.key == wanted.key)
+                && wanted
+                    .headers
+                    .iter()
+                    .all(|pair| available.any(|h| h == pair))
+        })
+    });
+    Ok(())
 }
 
 fn mqtt_action(kind: Kind, args: &Value) -> Option<Action> {
@@ -158,6 +281,20 @@ pub(super) fn validate(kind: Kind, args: &Value) -> Option<()> {
             return None;
         }
     }
+    let target = text(args, "target");
+    if matches!(
+        kind,
+        Kind::KafkaPartitions
+            | Kind::KafkaLag
+            | Kind::KafkaRead
+            | Kind::KafkaCreate
+            | Kind::KafkaPublish
+    ) && (!queue::kafka_topic(target)
+        || (matches!(kind, Kind::KafkaCreate | Kind::KafkaPublish)
+            && queue::KAFKA_INTERNAL.contains(&target)))
+    {
+        return None;
+    }
     match kind {
         Kind::Subscribe | Kind::Shared | Kind::Publish | Kind::Retain | Kind::ClearRetained => {
             mqtt_action(kind, args)?;
@@ -166,6 +303,12 @@ pub(super) fn validate(kind: Kind, args: &Value) -> Option<()> {
         Kind::KafkaPublish => {
             body(args)?;
             kafka_fields(args)?;
+        }
+        Kind::KafkaRead
+            if (args.get("keyEncoding").is_some() && args.get("messageKey").is_none())
+                || (kafka_fields(args)?.headers.is_empty() && args.get("headers").is_some()) =>
+        {
+            return None;
         }
         Kind::RocketPublish if args["tags"] == "*" || text(args, "tags").contains("||") => {
             return None;
@@ -200,7 +343,7 @@ pub(super) fn validate(kind: Kind, args: &Value) -> Option<()> {
         "routingKey",
         "messageKey",
     ] {
-        if field == "messageKey" && matches!(kind, Kind::KafkaPublish) {
+        if field == "messageKey" && matches!(kind, Kind::KafkaPublish | Kind::KafkaRead) {
             continue;
         }
         let s = text(args, field);
@@ -227,12 +370,13 @@ fn request(kind: Kind, op: &str, args: &Value) -> Option<Request> {
         timestamp: get("timestamp").parse().unwrap_or_default(),
         offset: get("offset").parse().unwrap_or(-1),
         limit: get("limit").parse().unwrap_or(1),
-        key: get(match op {
-            "lag" => "group",
-            "bind" => "routingKey",
-            "exchange" => "exchangeType",
-            _ => "messageKey",
-        })
+        key: match op {
+            "lag" => get("group"),
+            "bind" => get("routingKey"),
+            "exchange" => get("exchangeType"),
+            _ if matches!(kind, Kind::RocketRead | Kind::RocketPublish) => get("messageKey"),
+            _ => "",
+        }
         .into(),
         tags: get("tags").into(),
         exchange: get("exchange").into(),
@@ -241,7 +385,6 @@ fn request(kind: Kind, op: &str, args: &Value) -> Option<Request> {
         ..Default::default()
     };
     if matches!(kind, Kind::KafkaPublish) {
-        r.key.clear();
         r.kafka = Some(kafka_fields(args)?);
         r.binary = get("encoding") == "base64";
     }
@@ -282,7 +425,23 @@ fn queue_error(error: &'static str, write: bool) -> &'static str {
             "MANAGEMENT_UNAVAILABLE: check RabbitMQ management API and permissions, or specify a queue name directly."
         }
         _ if write => UNKNOWN,
+        queue::NETWORK | crate::adapter::TLS_FAILED => mqtt_probe_error(error),
         queue::READ_TIMEOUT => "BROKER_TIMEOUT: timed out reading from the broker.",
+        _ => FAILED,
+    }
+}
+
+pub(in crate::mcp::providers) fn mqtt_probe_error(error: &'static str) -> &'static str {
+    match error {
+        mqtt::AUTH => "BROKER_AUTH_FAILED: check the configured credentials and client policy.",
+        mqtt::TLS | crate::adapter::TLS_FAILED => {
+            "BROKER_TLS_FAILED: check the server certificate, hostname, trust chain and TLS port."
+        }
+        queue::NETWORK => "BROKER_CONNECTION_FAILED: check the VPN, network and service port.",
+        mqtt::CONNECT_TIMEOUT => "BROKER_TIMEOUT: timed out connecting to the broker.",
+        mqtt::UNAVAILABLE => "BROKER_UNAVAILABLE: the MQTT service is unavailable or rate limited.",
+        mqtt::VERSION => "MQTT_VERSION_UNSUPPORTED: check the MQTT protocol version.",
+        mqtt::DENIED => "BROKER_DENIED",
         _ => FAILED,
     }
 }
@@ -303,11 +462,14 @@ pub(super) async fn queue_call(
     {
         return Err(INVALID);
     }
-    let items = queue::run(p, secret, &r)
+    let mut items = queue::run(p, secret, &r)
         .await
         .map_err(|error| queue_error(error, r.write()))?;
     if matches!(op, "probe" | "declare" | "exchange" | "bind" | "create") {
         return Ok(format!("OK {op}"));
+    }
+    if matches!(kind, Kind::KafkaRead) {
+        filter_kafka(&mut items, &args)?;
     }
     queue_result(&items, args["includeHeaders"] == "true")
 }
@@ -377,10 +539,15 @@ pub(super) async fn broker(
         Err(mqtt::PENDING) if matches!(kind, Kind::Subscribe | Kind::Shared) => Err(
             "SUBSCRIBE_TIMEOUT: broker did not acknowledge the subscription. Check broker health and permissions.",
         ),
-        Err(mqtt::AUTH) => {
-            Err("BROKER_AUTH_FAILED: check the configured credentials and client policy.")
-        }
-        Err(mqtt::TLS) => Err("BROKER_TLS_FAILED: check the server certificate and TLS settings."),
+        Err(
+            e @ (mqtt::AUTH
+            | mqtt::TLS
+            | crate::adapter::TLS_FAILED
+            | queue::NETWORK
+            | mqtt::CONNECT_TIMEOUT
+            | mqtt::UNAVAILABLE
+            | mqtt::VERSION),
+        ) => Err(mqtt_probe_error(e)),
         Err(mqtt::LOST) if matches!(kind, Kind::Subscribe | Kind::Shared) => {
             Err("BROKER_CONNECTION_LOST: the MQTT connection failed or closed during sampling.")
         }

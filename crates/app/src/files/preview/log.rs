@@ -111,6 +111,34 @@ async fn read(
     seek: Seek,
     skip_unchanged: bool,
 ) -> Result<Option<Slice>> {
+    let Some(raw) = window(c, s, |size| seek.range(size), skip_unchanged).await? else {
+        return Ok(None);
+    };
+    let wanted = (raw.range.end - raw.range.start) as usize;
+    let (text, cleaned) = text(&raw.bytes, wanted, raw.range.start > 0);
+    Ok(Some(Slice {
+        changed: raw.entry.size.is_some_and(|size| size < s.size),
+        entry: raw.entry,
+        start: raw.range.start,
+        end: raw.range.end,
+        page: Page::new(text),
+        cleaned,
+    }))
+}
+
+pub(in crate::files) struct Window {
+    pub entry: Entry,
+    pub range: std::ops::Range<u64>,
+    pub bytes: Vec<u8>,
+}
+
+// Both callers verify the exact handle and path, even for an empty tail.
+pub(in crate::files) async fn window(
+    c: &mut Channel,
+    s: &Source,
+    select: impl FnOnce(u64) -> std::ops::Range<u64>,
+    skip_unchanged: bool,
+) -> Result<Option<Window>> {
     c.check_parent(&s.parent).await.map_err(|_| CHANGED)?;
     let name = &s.entry.name;
     let path = s.path.as_bytes();
@@ -142,7 +170,10 @@ async fn read(
     if !compatible(&entry, &listed) {
         return Err(CHANGED);
     }
-    let range = seek.range(size);
+    let range = select(size);
+    if range.start > range.end || range.end > size || range.end - range.start > BLOCK {
+        return Err(READ);
+    }
     let wanted = (range.end - range.start) as usize;
     let limit = range.end.saturating_add(3).min(size);
     let bytes = if wanted == 0 {
@@ -176,14 +207,10 @@ async fn read(
             return Err(CHANGED);
         }
     }
-    let (text, cleaned) = text(&bytes, wanted, range.start > 0);
-    Ok(Some(Slice {
+    Ok(Some(Window {
         entry,
-        start: range.start,
-        end: range.end,
-        page: Page::new(text),
-        cleaned,
-        changed: size < s.size,
+        range,
+        bytes,
     }))
 }
 

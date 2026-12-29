@@ -9,8 +9,7 @@ use std::collections::BTreeMap;
 pub(crate) const CONFLICT: &str = "查询已更改或目标不匹配，未覆盖原稿。";
 pub(crate) const INVALID: &str = "请检查查询名称和内容。";
 pub(crate) const FULL: &str = "已达到本机查询容量上限。";
-pub(crate) const BLOCK: &str =
-    "当前查询未通过本地校验。请检查支持的 SELECT 语法、模式名和已加载的表名。";
+pub(crate) const BLOCK: &str = "当前查询未通过本地校验。请检查支持的 SELECT 语法、模式名和表名。";
 pub(crate) const PROTECTED: &str = "请先保存或关闭该连接的查询草稿。";
 pub(crate) const BOUND: &str = "该连接有已存查询。更换目标请新建连接。";
 

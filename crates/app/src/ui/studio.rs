@@ -606,6 +606,7 @@ impl Desktop {
                 Err(e) => feedback::post(ctx, feedback::Tone::Failure, e),
             }
         }
+        self.inspect_ui(ctx);
         if let Some(event) = ctx.data_mut(|d| {
             let id = egui::Id::new("db-operation");
             let event = d.get_temp::<Event>(id);
@@ -615,7 +616,6 @@ impl Desktop {
         {
             self.studio_event(ctx, event);
         }
-        self.inspect_ui(ctx);
         let Some(mut dialog) = self.studio.dialog.take() else {
             return;
         };

@@ -13,8 +13,8 @@ use tokio::{
 
 const READ_FAILED: &str = "无法读取进程。请检查 SSH 权限、Linux /proc 和 /usr/bin/python3。";
 const EXPIRED: &str = "操作已过期，正在更新进程列表。";
-const DENIED: &str = "进程已变化或权限不足。";
-const UNCERTAIN: &str = "无法确认信号是否送达。";
+pub(crate) const DENIED: &str = "进程已变化或权限不足。";
+pub(crate) const UNCERTAIN: &str = "无法确认信号是否送达。";
 const DEADLINE: Duration = Duration::from_secs(15);
 pub(crate) const LIMIT: usize = 128;
 const BYTES: u64 = 64 * 1024;

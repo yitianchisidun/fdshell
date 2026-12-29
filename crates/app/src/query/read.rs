@@ -20,6 +20,8 @@ pub(crate) struct Filter {
 }
 #[derive(Clone)]
 pub(crate) struct Select {
+    /// Unresolved identifiers must pass a live, database-bound visibility check.
+    pub lookup: Option<String>,
     pub explain: bool,
     pub count: bool,
     pub filter: Option<Filter>,
@@ -414,11 +416,63 @@ pub(crate) fn parse<'a>(
 }
 fn parse_input<'a>(input: Input<'_>, tables: impl Iterator<Item = &'a Table>) -> Result<Plan> {
     let tables = tables.collect::<Vec<_>>();
-    simple(input, tables.iter().copied())
-        .or_else(|_| diagnostic::parse(input, &tables))
-        .or_else(|_| report::parse(input, &tables))
+    simple(input, |schema, name| {
+        tables
+            .iter()
+            .copied()
+            .find(|t| t.base && t.name == name && schema.as_ref().is_none_or(|v| v == &t.schema))
+            .cloned()
+    })
+    .or_else(|_| diagnostic::parse(input, &tables))
+    .or_else(|_| report::parse(input, &tables))
 }
-fn simple<'a>(mut input: Input<'_>, mut tables: impl Iterator<Item = &'a Table>) -> Result<Plan> {
+/// Keep parse_for strict for local-only operations, including permission checks.
+/// Only a complete, supported single-table SELECT can be resolved off-page.
+pub(crate) fn prepare<'a>(
+    text: &str,
+    p: &crate::Profile,
+    tables: impl Iterator<Item = &'a Table>,
+) -> Result<Plan> {
+    parse_for(text, p, tables).or_else(|_| pending_table(text, p))
+}
+pub(crate) fn pending_table(text: &str, p: &crate::Profile) -> Result<Plan> {
+    if p.database.is_empty() {
+        return Err(BLOCK);
+    }
+    let dialect = match p.driver.as_str() {
+        "postgres" => Dialect::Postgres,
+        "mysql" => Dialect::Mysql,
+        "dm" => Dialect::Dameng(&p.database),
+        _ => return Err(BLOCK),
+    };
+    let Plan::Table(mut v) = simple(
+        Input {
+            rest: text.trim(),
+            dialect,
+        },
+        |schema, name| {
+            let schema = schema.unwrap_or_else(|| p.database.clone());
+            if schema.is_empty() || (p.driver != "postgres" && schema != p.database) {
+                return None;
+            }
+            Some(Table {
+                schema,
+                name,
+                base: false,
+                comment: String::new(),
+            })
+        },
+    )?
+    else {
+        return Err(BLOCK);
+    };
+    v.lookup = Some(p.database.clone());
+    Ok(Plan::Table(v))
+}
+fn simple(
+    mut input: Input<'_>,
+    resolve: impl FnOnce(Option<String>, String) -> Option<Table>,
+) -> Result<Plan> {
     let explain = input.explain();
     if !input.keyword("SELECT") {
         return Err(BLOCK);
@@ -466,10 +520,7 @@ fn simple<'a>(mut input: Input<'_>, mut tables: impl Iterator<Item = &'a Table>)
     } else {
         (input.dialect.schema(), first)
     };
-    let table = tables
-        .find(|t| t.base && t.name == name && schema.as_ref().is_none_or(|v| v == &t.schema))
-        .ok_or(BLOCK)?
-        .clone();
+    let table = resolve(schema, name).ok_or(BLOCK)?;
     let filter = if input.keyword("WHERE") {
         Some(input.condition()?)
     } else {
@@ -494,6 +545,7 @@ fn simple<'a>(mut input: Input<'_>, mut tables: impl Iterator<Item = &'a Table>)
         return Err(BLOCK);
     }
     Ok(Plan::Table(Box::new(Select {
+        lookup: None,
         explain,
         count,
         filter,
@@ -531,6 +583,36 @@ pub(crate) fn warning(text: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn off_page_reads_keep_identifiers_untrusted_and_scope_bound() -> Result<()> {
+        for (driver, schema) in [("mysql", "sales"), ("postgres", "public"), ("dm", "sales")] {
+            let mut p = crate::Profile::new(driver);
+            p.database = "sales".into();
+            let text = "SELECT id FROM demo ORDER BY id";
+            assert!(parse_for(text, &p, std::iter::empty()).is_err());
+            let plan = prepare(text, &p, std::iter::empty())?;
+            let Plan::Table(t) = plan.page(2, 50)? else {
+                return Err(BLOCK);
+            };
+            assert!(!t.table.base);
+            assert_eq!(t.table.schema, schema);
+            assert_eq!(t.lookup.as_deref(), Some("sales"));
+            if driver != "postgres" {
+                assert!(pending_table("SELECT * FROM other.demo", &p).is_err());
+            }
+            for sql in [
+                "SELECT * FROM demo; DELETE FROM demo",
+                "SELECT * FROM demo FOR UPDATE",
+                "SELECT 1",
+                "SELECT * FROM demo JOIN t ON 1=1",
+            ] {
+                assert!(pending_table(sql, &p).is_err(), "{sql}");
+            }
+            p.database.clear();
+            assert!(pending_table(text, &p).is_err());
+        }
+        Ok(())
+    }
     use super::*;
     #[test]
     fn risk_notice_is_separate_from_approval() {

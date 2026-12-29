@@ -238,10 +238,27 @@ impl Workspace {
                     });
                 }
                 let name = &self.new_name;
-                let valid = !name.trim().is_empty()
-                    && name.trim() == name
-                    && name.len() <= if op == "create" { 249 } else { 255 }
-                    && !name.chars().any(char::is_control);
+                let valid = if op == "create" {
+                    let internal = queue::KAFKA_INTERNAL.contains(&name.as_str());
+                    let valid = queue::kafka_topic(name);
+                    if internal {
+                        ui.colored_label(theme::colors(ui).warn, l("内部主题只读"));
+                    } else if !name.is_empty() && !valid {
+                        ui.colored_label(
+                            theme::colors(ui).warn,
+                            l("限 249 个英文字母、数字或 . _ -，不能仅为 . 或 .."),
+                        );
+                    }
+                    valid && !internal
+                } else {
+                    if name.starts_with("amq.") {
+                        ui.colored_label(theme::colors(ui).warn, l("amq. 前缀由 RabbitMQ 保留"));
+                    }
+                    !name.trim().is_empty()
+                        && name.trim() == name
+                        && name.len() <= 255
+                        && !name.chars().any(char::is_control)
+                };
                 if footer(ui, valid, label(op)) {
                     self.start(ui, p, rt, op);
                 }
@@ -292,7 +309,11 @@ pub(super) fn inspect(
     writable: bool,
 ) -> Option<replay::Draft> {
     let mut draft = None;
-    let anchor = icon_button(ui, "mqtt-details", l("消息详情"), vec2(28., 28.));
+    let anchor = ui
+        .push_id(("queue-details", r.seq), |ui| {
+            icon_button(ui, "mqtt-details", l("消息详情"), vec2(28., 28.))
+        })
+        .inner;
     if open {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&anchor));
     }

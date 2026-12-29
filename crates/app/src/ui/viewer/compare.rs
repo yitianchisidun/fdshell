@@ -166,6 +166,10 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
                             .vline(rect.left() + 1., rect.y_range(), (2., color));
                     }
                 }
+                if !changed && j % 2 == 1 {
+                    ui.painter()
+                        .rect_filled(rect, 0., theme::reading_stripe(ui));
+                }
                 if let Some(i) = line {
                     let content = view.line(draft, local, i);
                     let s = content.strip_suffix('\n').unwrap_or(content);
@@ -189,8 +193,8 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
                         rect.left_center() + egui::vec2(46., 0.),
                         egui::Align2::RIGHT_CENTER,
                         (i + 1).to_string(),
-                        egui::TextStyle::Monospace.resolve(col.style()),
-                        col.visuals().weak_text_color(),
+                        egui::FontId::monospace(theme::CAPTION),
+                        colors.muted,
                     );
                     col.add_space(55.);
                     col.add(

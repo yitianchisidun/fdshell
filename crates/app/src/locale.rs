@@ -368,10 +368,10 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "移除订阅" => ["移除訂閱", "購読を削除", "Remove subscription"],
         "冻结显示" => ["凍結顯示", "表示を固定", "Freeze view"],
         "恢复显示" => ["恢復顯示", "表示を再開", "Resume view"],
-        "仅冻结消息列表，仍会接收消息" => [
-            "僅凍結訊息列表，仍會接收訊息",
-            "表示のみを固定し、受信は継続します",
-            "Freeze the message list while continuing to receive messages",
+        "冻结新收到的消息，发送记录仍会显示" => [
+            "凍結新收到的訊息，傳送記錄仍會顯示",
+            "新着メッセージの表示を止め、送信履歴は表示します",
+            "Freeze incoming messages while still showing sent messages",
         ],
         "最近访问" => ["最近造訪", "最近のアクセス", "Recent destinations"],
         "清空历史" => ["清空歷史", "履歴を消去", "Clear history"],
@@ -792,6 +792,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "リモートホームを参照",
             "Browse remote home",
         ],
+        "分段读取远端家目录日志" => [
+            "分段讀取遠端家目錄日誌",
+            "リモートホームのログを分割して読む",
+            "Read log windows under remote home",
+        ],
         "读取远端家目录文本" => [
             "讀取遠端家目錄文字",
             "リモートホームのテキストを読む",
@@ -887,11 +892,119 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
                 "Verify this fingerprint before trusting the host. Trust saves it to your SSH known hosts.",
             ]
         }
-        "SSH 主机指纹已变更，已阻止连接。请联系管理员核实。" => [
-            "SSH 主機指紋已變更，已阻止連線。請聯絡管理員核實。",
-            "SSH ホスト鍵が変わったため接続を中止しました。管理者に確認してください。",
-            "SSH host key changed. Connection blocked. Verify with the administrator.",
+        "连接已中断。请检查网络或 VPN，确认服务可达后重新连接。" => [
+            "連線已中斷。請檢查網路或 VPN，確認服務可達後重新連線。",
+            "接続が切れました。ネットワークまたは VPN と接続先を確認して、再接続してください。",
+            "Connection lost. Check the network or VPN and reconnect when the service is reachable.",
         ],
+        "无法切换 Redis 逻辑库。请检查库编号、SELECT 权限和集群模式。" => [
+            "無法切換 Redis 邏輯庫。請檢查庫編號、SELECT 權限和叢集模式。",
+            "Redis データベースを切り替えられません。番号、SELECT 権限、クラスターモードを確認してください。",
+            "Cannot switch Redis database. Check the database number, SELECT permission and cluster mode.",
+        ],
+        "核对主机指纹" => ["核對主機指紋", "ホスト鍵の確認", "Verify host key"],
+        "已绑定主机指纹" => ["已綁定主機指紋", "登録済みのホスト鍵", "Pinned host key"],
+        "恢复系统校验" => ["恢復系統驗證", "システムの検証に戻す", "Use system records"],
+        "原有记录" => ["原有記錄", "以前の記録", "Previous records"],
+        "当前服务器" => ["目前伺服器", "現在のサーバー", "Current server"],
+        "确认 VPN 和目标地址。在已信任的 Linux 终端或服务器控制台运行以下命令，对照当前指纹。" => {
+            [
+                "確認 VPN 和目標位址。在已信任的 Linux 終端或伺服器主控台執行以下命令，比對目前指紋。",
+                "VPN と接続先を確認し、信頼済みの Linux 端末またはサーバーコンソールで次のコマンドを実行して、現在の指紋と照合してください。",
+                "Check the VPN and destination. Run this command in a trusted Linux session or the server console and compare the current fingerprint.",
+            ]
+        }
+        "已核对指纹，允许此主机使用已保存的密码" => [
+            "已核對指紋，允許此主機使用已儲存的密碼",
+            "指紋を確認し、保存済みパスワードの送信を許可します",
+            "I verified the fingerprint and allow sending my saved password to this host",
+        ],
+        "已核对，当前指纹一致" => [
+            "已核對，目前指紋一致",
+            "確認済みの指紋と一致します",
+            "I verified that the current fingerprint matches",
+        ],
+        "复制命令" => ["複製命令", "コマンドをコピー", "Copy command"],
+        "仅保存到此连接，不更改系统记录。" => [
+            "僅對目前連線生效，儲存後保留。不會改寫系統記錄。",
+            "この接続にのみ保存され、システムの記録は変更されません。",
+            "Applies only to this connection once saved. System records stay unchanged.",
+        ],
+        "验证并绑定" => ["驗證並綁定", "確認して登録", "Verify and pin"],
+        "地址或账号已变化，请重新核对主机指纹。" => [
+            "位址或帳號已變更，請重新核對主機指紋。",
+            "接続先かアカウントが変更されました。ホスト鍵を再確認してください。",
+            "Address or account changed. Verify the host key again.",
+        ],
+        "主机记录受管理或无法安全读取，请联系管理员核实。" => [
+            "主機記錄受管理或無法安全讀取，請聯絡管理員核實。",
+            "ホスト記録が管理下にあるか安全に読み取れません。管理者に確認してください。",
+            "Host records are managed or cannot be read safely. Contact your administrator.",
+        ],
+        "无法核对当前指纹，请检查 VPN 与主机地址后重试。" => [
+            "無法核對目前指紋，請檢查 VPN 和主機位址後重試。",
+            "ホスト鍵を確認できません。VPN と接続先を確認して再試行してください。",
+            "Cannot verify the current fingerprint. Check the VPN and host address and try again.",
+        ],
+        "未绑定指纹。请重新读取并核对服务器指纹。" => [
+            "未綁定指紋。請重新讀取並核對伺服器指紋。",
+            "未登録です。再取得してサーバーの指紋を確認してください。",
+            "Key not pinned. Reload and verify the server fingerprint.",
+        ],
+        "专用主机记录不可用，已阻止连接。请检查本机 SSH 目录。" => [
+            "專用主機記錄無法使用，已阻止連線。請檢查本機 SSH 目錄。",
+            "登録済みホスト記録が使えません。接続を中止しました。ローカルの SSH ディレクトリを確認してください。",
+            "The pinned key file is unavailable. Connection blocked. Check the local SSH directory.",
+        ],
+        "数据库握手未完成，请检查服务类型、端口、TLS 设置和网络连接。" => {
+            [
+                "資料庫交握未完成，請檢查服務類型、連接埠、TLS 設定和網路連線。",
+                "データベースのハンドシェイクが完了しませんでした。サービスの種類、ポート、TLS 設定、ネットワーク接続を確認してください。",
+                "The database handshake did not finish. Check the service type, port, TLS settings and network connection.",
+            ]
+        }
+        "数据库拒绝连接，请检查来源地址、VPN 和服务器访问规则。" => [
+            "資料庫拒絕連線，請檢查來源位址、VPN 和伺服器存取規則。",
+            "データベースが接続を拒否しました。接続元アドレス、VPN、サーバーのアクセス規則を確認してください。",
+            "The database refused the connection. Check the source address, VPN and server access rules.",
+        ],
+        "数据库当前无法接受连接，请检查服务状态和连接数上限。" => [
+            "資料庫目前無法接受連線，請檢查服務狀態和連線數上限。",
+            "データベースは現在接続を受け付けていません。サービスの状態と接続数の上限を確認してください。",
+            "The database cannot accept connections right now. Check service status and connection limits.",
+        ],
+        "服务器要求加密连接，请启用 TLS 并核对证书。" => [
+            "伺服器要求加密連線，請啟用 TLS 並核對憑證。",
+            "サーバーは暗号化接続を要求しています。TLS を有効にして証明書を確認してください。",
+            "The server requires an encrypted connection. Enable TLS and verify the certificate.",
+        ],
+        "MySQL 拒绝登录，请检查账号、密码、来源地址和 TLS 要求。" => [
+            "MySQL 拒絕登入，請檢查帳號、密碼、來源位址和 TLS 要求。",
+            "MySQL がログインを拒否しました。アカウント、パスワード、接続元アドレス、TLS の要件を確認してください。",
+            "MySQL rejected the login. Check the account, password, source address and TLS requirements.",
+        ],
+        "无法连接消息服务，请检查 VPN、网络和服务端口。" => [
+            "無法連線至訊息服務，請檢查 VPN、網路和服務連接埠。",
+            "メッセージサービスに接続できません。VPN、ネットワーク、ポートを確認してください。",
+            "Cannot connect to the broker. Check the VPN, network and service port.",
+        ],
+        "MQTT 服务暂不可用或连接受限，请稍后再试。" => [
+            "MQTT 服務暫時無法使用或連線受限，請稍後再試。",
+            "MQTT サービスが利用できないか、接続数が制限されています。しばらくしてからお試しください。",
+            "MQTT service unavailable or connection limit reached. Try again later.",
+        ],
+        "服务器不支持所选 MQTT 版本，请检查协议设置。" => [
+            "伺服器不支援所選 MQTT 版本，請檢查通訊協定設定。",
+            "サーバーが選択した MQTT バージョンに対応していません。プロトコル設定を確認してください。",
+            "The server does not support the selected MQTT version. Check the protocol settings.",
+        ],
+        "SSH 主机指纹已变更。请检查 VPN 和目标地址，核对指纹后再连接。" => {
+            [
+                "SSH 主機指紋已變更。請檢查 VPN 和目標位址，核對指紋後再連線。",
+                "SSH ホスト鍵が変わりました。VPN と接続先を確認し、指紋を照合してから接続してください。",
+                "SSH host key changed. Check the VPN and destination and verify the fingerprint before connecting.",
+            ]
+        }
         "按 Enter 重连" => [
             "按 Enter 重連",
             "Enter で再接続",
@@ -1820,6 +1933,39 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Local port → container port",
         ],
         "标签" => ["標籤", "タグ", "Tag"],
+        "复制主题" => ["複製主題", "トピックをコピー", "Copy topic"],
+        "复制 Key" => ["複製 Key", "キーをコピー", "Copy key"],
+        "复制 Key 为 Base64" => [
+            "複製 Key 為 Base64",
+            "キーを Base64 でコピー",
+            "Copy key as Base64",
+        ],
+        "复制路由键" => ["複製路由鍵", "ルーティングキーをコピー", "Copy routing key"],
+        "复制单元格" => ["複製儲存格", "セルをコピー", "Copy cell"],
+        "复制行 · 含列名" => [
+            "複製列 · 含欄名",
+            "列名付きで行をコピー",
+            "Copy rows with headers",
+        ],
+        "复制行 · JSON" => ["複製列 · JSON", "行を JSON でコピー", "Copy rows as JSON"],
+        "存在重名列，请先为列设置不同的别名。" => [
+            "存在同名欄，請先為欄設定不同的別名。",
+            "重複する列には異なる別名を指定してください。",
+            "Use distinct aliases for duplicate column names.",
+        ],
+        "选中内容不完整或过大，请减少选择或导出数据。" => [
+            "選取內容不完整或過大，請減少選取範圍或匯出資料。",
+            "データが不完全か大きすぎます。選択を減らすかエクスポートしてください。",
+            "Selection is incomplete or too large. Select less or export the data.",
+        ],
+        "包含前后各 2 行" => [
+            "包含前後各 2 列",
+            "前後 2 行を含める",
+            "Include 2 lines before and after",
+        ],
+        "跳到列表末尾" => ["跳到清單末尾", "リストの末尾へ", "Jump to end of list"],
+        "恢复原文" => ["還原原文", "元に戻す", "Restore original"],
+        "未应用的草稿" => ["未套用的草稿", "未適用の下書き", "Unapplied draft"],
         "回到最新" => ["回到最新", "最新に戻る", "Back to live"],
         "仅支持比较 1 MiB、32768 行以内的完整文本。" => [
             "僅支援比較 1 MiB、32768 行以內的完整文字。",
@@ -2135,6 +2281,16 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "內部主題唯讀",
             "内部トピックは読み取り専用です",
             "Internal topic · read-only",
+        ],
+        "限 249 个英文字母、数字或 . _ -，不能仅为 . 或 .." => [
+            "限 249 個英文字母、數字或 . _ -，不能僅為 . 或 ..",
+            "半角英数字と . _ - のみで 249 文字まで。単独の . と .. は使えません",
+            "Use up to 249 ASCII letters, digits or . _ - excluding the names . and ..",
+        ],
+        "amq. 前缀由 RabbitMQ 保留" => [
+            "amq. 前綴由 RabbitMQ 保留",
+            "amq. で始まる名前は RabbitMQ が予約しています",
+            "RabbitMQ reserves the amq. prefix",
         ],
         "创建时间" => ["建立時間", "作成日時", "Created"],
         "启动时间" => ["啟動時間", "開始日時", "Started"],
@@ -2690,11 +2846,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "結果を更新するにはクエリを再実行してください。",
             "Run the query again to refresh the results.",
         ],
-        "当前查询未通过本地校验。请检查支持的 SELECT 语法、模式名和已加载的表名。" => {
+        "当前查询未通过本地校验。请检查支持的 SELECT 语法、模式名和表名。" => {
             [
-                "目前查詢未通過本機驗證。請檢查支援的 SELECT 語法、綱要名稱及已載入的資料表名稱。",
-                "クエリのローカル検証に失敗しました。サポートされる SELECT 構文、スキーマ名、読み込み済みのテーブル名を確認してください。",
-                "Local validation failed. Check supported SELECT syntax, schema names and loaded table names.",
+                "目前查詢未通過本機驗證。請檢查支援的 SELECT 語法、綱要名稱及資料表名稱。",
+                "クエリのローカル検証に失敗しました。サポートされる SELECT 構文、スキーマ名、テーブル名を確認してください。",
+                "Local validation failed. Check supported SELECT syntax, schema names and table names.",
             ]
         }
         "页码超出 SQL 指定的行数范围。" => [
@@ -2827,6 +2983,15 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "交换机" => ["交換器", "エクスチェンジ", "Exchanges"],
         "填入发布区" => ["填入發佈區", "送信欄に挿入", "Reuse in publisher"],
+        "发送中…" => ["傳送中…", "送信中…", "Sending…"],
+        "已发出 · QoS 0" => ["已送出 · QoS 0", "送信済み · QoS 0", "Sent · QoS 0"],
+        "服务器已确认" => ["伺服器已確認", "サーバー確認済み", "Broker acknowledged"],
+        "清除筛选并查看" => [
+            "清除篩選並檢視",
+            "絞り込みを解除して表示",
+            "Clear filters and show",
+        ],
+        "查看发送记录" => ["檢視傳送記錄", "送信内容を表示", "Show sent message"],
         "已发布" => ["已發佈", "送信済み", "Published"],
         "操作结果未知，请先核实服务器状态。" => [
             "操作結果未知，請先核實伺服器狀態。",
@@ -4009,10 +4174,10 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "タイムアウトしました。ネットワークとサーバーの状態を確認してください。",
             "Timed out. Check network and server status.",
         ],
-        "无法建立 TCP 连接，请检查地址和端口。" => [
-            "無法建立 TCP 連線，請檢查位址和連接埠。",
-            "TCP 接続に失敗しました。アドレスとポートを確認してください。",
-            "TCP connection failed. Check address and port.",
+        "无法建立 TCP 连接，请检查 VPN、地址和端口。" => [
+            "無法建立 TCP 連線，請檢查 VPN、位址和連接埠。",
+            "TCP 接続に失敗しました。VPN、アドレスとポートを確認してください。",
+            "TCP connection failed. Check the VPN, address and port.",
         ],
         "检测到外部 PostgreSQL 目标或证书设置，为防止错连已取消。" => [
             "偵測到外部 PostgreSQL 目標或憑證設定，為避免連線錯誤已取消。",

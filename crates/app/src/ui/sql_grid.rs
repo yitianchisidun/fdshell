@@ -1,4 +1,5 @@
 //! Shared table and query result surface. Only visible rows create widgets.
+mod copy;
 use super::theme::Caption as _;
 use super::{
     cells::{caption, line},
@@ -30,11 +31,12 @@ pub(super) struct Grid<'a> {
     pub editor: Option<&'a mut crate::catalog::edit::Editor>,
     pub sort: Option<(usize, Option<bool>)>,
     pub writable: bool,
+    pub notes: Option<&'a crate::catalog::edit::Scratch>,
     pub ansi_quotes: bool,
     pub edit: Option<(usize, usize)>,
     pub leave_editor: bool,
     pub detail: Option<(usize, usize)>,
-    pub anchor: Option<Rect>,
+    pub anchor: Option<(egui::Id, Rect)>,
     pub search_offset: usize,
     pub viewport_height: Option<f32>,
     pub stepping: bool,
@@ -568,6 +570,11 @@ pub(super) fn draw(
 ) -> Rect {
     let statements = statement_batch(v);
     let id = grid.id.unwrap_or_else(|| ui.id()).with(&v.columns);
+    // A value popover can only outlive its opening frame while its grid is visible.
+    // This also covers read-only query grids and view editors without a Browser.
+    let surface = id.with(("inspect-surface", v.index, offset));
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|m| m.insert_temp(surface, pass));
     let header = if statements { ROW } else { HEADER };
     let (mut widths, numbers, manual) = column_metrics(ui, id, v);
     let gutter_width = row_header_width(ui, offset.saturating_add(rows.len()));
@@ -1010,7 +1017,7 @@ pub(super) fn draw(
                                 v.info.get(j).and_then(Option::as_ref),
                             ) {
                                 grid.detail = Some((i - 1, j));
-                                grid.anchor = Some(cell);
+                                grid.anchor = Some((surface, cell));
                             }
                             if let Some(back) = editor.tab.take() {
                                 let n = v.columns.len();
@@ -1053,6 +1060,21 @@ pub(super) fn draw(
                         }
                         let action =
                             ui.interact(content, id.with(("value", i, j)), egui::Sense::click());
+                        if !removed
+                            && i <= v.rows.len()
+                            && (action.secondary_clicked() || action.context_menu_opened())
+                        {
+                            action.context_menu(|ui| copy::menu(ui, v, grid, showing, i - 1, j));
+                        }
+                        if !removed
+                            && grid.notes.is_some_and(|s| {
+                                !s.cells.is_empty() && s.cells.contains_key(&(i - 1, j))
+                            })
+                        {
+                            ui.painter()
+                                .circle_filled(cell.left_top() + vec2(4., 4.), 2.5, p.warn);
+                            action.clone().on_hover_text(l("未应用的草稿"));
+                        }
                         if action.clicked() {
                             grid.leave_editor = true;
                             if let Some(a) = grid.actions.as_mut() {
@@ -1087,7 +1109,7 @@ pub(super) fn draw(
                             } else {
                                 ui.data_mut(|d| d.insert_temp(inspect_id, (i, j)));
                             }
-                            grid.anchor = Some(cell);
+                            grid.anchor = Some((surface, cell));
                         }
                         let color = if removed {
                             muted
@@ -1115,7 +1137,7 @@ pub(super) fn draw(
                             let more = super::sql_value::field_button(ui, cell, (i - 1, j));
                             if more.clicked() {
                                 grid.detail = Some((i - 1, j));
-                                grid.anchor = Some(cell);
+                                grid.anchor = Some((surface, cell));
                                 ui.data_mut(|d| d.insert_temp(inspect_id, (i, j)));
                             }
                         } else {

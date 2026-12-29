@@ -169,7 +169,7 @@ pub(super) fn menu(hit: &egui::Response, v: &mut View, can_clear: bool, active: 
         }
         if ui
             .add_enabled_ui(v.selection.is_some(), |ui| {
-                item(ui, "copy-path", "复制", "Ctrl+Shift+C")
+                item(ui, "copy-path", "复制", "Ctrl+C")
             })
             .inner
         {
@@ -197,7 +197,10 @@ pub(super) fn local_key(
             v.return_live = true;
             true
         }
-        Event::Copy if modifiers.shift || !modifiers.ctrl => {
+        // The Windows backend emits Copy instead of a C key. Consume either
+        // representation for a local selection, including a blank selection.
+        // A held shortcut must never start interrupting the remote process.
+        Event::Copy if v.selection.is_some() || modifiers.shift || !modifiers.ctrl => {
             *copy_now = true;
             true
         }
@@ -206,7 +209,7 @@ pub(super) fn local_key(
             modifiers: m,
             pressed: true,
             ..
-        } if m.ctrl && m.shift => {
+        } if m.ctrl && (m.shift || (!m.alt && v.selection.is_some())) => {
             *copy_now = true;
             true
         }
@@ -215,7 +218,7 @@ pub(super) fn local_key(
             modifiers: m,
             pressed: true,
             ..
-        } if m.ctrl && !m.shift && !m.alt => {
+        } if m.ctrl && !m.shift && !m.alt && !v.alternate => {
             v.clear = true;
             true
         }
@@ -559,6 +562,35 @@ mod tests {
             "https://host/a"
         );
         assert!(links(text, 8, &[false, false]).is_empty());
+    }
+    #[test]
+    fn ctrl_c_with_selection_stays_local_for_copy_and_raw_shortcuts() {
+        for mods in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::COMMAND] {
+            let mut v = View {
+                selection: Some((6, 2)),
+                ..View::default()
+            };
+            let key = Event::Key {
+                key: Key::C,
+                physical_key: Some(Key::C),
+                pressed: true,
+                repeat: false,
+                modifiers: mods,
+            };
+            for event in [&Event::Copy, &key] {
+                let mut copy = false;
+                assert!(local_key(&mut v, event, mods, &mut copy));
+                assert!(copy);
+                assert!(v.selection.is_some());
+            }
+            v.release();
+            for event in [&Event::Copy, &key] {
+                let mut copy = false;
+                assert!(!local_key(&mut v, event, mods, &mut copy));
+                assert!(!copy);
+                assert_eq!(crate::ui::ssh::input(event), Some(vec![3]));
+            }
+        }
     }
     #[test]
     fn ctrl_c_is_interrupt_and_shift_copy_is_local() {

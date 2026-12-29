@@ -84,6 +84,9 @@ pub(crate) struct View {
     pub selection: Option<(usize, usize)>,
     pub next_drag: f64,
     pub reading: bool,
+    // Retain the last negotiated key mode while the parser is busy.
+    pub application_cursor: bool,
+    pub alternate: bool,
     pub return_live: bool,
     pub tools: bool,
     pub focused: bool,

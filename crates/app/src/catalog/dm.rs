@@ -16,7 +16,8 @@ const BRIDGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dm-bridge.jar"))
 // Includes local extraction and integrity checks. The actual database
 // handshake retains its own independent twenty second deadline.
 pub(crate) const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
-const TLS_ERROR: &str = "达梦安全连接失败，请检查加密模式、证书、主机名和登录凭据。";
+const LOGIN_TIMEOUT: &str = "建立连接或登录超时，请检查网络和数据库连接数。";
+pub(crate) const TLS_ERROR: &str = "达梦安全连接失败，请检查加密模式、证书、主机名和登录凭据。";
 const DRIVER: &str = "无法释放内置达梦驱动，请检查本机目录权限和磁盘空间。";
 const JVM: &str = "无法启动达梦组件，请修复安装。";
 pub(crate) const IO: &str = "达梦连接中断，请刷新核实操作结果。";
@@ -118,7 +119,7 @@ impl Session {
             c.login(p, secret, store_pass),
         )
         .await
-        .map_err(|_| IO)??;
+        .map_err(|_| LOGIN_TIMEOUT)??;
         Ok(c)
     }
     async fn prepare() -> Result<Self> {
@@ -171,7 +172,7 @@ impl Session {
             2 => return Err(crate::adapter::UNREACHABLE),
             3 => return Err(TLS_ERROR),
             4 => return Err("身份验证失败。请重新输入密码或检查账号权限。"),
-            5 => return Err("建立连接或登录超时，请检查网络和数据库连接数。"),
+            5 => return Err(LOGIN_TIMEOUT),
             6 => return Err("与达梦通信失败，请检查网络、端口和实例是否已就绪。"),
             _ => return Err("连接失败"),
         }
@@ -188,7 +189,7 @@ impl Session {
     }
 
     #[cfg(test)]
-    pub(super) fn process_id(&self) -> Option<u32> {
+    pub(crate) fn process_id(&self) -> Option<u32> {
         self._child.id()
     }
 

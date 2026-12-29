@@ -81,9 +81,12 @@ pub fn decode(row: &Item) -> String {
 }
 pub async fn run(p: &Profile, password: &str, r: &Command) -> Result<Vec<Item>, &'static str> {
     const FAILED: &str = "无法连接 Docker，请检查引擎与证书。";
+    if p.driver == "docker" && p.tls && password.is_empty() {
+        return Err("PEM 需包含客户端证书、私钥和 CA 证书。");
+    }
     if p.driver != "docker"
         || p.validation_error().is_some()
-        || p.tls == password.is_empty()
+        || (!p.tls && !password.is_empty())
         || r.payload.len()
             > if r.op.starts_with("compose") {
                 256 << 10
@@ -142,6 +145,10 @@ pub async fn run(p: &Profile, password: &str, r: &Command) -> Result<Vec<Item>, 
         "conflict" => Err("资源正在使用、重名或状态已变化。"),
         "unsupported" => Err("当前引擎版本不支持此操作。"),
         "denied" => Err("请检查客户端证书与操作权限。"),
+        "tls" if !r.write() => Err(crate::adapter::TLS_FAILED),
+        "connection" if p.tls && !r.write() => {
+            Err("连接已中断。请检查网络或 VPN，确认服务可达后重新连接。")
+        }
         "timeout" if !r.write() => Err("请求超时"),
         "size" if !r.write() => Err("结果过大，请减少读取条数。"),
         _ => Err(err),
@@ -153,6 +160,38 @@ pub async fn probe(p: &Profile, password: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    #[ignore = "disposable loopback mTLS Engine endpoints only"]
+    async fn docker_transport_failures_are_not_authentication_errors()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut p = Profile::new("docker");
+        p.host = "127.0.0.1".into();
+        p.name = "loopback".into();
+        p.tls = true;
+        let secret = Zeroizing::new(std::fs::read_to_string(std::env::var(
+            "FDSHELL_TEST_ENGINE_PEM",
+        )?)?);
+        for (endpoint, expected) in [
+            ("TLS", Err(crate::adapter::TLS_FAILED)),
+            ("DENIED", Err("请检查客户端证书与操作权限。")),
+            (
+                "LOST",
+                Err("连接已中断。请检查网络或 VPN，确认服务可达后重新连接。"),
+            ),
+            ("READY", Ok(())),
+        ] {
+            p.port = std::env::var(format!("FDSHELL_TEST_ENGINE_{endpoint}"))?.parse()?;
+            assert_eq!(probe(&p, &secret).await, expected, "{endpoint}");
+        }
+        p.protect = false;
+        let stop = Command::new("stop", &"a".repeat(64));
+        assert_eq!(
+            run(&p, &secret, &stop).await.err(),
+            Some("操作结果未知，请先核实服务器状态。")
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     #[ignore = "Needs the isolated Docker fixture and pinned tools"]
     async fn docker_cli_lab() -> Result<(), Box<dyn std::error::Error>> {

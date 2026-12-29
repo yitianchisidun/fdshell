@@ -642,21 +642,20 @@ impl Desktop {
                 && ready
                 && !d.busy
             {
-                let parsed =
-                    query::read::parse_for(d.scope(), p, b.tables()).and_then(|mut plan| {
-                        if explain {
-                            match &mut plan {
-                                query::read::Plan::Table(v) => v.explain = true,
-                                query::read::Plan::Report(r) => r.explain = true,
-                                _ => return Err("请先输入表查询。"),
-                            }
-                            d.statement = plan.formatted(ansi_quotes);
-                            if p.driver == "dm" {
-                                d.statement = d.statement.replacen("EXPLAIN ", "EXPLAIN FOR ", 1);
-                            }
+                let parsed = query::read::prepare(d.scope(), p, b.tables()).and_then(|mut plan| {
+                    if explain {
+                        match &mut plan {
+                            query::read::Plan::Table(v) => v.explain = true,
+                            query::read::Plan::Report(r) => r.explain = true,
+                            _ => return Err("请先输入表查询。"),
                         }
-                        Ok(plan)
-                    });
+                        d.statement = plan.formatted(ansi_quotes);
+                        if p.driver == "dm" {
+                            d.statement = d.statement.replacen("EXPLAIN ", "EXPLAIN FOR ", 1);
+                        }
+                    }
+                    Ok(plan)
+                });
                 match parsed {
                     Ok(plan) => {
                         let plan = if plan.pageable() {

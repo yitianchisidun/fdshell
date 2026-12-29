@@ -89,6 +89,7 @@ def main():
                 subprocess.run(["cargo", "test", "--locked", "-p", "fdshell-app",
                                 "--bin", "fdshell-app", "--", "--ignored", "--nocapture",
                                 "mqtt::tests::local_broker", "messages::tests::local_broker",
+                                "messages::rpc_lab::isolated_mqtt_rpc",
                                 "queues::lab::local_broker_pointer_roundtrip",
                                 "queues::lab::visual::local_broker_history"],
                                env=env, check=True)

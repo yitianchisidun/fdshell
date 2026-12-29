@@ -118,7 +118,7 @@ impl Query {
                     .arg(PREVIEW_LIMIT)
                     .query_async(con)
                     .await
-                    .map_err(|_| FAILED)?;
+                    .map_err(|e| super::wire::read_error(&e, FAILED))?;
                 if kind == "none" {
                     return Ok("(nil)".into());
                 }
@@ -130,7 +130,7 @@ impl Query {
                     .arg(key)
                     .query_async::<usize>(con)
                     .await
-                    .map_err(|_| FAILED)?;
+                    .map_err(|e| super::wire::read_error(&e, FAILED))?;
                 if count == 0 {
                     return Ok("(empty)".into());
                 }
@@ -162,7 +162,7 @@ impl Query {
                     .arg(&self.args)
                     .query_async::<usize>(con)
                     .await
-                    .map_err(|_| FAILED)?;
+                    .map_err(|e| super::wire::read_error(&e, FAILED))?;
                 if len > PREVIEW_LIMIT {
                     return Err(LARGE);
                 }
@@ -171,13 +171,13 @@ impl Query {
                     .arg(&self.args)
                     .query_async(con)
                     .await
-                    .map_err(|_| FAILED)?
+                    .map_err(|e| super::wire::read_error(&e, FAILED))?
             }
             verb => redis::cmd(verb)
                 .arg(&self.args)
                 .query_async(con)
                 .await
-                .map_err(|_| FAILED)?,
+                .map_err(|e| super::wire::read_error(&e, FAILED))?,
         };
         render(value)
     }
@@ -261,7 +261,9 @@ impl Console {
         (&mut request.task).await.map_err(|_| FAILED)
     }
     pub fn connected(&self) -> bool {
-        self.live.is_some()
+        self.live
+            .as_ref()
+            .is_some_and(|(link, start)| !link.closed() && start.elapsed() < LEASE)
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()

@@ -136,7 +136,7 @@ async fn scan(mut link: Link, target: Profile, mut cursor: u64, prefix: String) 
             .arg(50)
             .query_async::<redis::Value>(&mut link.inner)
             .await
-            .map_err(|_| FAILED)?;
+            .map_err(|e| super::wire::read_error(&e, FAILED))?;
         let (next, names, ignored) = decode(cursor, raw)?;
         cursor = next;
         skipped += ignored;
@@ -354,7 +354,7 @@ async fn resume(
         };
         match tokio::time::timeout(Duration::from_secs(2), check).await {
             Ok(Ok(())) => return Ok(link),
-            Ok(Err(e)) if e != crate::adapter::UNREACHABLE => return Err(e),
+            Ok(Err(e)) if e != super::wire::DISCONNECTED => return Err(e),
             _ => {}
         }
     }

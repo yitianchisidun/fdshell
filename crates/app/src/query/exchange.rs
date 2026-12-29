@@ -47,7 +47,7 @@ impl Format {
         ))
     }
 }
-fn csv(value: &str, out: &mut String) {
+pub(crate) fn csv(value: &str, out: &mut String) {
     out.push('"');
     if value
         .trim_start()

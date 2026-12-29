@@ -24,6 +24,7 @@ impl Section<'_> {
         lines: &Lines,
         text: &str,
         search: &mut Find,
+        ruling: &super::viewer::ruling::Ruling,
     ) -> Option<(std::ops::Range<usize>, String)> {
         let first = ((viewport.top() - PAD) / ROW).max(0.) as usize;
         let last = (viewport.bottom() / ROW).ceil() as usize + 2;
@@ -39,9 +40,10 @@ impl Section<'_> {
         } else {
             String::new()
         };
-        let origin = ui.max_rect().min + vec2(14., PAD + ROW * (self.offset + start) as f32);
+        let origin =
+            ui.max_rect().min + vec2(ruling.left, PAD + ROW * (self.offset + start) as f32);
         let size = vec2(
-            (ui.max_rect().width() - 28.).max(20.),
+            (ui.max_rect().width() - ruling.left - 14.).max(20.),
             ROW * (end - start) as f32,
         );
         let rect = egui::Rect::from_min_size(origin, size);
@@ -85,7 +87,9 @@ impl Section<'_> {
             .font(egui::FontId::monospace(super::theme::BODY))
             .cursor_at_end(false)
             .layouter(&mut layout);
+        let slot = ruling.reserve();
         let output = super::caret::code_edit(&mut sub, edit);
+        ruling.text(slot, &output, self.offset + start, self.rows - start);
         ui.expand_to_include_rect(rect.union(output.response.rect));
         if output.response.changed() && self.editable {
             let (range, inserted) = window.diff(&value);
@@ -141,13 +145,15 @@ pub(super) fn editor(
                 .vertical_scroll_offset((row as f32 * ROW - ui.available_height() * 0.48).max(0.));
         }
     }
+    let total = d
+        .wide
+        .as_ref()
+        .and_then(|v| v.offsets.last().map(|v| v.1))
+        .or_else(|| d.lines.as_ref().map(Lines::len))
+        .unwrap_or(1);
+    let ruling = super::viewer::ruling::Ruling::new(ui, total, false);
     let output = area.show_viewport(ui, |ui, viewport| {
-        let total = d
-            .wide
-            .as_ref()
-            .and_then(|v| v.offsets.last().map(|v| v.1))
-            .or_else(|| d.lines.as_ref().map(Lines::len))
-            .unwrap_or(1);
+        ruling.clip(ui);
         ui.set_min_height(total as f32 * ROW + 2. * PAD);
         if let Some(view) = &mut d.wide {
             let first = ((viewport.top() - PAD) / ROW).max(0.) as usize;
@@ -173,7 +179,7 @@ pub(super) fn editor(
                     editable: active && view.data.editable,
                 };
                 if let Some((range, inserted)) =
-                    info.draw(ui, viewport, &part.lines, &part.text, search)
+                    info.draw(ui, viewport, &part.lines, &part.text, search, &ruling)
                 {
                     if part.text.len() - range.len() + inserted.len() > u32::MAX as usize {
                         d.notice = Some(Err(crate::files::text::INVALID));
@@ -196,7 +202,9 @@ pub(super) fn editor(
                 revision: d.revision,
                 rows: lines.len(),
             };
-            if let Some((range, inserted)) = info.draw(ui, viewport, lines, &d.text, search) {
+            if let Some((range, inserted)) =
+                info.draw(ui, viewport, lines, &d.text, search, &ruling)
+            {
                 d.replace(range, &inserted);
                 search.invalidate();
                 ui.ctx().request_repaint();

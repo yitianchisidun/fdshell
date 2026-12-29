@@ -40,6 +40,8 @@ pub(crate) struct Profile {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dm_keystore: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_pin: Option<Box<crate::adapter::host::Pin>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     dm_password: Option<ProtectedPassword>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mqtt: Option<Box<crate::mqtt::Settings>>,
@@ -140,6 +142,7 @@ impl Profile {
             folder: String::new(),
             tls: true,
             dm_keystore: String::new(),
+            ssh_pin: None,
             dm_password: None,
             management: String::new(),
             rocket_proxy: false,
@@ -183,6 +186,18 @@ impl Profile {
     }
 
     fn password_binding(&self) -> String {
+        if self.driver == "ssh"
+            && let Some(pin) = &self.ssh_pin
+        {
+            return format!(
+                "fdshell/ssh/v2/{}/{}/{}/{}/{}",
+                self.id,
+                pin.digest(),
+                self.host,
+                self.port,
+                self.user
+            );
+        }
         // Keep v1 for 0.1.35 profiles. Moving a configured DM credential
         // to a different trust store or plaintext requires fresh consent.
         if self.driver == "dm" && self.tls && !self.dm_keystore.is_empty() {
@@ -469,6 +484,9 @@ impl Profile {
     }
     /// Draft names may be empty. Book::put defaults them to the validated host.
     pub fn validation_error(&self) -> Option<&'static str> {
+        if self.ssh_pin.as_ref().is_some_and(|v| !v.applies(self)) {
+            return Some(crate::adapter::host::STALE);
+        }
         if !host_valid(&self.host) {
             return Some("请填写有效的主机名或 IP 地址，端口请单独填写。");
         }

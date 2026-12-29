@@ -7,8 +7,9 @@ use super::*;
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const DEMO: &str = "fdshell-demo";
 
-fn profile(driver: &str, port: u16) -> Profile {
+pub(super) fn profile(driver: &str, port: u16) -> Profile {
     let mut p = Profile::new(driver);
+    p.id = 1;
     p.name = format!("loopback-{driver}");
     p.host = "127.0.0.1".into();
     p.port = port;

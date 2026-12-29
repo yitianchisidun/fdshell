@@ -3,6 +3,81 @@ use super::*;
 use egui::{Modifiers, PointerButton, pos2};
 
 impl Desktop {
+    /// Only called by the disposable loopback fixture. Use the normal editor,
+    /// encrypted store and post-save reconnect path, with an isolated keypair.
+    pub(crate) fn bind_loopback_from_terminal(
+        p: &Profile,
+        root: &std::path::Path,
+    ) -> Result<Profile, Box<dyn std::error::Error>> {
+        use crate::ui::ops_lab::{click, frame, scene};
+        use std::time::{Duration, Instant};
+        assert_eq!(p.host, "127.0.0.1");
+        let root = root.join("binding_test");
+        let (vault, mut book) = crate::storage::Vault::test_store(root.clone())?;
+        let id = book.put(p.clone()).ok_or("insert profile")?;
+        let ctx = scene();
+        let mut app = Self::from_book(
+            tokio::runtime::Runtime::new()?,
+            &ctx,
+            Some(std::sync::Arc::new(vault)),
+            book,
+            String::new(),
+        );
+        crate::ui::theme::reduce_motion(&ctx, true);
+        app.select(Some(id));
+        app.connection_action(&ctx, id, crate::ui::tabs::Action::Edit);
+        let draft = app.draft.as_ref().ok_or("no draft")?;
+        app.check.begin_identity(draft, &app.runtime, &ctx, true);
+        let start = Instant::now();
+        let mut render = |ui: &mut Ui| app.profile_body(ui, true);
+        loop {
+            let out = frame(&ctx, vec![], &mut render);
+            if out.shapes.iter().any(
+                |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==l("信任并连接")),
+            ) {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(17) {
+                return Err("review not visible".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        click(&ctx, l("已核对，当前指纹一致"), &mut render)?;
+        click(&ctx, l("信任并连接"), &mut render)?;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(22) {
+            if app.draft.is_some() {
+                frame(&ctx, vec![], |ui| {
+                    app.profile_body(ui, app.saving.is_none())
+                });
+            }
+            app.poll(&ctx);
+            if let Some(terminal) = app.terminals.get(&id) {
+                match terminal.status() {
+                    Status::Interactive => break,
+                    Status::Failed(e) => return Err(e.into()),
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        assert!(app.draft.is_none() && app.saving.is_none());
+        assert!(
+            app.terminals
+                .get(&id)
+                .is_some_and(|t| t.status() == Status::Interactive)
+        );
+        drop(app);
+        let (_, disk) = crate::storage::Vault::test_store(root)?;
+        let saved = disk
+            .profiles
+            .into_iter()
+            .find(|x| x.id == id)
+            .ok_or("missing pinned profile")?;
+        assert!(saved.ssh_pin.is_some());
+        Ok(saved)
+    }
+
     /// Keep the system known_hosts and the user's identities outside this test.
     /// The caller passes the resulting draft to the isolated loopback probe.
     pub(crate) fn ssh_loopback_profile(port: u16) -> Result<Profile, &'static str> {
@@ -49,6 +124,7 @@ fn blank_ssh_form_accepts_local_target() -> Result<(), &'static str> {
     Desktop::ssh_loopback_profile(23456).map(drop)
 }
 
+mod completion;
 mod split;
 mod vm;
 
@@ -126,6 +202,36 @@ fn enter(modifiers: Modifiers) -> Event {
         repeat: false,
         modifiers,
     }
+}
+
+#[test]
+fn follow_recovers_from_denied_directory_only_after_resume()
+-> Result<(), Box<dyn std::error::Error>> {
+    // The current-thread runtime is never polled. Inspect only the transition
+    // into loading, without authenticating or contacting a server.
+    let mut s = Session::closed(false)?;
+    s.profile.user = "fixture".into();
+    let t = s.desktop.terminals.get_mut(&11).ok_or("terminal")?;
+    t.simulate_interactive(s.profile.clone());
+    t.browser.read_error = Some("无法读取目录，请检查主机指纹、登录方式和 SFTP 权限。");
+    t.browser.path = "/denied".into();
+    t.browser.path_input.clone_from(&t.browser.path);
+    t.follow.toggle();
+    t.screen
+        .lock()
+        .map_err(|_| "parser")?
+        .process(b"fixture@server:/public$ ");
+    s.frame(vec![]);
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    s.frame(vec![]);
+    let t = s.desktop.terminals.get_mut(&11).ok_or("terminal")?;
+    assert!(!t.browser.busy());
+    t.follow.toggle();
+    s.frame(vec![]);
+    let files = &s.desktop.terminals[&11].browser;
+    assert!(files.busy() && files.read_error.is_some());
+    assert_eq!(files.path, "/denied");
+    Ok(())
 }
 
 #[test]

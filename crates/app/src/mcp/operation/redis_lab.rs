@@ -373,6 +373,7 @@ async fn typed_keys(
         .arg(1)
         .arg("f");
     for i in 0..40 {
+        fixture.cmd("HSET").arg(&hash).arg(format!("f{i}")).arg(i);
         fixture.cmd("RPUSH").arg(&list).arg(i);
         fixture.cmd("SADD").arg(&set).arg(i);
         fixture.cmd("ZADD").arg(&zset).arg(i).arg(i);
@@ -391,8 +392,16 @@ async fn typed_keys(
         (&zset, "zset"),
         (&stream, "stream"),
     ] {
+        let scan = json!({"prefix":key,"cursor":"0","keyType":kind});
+        let page: Value =
+            serde_json::from_str(&lab.call("fdshell_redis_scan", scan, false).await?)?;
+        assert_eq!(page["rows"].as_array().ok_or("rows")?.len(), 1);
+        assert_eq!(page["rows"][0]["key"], name);
+        assert_eq!(page["rows"][0]["type"], kind);
+        assert!(page["next"].is_null());
         let mut pos = json!("0");
         let mut seen = 0;
+        let mut fields = std::collections::HashSet::new();
         for _ in 0..4 {
             let arg = json!({"key":name,"position":pos});
             let result = lab.call("fdshell_redis_read", arg, false).await?;
@@ -402,18 +411,29 @@ async fn typed_keys(
                 assert_eq!(page["value"], "after-canary");
                 break;
             }
-            seen += page["rows"].as_array().ok_or("members")?.len();
+            let rows = page["rows"].as_array().ok_or("members")?;
+            if kind == "hash" {
+                for row in rows {
+                    let field = row["field"].as_str().ok_or("field name")?;
+                    assert!(
+                        fields.insert(field.to_owned()),
+                        "duplicate on a stable hash"
+                    );
+                }
+            }
+            seen += rows.len();
             pos = page["next"].clone();
             if pos.is_null() {
                 break;
             }
         }
         let expected = match kind {
-            "hash" => 1,
+            "hash" => 41,
             "string" => 0,
             _ => 40,
         };
         assert_eq!(seen, expected, "{kind}");
+        assert!(pos.is_null() || kind == "string", "unfinished {kind} page");
     }
     let console = "fdshell_redis_console";
     let get = json!({"line":format!("HGET {hash} f")});
@@ -455,6 +475,99 @@ async fn typed_keys(
         .query_async::<usize>(c)
         .await?;
     assert_eq!(deleted, 5);
+    sparse_scan(lab, c, key).await
+}
+
+async fn sparse_scan(
+    lab: &mut Lab,
+    c: &mut redis::aio::MultiplexedConnection,
+    key: &str,
+) -> TestResult<()> {
+    let prefix = format!("{key}:a[*]");
+    let wanted = format!("{prefix}:hash");
+    let mut names = (0..96).map(|i| format!("{prefix}:{i}")).collect::<Vec<_>>();
+    let mut fixture = redis::pipe();
+    for name in &names {
+        fixture.cmd("SET").arg(name).arg("x").arg("EX").arg(120);
+    }
+    for name in [wanted.clone(), format!("{key}:a*:outside")] {
+        fixture.cmd("HSET").arg(&name).arg("f").arg("v");
+        fixture.cmd("EXPIRE").arg(&name).arg(120);
+        names.push(name);
+    }
+    fixture.query_async::<()>(c).await?;
+    // Let the fixture finish growing its key dictionary before comparing
+    // cursors. Rehashing can change a repeated SCAN reply between pages.
+    let found = redis::cmd("EXISTS")
+        .arg(&names)
+        .query_async::<usize>(c)
+        .await?;
+    assert_eq!(found, names.len());
+    let type_calls = |stats: String| -> TestResult<usize> {
+        Ok(stats
+            .lines()
+            .find_map(|line| line.strip_prefix("cmdstat_type:calls="))
+            .and_then(|s| s.split(',').next())
+            .ok_or("TYPE stats")?
+            .parse()?)
+    };
+    for filtered in [false, true] {
+        let before = type_calls(
+            redis::cmd("INFO")
+                .arg("commandstats")
+                .query_async(c)
+                .await?,
+        )?;
+        let mut args = json!({"prefix":prefix,"cursor":"0"});
+        if filtered {
+            args["keyType"] = json!("hash");
+        }
+        let mut pages = 0;
+        let mut empty = 0;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let output = lab.call("fdshell_redis_scan", args.clone(), false).await?;
+            let page: Value = serde_json::from_str(&output)?;
+            let rows = page["rows"].as_array().ok_or("rows")?;
+            pages += 1;
+            assert!(pages < 24);
+            if rows.is_empty() && !page["next"].is_null() {
+                empty += 1;
+            }
+            for row in rows {
+                let name = row["key"].as_str().ok_or("key")?;
+                assert!(name.starts_with(&prefix));
+                if filtered {
+                    assert_eq!(row["type"], "hash");
+                    assert_eq!(name, wanted);
+                }
+                seen.insert(name.to_owned());
+            }
+            if page["next"].is_null() {
+                break;
+            }
+            args["cursor"] = page["next"].clone();
+        }
+        let calls = type_calls(
+            redis::cmd("INFO")
+                .arg("commandstats")
+                .query_async(c)
+                .await?,
+        )? - before;
+        assert_eq!(seen.len(), if filtered { 1 } else { 97 });
+        if filtered {
+            assert!(empty > 0 && calls < 3);
+        }
+        eprintln!(
+            "Redis filtered={filtered} pages={pages} nonterminalEmpty={empty} distinct={} TYPE={calls}",
+            seen.len()
+        );
+    }
+    let deleted = redis::cmd("DEL")
+        .arg(&names)
+        .query_async::<usize>(c)
+        .await?;
+    assert_eq!(deleted, names.len());
     Ok(())
 }
 

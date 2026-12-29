@@ -48,6 +48,96 @@ async fn redis_session_auth_shape() -> Test {
 }
 
 #[tokio::test]
+async fn redis_login_preserves_transport_auth_and_select_failures() -> Test {
+    for (user, secret, db, request, response, expected) in [
+        ("", "fixture", "", "AUTH fixture", "", wire::DISCONNECTED),
+        (
+            "named",
+            "fixture",
+            "",
+            "AUTH named fixture",
+            "",
+            wire::DISCONNECTED,
+        ),
+        ("", "", "4", "SELECT 4", "", wire::DISCONNECTED),
+        (
+            "default",
+            "fixture",
+            "4",
+            "AUTH fixture;SELECT 4",
+            "-WRONGPASS private\r\n-NOAUTH private\r\n",
+            wire::AUTH,
+        ),
+        (
+            "named",
+            "fixture",
+            "4",
+            "AUTH named fixture;SELECT 4",
+            "+OK\r\n-NOPERM private\r\n",
+            wire::DATABASE,
+        ),
+        (
+            "",
+            "fixture",
+            "4",
+            "AUTH fixture;SELECT 4",
+            "+OK\r\n-ERR private\r\n",
+            wire::DATABASE,
+        ),
+        ("", "", "4", "SELECT 4", "-NOAUTH private\r\n", wire::AUTH),
+        ("", "", "4", "SELECT 4", "+PONG\r\n", "Redis 响应异常。"),
+        (
+            "named",
+            "fixture",
+            "",
+            "AUTH named fixture",
+            "-LOADING private\r\n",
+            "Redis 响应异常。",
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut p = local(listener.local_addr()?.port());
+        p.user = user.into();
+        p.database = db.into();
+        let peer = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await?;
+            respond(&mut stream, request, response).await
+        });
+        let result =
+            tokio::time::timeout(Duration::from_secs(3), wire::connect(&p, secret)).await?;
+        peer.await??;
+        assert_eq!(result.err(), Some(expected), "{request}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn redis_idle_probe_only_reopens_a_dead_transport() -> Test {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let p = local(listener.local_addr()?.port());
+    let peer = tokio::spawn(async move {
+        let (mut first, _) = listener.accept().await?;
+        respond(&mut first, "PING", "").await?;
+        drop(first);
+        let (mut second, _) = listener.accept().await?;
+        respond(&mut second, "PING", "+PONG\r\n").await?;
+        respond(&mut second, "PING", "-NOAUTH private\r\n").await
+    });
+    tokio::time::timeout(Duration::from_secs(4), async {
+        let link = wire::connect(&p, "").await?;
+        let mut live = resume(&p, Some(link), None, false, true).await?;
+        live.probe().await?;
+        assert_eq!(
+            resume(&p, Some(live), None, false, true).await.err(),
+            Some(wire::AUTH)
+        );
+        peer.await??;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await?
+}
+
+#[tokio::test]
 async fn redis_session_ping_fallback_only_for_noperm() -> Test {
     for (reply, size, ok) in [
         ("-NOAUTH auth required", None, false),
@@ -89,7 +179,9 @@ fn redis_session_live() -> Test {
         .enable_all()
         .build()?;
     let mut p = local(std::env::var("FDSHELL_REDIS_TEST_PORT")?.parse()?);
-    let secret = zeroize::Zeroizing::new(std::env::var("FDSHELL_REDIS_TEST_PASS")?);
+    let secret = zeroize::Zeroizing::new(std::fs::read_to_string(std::env::var(
+        "FDSHELL_REDIS_TEST_SECRET_FILE",
+    )?)?);
     if secret.len() < 24 || p.port == 6379 {
         return Err("isolated fixture required".into());
     }
@@ -97,10 +189,9 @@ fn redis_session_live() -> Test {
         for user in ["", "default", "count_only", "reader"] {
             p.user = user.into();
             crate::adapter::test_connection(&p, &secret, None, None).await?;
-            assert!(
-                crate::adapter::test_connection(&p, "wrong", None, None)
-                    .await
-                    .is_err()
+            assert_eq!(
+                crate::adapter::test_connection(&p, "wrong", None, None).await,
+                Err(wire::AUTH)
             );
             let mut c = wire::connect(&p, &secret).await?;
             assert!(c.temporary.is_none());
@@ -109,6 +200,12 @@ fn redis_session_live() -> Test {
                 assert_eq!(dbs.count(0), "0");
             }
         }
+        p.database = "9999".into();
+        assert_eq!(
+            crate::adapter::test_connection(&p, &secret, None, None).await,
+            Err(wire::DATABASE)
+        );
+        p.database.clear();
         p.user = "denied".into();
         assert!(
             crate::adapter::test_connection(&p, &secret, None, None)

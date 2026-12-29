@@ -50,6 +50,9 @@ echo "fixture:$(head -c 32 /dev/urandom | base64)" | chpasswd -c sha512
 mkdir -p /home/fixture/.ssh
 mv /authorized /home/fixture/.ssh/authorized_keys
 echo "Synthetic SSH host" > /home/fixture/README.md
+dd if=/dev/zero bs=1024 count=96 2>/dev/null | tr '\\000' x > /home/fixture/check.log.1
+echo "last record" >> /home/fixture/check.log.1
+ln -s /home/fixture/check.log.1 /home/fixture/link.log
 chmod 0700 /home/fixture /home/fixture/.ssh
 chown -R fixture:fixture /home/fixture
 ssh-keygen -q -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N "" -C audit
@@ -78,7 +81,22 @@ def packages(folder):
         yield path
 
 
-def build_image(lab, root):
+def build_image(lab, root, python_packages=None, editor_packages=None):
+    folder = editor_packages or python_packages
+    if folder is None:
+        files = list(packages(root))
+        boot = BOOT
+    else:
+        # Use one Alpine repository snapshot. Verify signatures inside the
+        # disposable guest before installing anything. Never run a host APK.
+        files = [folder / "APKINDEX.tar.gz", *sorted(folder.glob("*.apk"))]
+        if not 2 <= len(files) <= 65 or any(
+            not p.is_file() or p.is_symlink() for p in files
+        ) or sum(p.stat().st_size for p in files) > 128 * 1024 * 1024:
+            raise ValueError("Expected an Alpine index and a bounded directory of test APKs")
+        ssh = b"add openssh-server openssh-sftp-server"
+        extras = b" vim less" if editor_packages else b" python3"
+        boot = BOOT.replace(ssh, ssh + extras)
     kernel = lab / "linux-virt-6.18.71-r0.apk"
     alpine = lab / "alpine-minirootfs-3.23.8-x86_64.tar.gz"
     with tarfile.open(lab / "busybox-static-1.37.0-r34.apk", ignore_zeros=True) as base:
@@ -88,10 +106,10 @@ def build_image(lab, root):
         network = gzip.decompress(archive.extractfile(driver).read())
     bundle = io.BytesIO()
     with tarfile.open(fileobj=bundle, mode="w") as archive:
-        for path in packages(root):
+        for path in files:
             archive.add(path, arcname="audit-repo/x86_64/" + path.name)
         archive.add(kernel, arcname="audit-kernel.apk")
-        for name, data in [("audit.conf", SSHD), ("run-audit", BOOT), ("e1000.ko", network),
+        for name, data in [("audit.conf", SSHD), ("run-audit", boot), ("e1000.ko", network),
                            ("authorized", (root / "identity.pub").read_bytes())]:
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -117,3 +135,5 @@ def build_image(lab, root):
         file(7, "audit.tar", 0o100600, bundle.getvalue())
         file(8, "init", 0o100755, INIT)
         file(9, "TRAILER!!!", 0)
+    # The separate kernel package replaces the repository index in apk verify.
+    return len(files)

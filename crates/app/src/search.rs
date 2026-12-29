@@ -29,6 +29,15 @@ pub(crate) fn contains(text: &str, lower: &str) -> bool {
     text.to_lowercase().contains(lower)
 }
 
+/// Matches arrive in ascending order. Extend each context window only
+/// past the last emitted line so that nearby hits cannot duplicate rows.
+pub(crate) fn add_context(hits: &mut Vec<usize>, i: usize, len: usize, radius: usize) {
+    let start = i
+        .saturating_sub(radius)
+        .max(hits.last().map_or(0, |n| n + 1));
+    hits.extend(start..(i + radius + 1).min(len));
+}
+
 pub(crate) fn matching_rows<'a>(
     rows: &'a [Vec<String>],
     query: &str,

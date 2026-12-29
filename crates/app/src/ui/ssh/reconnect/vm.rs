@@ -1,5 +1,9 @@
 use super::*;
 
+mod copy;
+mod editor;
+mod navigation;
+
 #[test]
 #[ignore = "Requires scripts/test_ssh_vm.py"]
 fn ssh_vm_real() -> Result<(), Box<dyn std::error::Error>> {
@@ -98,7 +102,7 @@ fn ssh_vm_real() -> Result<(), Box<dyn std::error::Error>> {
         );
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
-    if let (Some(dir), Some(cap)) = (images, capture.as_mut()) {
+    if let (Some(dir), Some(cap)) = (&images, capture.as_mut()) {
         for (theme, name) in [
             (egui::Theme::Light, "ssh-vm-light.png"),
             (egui::Theme::Dark, "ssh-vm-dark.png"),
@@ -111,6 +115,9 @@ fn ssh_vm_real() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    completion::live(&mut d, &ctx, &p, images.as_deref(), capture.as_mut())?;
+    copy::live(&mut d, &ctx, &p, images.as_deref(), capture.as_mut())?;
+    navigation::live(&mut d, &ctx, &p, images.as_deref(), capture.as_mut())?;
     let t = &d.terminals[&44];
     assert!(t.status() == Status::Interactive);
     let s = t.metrics.history.back().ok_or("missing metrics")?;

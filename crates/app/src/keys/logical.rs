@@ -85,8 +85,7 @@ fn optional<T: Default>(value: redis::RedisResult<T>) -> Result<T, &'static str>
         {
             Ok(T::default())
         }
-        Err(e) if matches!(e.code(), Some("NOAUTH" | "WRONGPASS")) => Err(super::wire::AUTH),
-        Err(_) => Err(FAILED),
+        Err(e) => Err(super::wire::read_error(&e, FAILED)),
     }
 }
 pub(super) async fn discover(link: &mut Link, db: u32) -> Result<Databases, &'static str> {
