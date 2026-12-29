@@ -109,10 +109,18 @@ def run(wix, executable):
         exe = Path(shutil.copyfile(executable, root / "fdshell.exe"))
         bridge = Path(shutil.copyfile(executable.with_name("fdshell-mcp.exe"), root / "fdshell-mcp.exe"))
         expected_hash = digest(exe)
+        # Rebuilding twice from the same bridge hides rollback failures. The
+        # old package contains a different, never executed bridge payload.
+        old = root / "old"
+        old.mkdir()
+        old_exe = Path(shutil.copyfile(exe, old / exe.name))
+        old_bridge = old / bridge.name
+        old_bridge.write_bytes(b"previous MCP bridge")
+        assert digest(old_bridge) != digest(bridge)
         # Only the three isolated package builds can overlap. MSI actions stay serial.
         with ThreadPoolExecutor(max_workers=3) as pool:
             builds = (
-                pool.submit(build, wix, root / "a", test_id, executable=exe),
+                pool.submit(build, wix, root / "a", test_id, executable=old_exe),
                 pool.submit(build, wix, root / "b", test_id, executable=exe),
                 pool.submit(build, wix, root / "rollback", test_id, executable=exe, test_rollback=True),
             )
@@ -131,15 +139,15 @@ def run(wix, executable):
             result = subprocess.run(cmd,
                                     timeout=90, creationflags=subprocess.CREATE_NO_WINDOW)
             details = log.read_text(encoding="utf-16", errors="replace")
-            if package == fault:
-                assert result.returncode == 1603 and "TestFail" in details
-                return
             if any(marker in details for code in ("1926", "1909")
                    for marker in (f"1: {code} ", f"错误 {code}", f"警告 {code}", f"Warning {code}", f"Error {code}")):
                 warnings.append((action, package.parent.name, options))
                 for line in details.splitlines():
                     if "1926" in line or "1909" in line:
                         print(line[:260])
+            if package == fault:
+                assert result.returncode == 1603 and "TestFail" in details
+                return
             if result.returncode:
                 raise RuntimeError(f"MSI {action} returned {result.returncode}, sample {name}")
 
@@ -148,7 +156,7 @@ def run(wix, executable):
             apply("/i", one, "DESKTOPLINK=1")
             assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
             assert digest(path / "fdshell.exe") == expected_hash
-            assert digest(path / bridge.name) == digest(bridge)
+            assert digest(path / bridge.name) == digest(old_bridge)
             notices = {f.name for f in (ROOT / "bin").glob("*-LICENSE.txt")}
             assert installed(name, "OfflineRuntime") == runtime.name
             assert digest(path / runtime.name) == digest(runtime)
@@ -159,15 +167,19 @@ def run(wix, executable):
             print("PASS per-user install, start menu, executable and notices")
             other = path / "unmanaged.txt"
             other.write_text("retain", encoding="ascii")
+            original = {f.name: digest(f) for f in path.iterdir() if f.is_file()}
             apply("/i", fault)
+            assert {f.name: digest(f) for f in path.iterdir() if f.is_file()} == original
             assert digest(path / "fdshell.exe") == expected_hash
             assert not list(path.glob("*.rollback"))
             assert digest(path / runtime.name) == digest(runtime)
-            print("PASS interrupted replacement restores the previous executable")
+            print("PASS interrupted replacement restores the complete previous payload")
             apply("/i", two)
             active = two
             assert digest(path / runtime.name) == digest(runtime)
-            print("PASS upgrade preserves verified DM runtime")
+            original[bridge.name] = digest(bridge)
+            assert {f.name: digest(f) for f in path.iterdir() if f.is_file()} == original
+            print("PASS upgrade replaces the bridge and preserves all other payloads")
             assert installed(name) and start.is_file() and installed(name, "Desktop") == "1"
             assert digest(path / "fdshell.exe") == expected_hash
             assert other.read_text(encoding="ascii") == "retain"
@@ -192,6 +204,8 @@ def run(wix, executable):
             active = two
             assert Path(installed(name, "Path")) == custom and not path.exists()
             assert digest(custom / "fdshell.exe") == expected_hash
+            assert digest(custom / bridge.name) == digest(bridge)
+            assert not list(custom.glob("*.rollback"))
             notice = custom / "image-LICENSE.txt"
             notice.unlink()
             image = custom / runtime.name
@@ -200,7 +214,9 @@ def run(wix, executable):
             assert digest(notice) == digest(ROOT / "bin" / notice.name)
             assert digest(image) == digest(runtime)
             apply("/i", two, "REINSTALL=Main", "REINSTALLMODE=amus")
+            before = {f.name: digest(f) for f in custom.iterdir() if f.is_file()}
             apply("/fs", two)
+            assert {f.name: digest(f) for f in custom.iterdir() if f.is_file()} == before
             assert start.is_file(), "Missing start menu shortcut after repair"
             assert digest(custom / "fdshell.exe") == expected_hash, "Repaired EXE differs from snapshot"
             apply("/fa", two)

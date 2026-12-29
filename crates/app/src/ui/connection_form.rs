@@ -208,7 +208,11 @@ impl Desktop {
                                 port_text = p.port.to_string();
                             }
                             if original.tls != p.tls {
-                                // Switching between a remote daemon and the local pipe changes the target.
+                                // The local pipe must never inherit a remote PEM bundle.
+                                if !p.tls {
+                                    self.draft_secret = Default::default();
+                                    self.check.destination = Default::default();
+                                }
                                 p.mcp_access = false;
                             }
                             ui.add_space(8.);
@@ -267,7 +271,6 @@ impl Desktop {
                         if docker {
                             if original.target() != p.target() || original.tls != p.tls {
                                 self.check.pem = None;
-                                self.draft_secret = Default::default();
                             }
                             self.shell.remember = p.tls;
                             if p.tls {
@@ -361,17 +364,11 @@ impl Desktop {
                                     .profiles
                                     .iter()
                                     .find(|old| old.id == p.id && old.has_password());
-                                // A partially edited stored credential must not follow target changes.
-                                if original.has_password() && !p.has_password() {
-                                    self.draft_secret = Default::default();
-                                }
                                 if remember != self.shell.remember {
                                     self.shell.password_cleared = false;
                                 }
                                 let saved = saved.filter(|_| {
-                                    self.shell.remember
-                                        && p.has_password()
-                                        && !self.shell.password_cleared
+                                    self.shell.remember && !self.shell.password_cleared
                                 });
                                 let hint = if saved.is_some() {
                                     "••••••••"
@@ -400,6 +397,7 @@ impl Desktop {
                             });
                         }
                     }
+                    self.check.destination.stage_auxiliary(&original, p);
                     let stored = self.book.profiles.iter().find(|entry| entry.id == p.id);
                     let endpoint_changed = original.user != p.user
                         || original.host != p.host
@@ -411,55 +409,29 @@ impl Desktop {
                             "修改目标后请重新选择数据库。"
                         }));
                     }
-                    if let Some(stored) = stored
-                        && !p.has_password()
-                        && stored.has_password()
-                    {
-                        p.restore_credential(stored);
+                    let saved = stored.filter(|old| old.has_password());
+                    if password_changed {
+                        let source =
+                            saved.filter(|_| !docker && remember && !self.shell.password_cleared);
+                        self.check
+                            .destination
+                            .edited(p, source, self.draft_secret.is_empty());
                     }
-                    let saved = self
-                        .book
-                        .profiles
-                        .iter()
-                        .find(|stored| stored.id == p.id && stored.has_password());
-                    needs_consent =
-                        docker && p.tls && !p.has_password() && self.draft_secret.is_empty();
-                    if let Some(old) = saved
-                        && !docker
+                    if !docker
+                        && saved.is_some()
                         && self.draft_secret.is_empty()
+                        && !self.shell.remember
                     {
-                        if !self.shell.remember {
-                            ui.colored_label(theme::colors(ui).warn, localize("已取消保存密码"));
-                        } else if !p.has_password() {
-                            needs_consent = true;
-                            let mut approve = false;
-                            if theme::checkbox(
-                                ui,
-                                &mut approve,
-                                localize("向新目标发送已保存的密码"),
-                            )
-                            .changed()
-                                && approve
-                            {
-                                match old.password().and_then(|text| p.set_password(&text)) {
-                                    Ok(()) => needs_consent = false,
-                                    Err(e) => self.notice = e.into(),
-                                }
-                            }
-                        } else if p.saved_for_new_target(old) {
-                            let mut approve = true;
-                            if theme::checkbox(
-                                ui,
-                                &mut approve,
-                                localize("向新目标发送已保存的密码"),
-                            )
-                            .changed()
-                                && !approve
-                            {
-                                p.restore_credential(old);
-                                needs_consent = true;
-                            }
-                        }
+                        ui.colored_label(theme::colors(ui).warn, localize("已取消保存密码"));
+                    }
+                    if !docker || p.tls {
+                        self.check.destination.show(
+                            ui,
+                            p,
+                            saved,
+                            self.shell.remember,
+                            &mut self.notice,
+                        );
                     }
                     if mqtt {
                         super::broker::settings(
@@ -729,16 +701,23 @@ impl Desktop {
                             port_changed = true;
                         }
                     }
+                    self.check.destination.stage_auxiliary(&original, p);
                     if !p.identity_valid()
                         && let Some(m) = &mut p.mqtt
                     {
                         m.identity = None;
                     }
-                    // The TLS and WebSocket controls are rendered after the password field.
-                    if original.has_password() && !p.has_password() {
-                        self.draft_secret = Default::default();
-                        needs_consent = self.shell.remember;
-                    }
+                    // Secondary controls may have changed the endpoint after drawing the consent row.
+                    needs_consent =
+                        self.check
+                            .destination
+                            .restore_auxiliary(ui, p, &mut self.notice)
+                            || (!docker || p.tls)
+                                && self
+                                    .check
+                                    .destination
+                                    .pending(p, saved, self.shell.remember)
+                            || docker && p.tls && !p.has_password() && self.draft_secret.is_empty();
                     if original != *p
                         || port_changed
                         || password_changed

@@ -3,6 +3,7 @@ use super::{Link, Result, Table, catalog_error, ident, read_error};
 use crate::Profile;
 use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
+pub(crate) mod meter;
 pub(crate) mod migrate;
 pub(crate) mod objects;
 mod properties;
@@ -51,8 +52,8 @@ impl Action {
     pub fn title(self) -> &'static str {
         match self {
             Self::EditDb => "编辑数据库",
-            Self::CreateSchema => "新建架构",
-            Self::RenameSchema => "重命名架构",
+            Self::CreateSchema => "新建模式",
+            Self::RenameSchema => "重命名模式",
             Self::CreateSpace => "新建表空间",
             Self::RenameSpace => "重命名表空间",
             Self::CreateDb => "新建数据库",
@@ -121,6 +122,7 @@ pub struct Plan {
     pub clone_ddl: Option<String>,
     pub mapping: Option<migrate::Blueprint>,
     pub progress: TransferProgress,
+    pub meter: meter::Meter,
 }
 impl Plan {
     pub fn new(op: Action, table: Option<Table>) -> Self {
@@ -151,6 +153,7 @@ impl Plan {
             clone_ddl: None,
             mapping: None,
             progress: Default::default(),
+            meter: Default::default(),
         }
     }
     pub fn renaming_database(&self, p: &Profile) -> bool {

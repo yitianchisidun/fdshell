@@ -367,13 +367,13 @@ pub(super) fn branch(
     expanded: bool,
     active: bool,
 ) -> egui::Response {
-    branch_row(ui, icon, title, count, expanded, active, None)
+    branch_row(ui, icon, (title, None), count, expanded, active, None)
 }
 
-fn branch_row(
+pub(super) fn branch_row(
     ui: &mut Ui,
     icon: &str,
-    title: &str,
+    (title, color): (&str, Option<egui::Color32>),
     count: &str,
     expanded: bool,
     active: bool,
@@ -388,7 +388,7 @@ fn branch_row(
     if let Some(slide) = slide
         && active
     {
-        slide.paint(ui, rect, hit.is_pointer_button_down_on());
+        slide.category(ui, rect, hit.is_pointer_button_down_on());
         if hit.has_focus() {
             theme::focus(ui, rect, radius);
         }
@@ -427,7 +427,9 @@ fn branch_row(
         egui::FontId::proportional(12.),
         ui.visuals().weak_text_color(),
     );
-    let label = if icon == "sql" && slide.is_none() && (expanded || active) {
+    let label = if let Some(color) = color {
+        RichText::new(title).monospace().size(13.).color(color)
+    } else if icon == "sql" && slide.is_none() && (expanded || active) {
         bold(title, 14.).color(theme::colors(ui).blue)
     } else if active {
         bold(title, 14.)
@@ -635,7 +637,7 @@ impl Desktop {
                         let count = visible.count.to_string();
                         let response = ui
                             .push_id(("category", slot), |ui| {
-                                branch_row(ui, icon, name, &count, open, active, Some(slide))
+                                branch_row(ui, icon, (name,None), &count, open, active, Some(slide))
                             })
                             .inner;
                         folders::parent(
@@ -1246,6 +1248,8 @@ mod tests {
         app.db_lists.insert(
             17,
             crate::catalog::directory::Page {
+                handoff: None,
+                login: None,
                 rows: vec![
                     ("analytics".into(), "".into(), "".into()),
                     ("Extra_DB".into(), "".into(), "".into()),

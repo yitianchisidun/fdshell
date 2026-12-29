@@ -2,7 +2,7 @@
 //! Only a separate, complete and validated value may be submitted for editing.
 use super::{LEASE, Link, PREVIEW_LIMIT, Pending, Profile, READ, Snapshot, valid_text};
 use crate::egui;
-use std::{collections::VecDeque, fmt::Write};
+use std::collections::VecDeque;
 
 pub(crate) const INTERRUPTED: &str = "读取中断或键已变化，请重新读取。";
 
@@ -39,12 +39,14 @@ impl Part {
             };
         }
         // Never render control sequences, bidi overrides or invalid UTF-8.
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let mut display = String::with_capacity(bytes.len() * 3);
         for (i, b) in bytes.iter().enumerate() {
             if i > 0 {
                 display.push(if i % 16 == 0 { '\n' } else { ' ' });
             }
-            let _ = write!(&mut display, "{b:02X}");
+            display.push(char::from(HEX[usize::from(b >> 4)]));
+            display.push(char::from(HEX[usize::from(b & 15)]));
         }
         Self {
             start,
@@ -58,6 +60,7 @@ impl Part {
 
 pub(crate) struct Value {
     pub full: Option<String>,
+    pub format_available: Option<bool>,
     // Only the visible layout. A layout change alone is never a pending write.
     pub formatted: Option<zeroize::Zeroizing<String>>,
     pub part: Part,
@@ -81,6 +84,7 @@ impl Value {
         Self {
             full,
             formatted: None,
+            format_available: None,
             part,
             previous: VecDeque::new(),
             pending: None,
@@ -107,6 +111,8 @@ impl Value {
         } else {
             self.previous.pop_back();
         }
+        self.formatted = None;
+        self.format_available = None;
         self.part = part;
     }
 }
@@ -284,6 +290,13 @@ mod tests {
             assert_eq!(v.part.end, bytes.len());
         }
         assert_eq!(Part::decode(0, b"\x00\xff").display, "00 FF");
+        let bytes = (0..=255u8).collect::<Vec<_>>();
+        let hex = Part::decode(0, &bytes).display;
+        assert_eq!(hex.lines().count(), 16);
+        assert!(
+            hex.split_whitespace()
+                .eq(bytes.iter().map(|b| format!("{b:02X}")))
+        );
     }
     #[test]
     fn history_is_bounded_and_can_jump_home() {

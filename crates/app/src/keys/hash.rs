@@ -8,7 +8,7 @@ const SCAN: &str =
     "无法安全读取字段。需要 Redis 7.4 及以上版本和 HSCAN NOVALUES 权限，响应过大时也会停止。";
 pub(crate) struct Row {
     pub name: String,
-    pub bytes: u64,
+    pub bytes: Option<u64>,
     pub text: Option<String>,
 }
 #[derive(Default)]
@@ -60,7 +60,7 @@ impl Page {
         if let Some(row) = self.editing.take().and_then(|i| self.rows.get_mut(i))
             && let Some(edit) = draft.take()
         {
-            row.bytes = edit.text.len() as u64;
+            row.bytes = Some(edit.text.len() as u64);
             row.text = Some(edit.text.to_string());
             self.filter.clear();
             self.matches = Default::default();
@@ -219,7 +219,6 @@ pub(crate) async fn read_fields(
     key: &str,
     fields: Vec<String>,
 ) -> Result<Vec<Row>, &'static str> {
-    let c = &mut link.inner;
     if fields.is_empty() {
         return Ok(Vec::new());
     }
@@ -231,17 +230,21 @@ pub(crate) async fn read_fields(
     for f in &fields {
         pipe.cmd("HSTRLEN").arg(key).arg(f);
     }
-    let lengths: Vec<u64> = pipe.query_async(c).await.map_err(|_| READ)?;
-    if lengths.len() != fields.len() {
-        return Err(READ);
-    }
+    let lengths = super::logical::optional_columns(link, &mut pipe, fields.len()).await?;
     let mut remaining = BYTES - fields.iter().map(String::len).sum::<usize>();
     let mut indices = Vec::new();
     let mut fetch = redis::cmd("HMGET");
     fetch.arg(key);
-    for (name, bytes) in fields.into_iter().zip(lengths) {
-        if bytes <= remaining.min(EDIT_LIMIT) as u64 {
-            remaining -= bytes as usize;
+    for (name, value) in fields.into_iter().zip(lengths) {
+        let bytes = match value {
+            redis::Value::Int(n) if n >= 0 => Some(n as u64),
+            redis::Value::ServerError(_) => None,
+            _ => return Err(READ),
+        };
+        if let Some(n) = bytes
+            && n <= remaining.min(EDIT_LIMIT) as u64
+        {
+            remaining -= n as usize;
             indices.push(rows.len());
             fetch.arg(&name);
         }
@@ -252,17 +255,25 @@ pub(crate) async fn read_fields(
         });
     }
     if !indices.is_empty() {
-        let results: Vec<Option<Vec<u8>>> = fetch.query_async(c).await.map_err(|_| READ)?;
+        let results: Vec<Option<Vec<u8>>> = match fetch.query_async(&mut link.inner).await {
+            Ok(values) => values,
+            Err(e) if e.code() == Some("NOPERM") => return Ok(rows),
+            Err(_) => return Err(READ),
+        };
         if results.len() != indices.len() {
             return Err(READ);
         }
         for (index, value) in indices.into_iter().zip(results) {
             let row = &mut rows[index];
-            let data = value.ok_or(RELOAD)?;
-            if data.len() as u64 != row.bytes {
-                return Err(RELOAD);
+            // A field may expire or change between HSTRLEN and HMGET.
+            // A stale preview must never become an edit or a write expectation.
+            if let Some(data) = value
+                && Some(data.len() as u64) == row.bytes
+            {
+                row.text = String::from_utf8(data).ok().filter(|s| valid_text(s));
+            } else {
+                row.bytes = None;
             }
-            row.text = String::from_utf8(data).ok().filter(|s| valid_text(s));
         }
     }
     Ok(rows)
@@ -278,6 +289,50 @@ mod tests {
         adapter::{Report, run},
     };
     type Test = Result<(), Box<dyn std::error::Error>>;
+    #[tokio::test]
+    async fn restricted_or_changed_fields_do_not_break_the_page() -> Test {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut p = Profile::new("redis");
+        p.host = "127.0.0.1".into();
+        p.port = listener.local_addr()?.port();
+        p.tls = false;
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            respond(
+                &mut socket,
+                "HSTRLEN k a;HSTRLEN k b;HSTRLEN k c;HSTRLEN k d;HSTRLEN k e",
+                ":1\r\n:1\r\n-NOPERM denied\r\n:1\r\n:1\r\n",
+            )
+            .await?;
+            respond(
+                &mut socket,
+                "HMGET k a b d e",
+                "*4\r\n$1\r\nA\r\n$-1\r\n$2\r\ndd\r\n$1\r\nE\r\n",
+            )
+            .await
+        });
+        let mut link = crate::keys::wire::connect(&p, "").await?;
+        let rows = read_fields(
+            &mut link,
+            "k",
+            ["a", "b", "c", "d", "e"].map(String::from).into(),
+        )
+        .await?;
+        peer.await??;
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.name.as_str(), r.bytes, r.text.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("a", Some(1), Some("A")),
+                ("b", None, None),
+                ("c", None, None),
+                ("d", None, None),
+                ("e", Some(1), Some("E"))
+            ]
+        );
+        Ok(())
+    }
     #[test]
     fn fields_are_bounded_and_unique() {
         let mut raw = vec![

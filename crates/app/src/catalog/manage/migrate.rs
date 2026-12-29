@@ -76,7 +76,8 @@ async fn inspect(p: &Profile, plan: &Plan, from: &mut Link, to: &mut Link) -> Re
     let mut jobs = vec![];
     let mut lines = vec![];
     let existing = names(to, schema).await?;
-    for t in &plan.tables {
+    for (i, t) in plan.tables.iter().enumerate() {
+        plan.meter.table("检查表", i, t);
         let name = if engine == Mysql {
             t.name.to_lowercase()
         } else {
@@ -287,20 +288,25 @@ pub async fn run(p: &Profile, plan: &Plan) -> Result<u64> {
     transfer::configure(&mut src, false).await?;
     transfer::configure(&mut target, true).await?;
     let mut total = 0;
-    for job in &expected.jobs {
+    for (i, job) in expected.jobs.iter().enumerate() {
+        plan.meter.table("新建表", i, &job.table);
         let result = async {
             if b == Pg {
                 command(&mut target, "BEGIN").await?;
+            } else {
+                plan.meter.non_atomic();
             }
             command(&mut target, &job.ddl).await?;
             if b != Pg {
                 command(&mut target, "BEGIN").await?;
             }
             let n = if plan.mode == 2 {
-                copy(job, &mut src, &mut target, a, b).await?
+                plan.meter.phase("迁移表数据");
+                copy(job, &mut src, &mut target, a, b, &plan.meter).await?
             } else {
                 0
             };
+            plan.meter.phase("核对行数");
             let sql = format!("SELECT COUNT(*) FROM {}", job.dest);
             let actual = match &mut target {
                 Link::My(c) => sqlx::query_scalar::<_, i64>(AssertSqlSafe(sql))
@@ -321,6 +327,7 @@ pub async fn run(p: &Profile, plan: &Plan) -> Result<u64> {
             if n != actual {
                 return Err(MISMATCH);
             }
+            plan.meter.phase("提交中");
             command(&mut target, "COMMIT").await.map_err(|_| UNKNOWN)?;
             Ok(n)
         }
@@ -499,7 +506,14 @@ impl<'a> Inserts<'a> {
         Ok(())
     }
 }
-async fn copy(job: &Job, src: &mut Link, dst: &mut Link, a: Engine, b: Engine) -> Result<u64> {
+async fn copy(
+    job: &Job,
+    src: &mut Link,
+    dst: &mut Link,
+    a: Engine,
+    b: Engine,
+    meter: &meter::Meter,
+) -> Result<u64> {
     let sql = job.select(a)?;
     let mut pending = vec![];
     let mut bytes = 0;
@@ -511,7 +525,9 @@ async fn copy(job: &Job, src: &mut Link, dst: &mut Link, a: Engine, b: Engine) -
             bytes += next.iter().flatten().map(String::len).sum::<usize>();
             pending.push(next);
             if pending.len() >= batch || bytes >= 1024 * 1024 {
+                let written = pending.len();
                 inserts.flush(dst, &mut pending).await?;
+                meter.rows(written as u64);
                 bytes = 0;
             }
         }};
@@ -543,7 +559,9 @@ async fn copy(job: &Job, src: &mut Link, dst: &mut Link, a: Engine, b: Engine) -
             }
         }
     }
+    let written = pending.len();
     inserts.flush(dst, &mut pending).await?;
+    meter.rows(written as u64);
     Ok(n)
 }
 #[cfg(test)]

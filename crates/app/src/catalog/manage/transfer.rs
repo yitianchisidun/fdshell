@@ -245,7 +245,8 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
     {
         return Err(FILE);
     }
-    for t in tables {
+    for (i, t) in tables.iter().enumerate() {
+        plan.meter.table("检查表", i, t);
         standalone(link, t).await?;
     }
     let (out, file) = crate::output::Output::create(path).map_err(|_| FILE)?;
@@ -259,7 +260,8 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
             native::start(link, tables, &mut writer).await?;
         }
         let mut incompatible = false;
-        for t in tables {
+        for (i, t) in tables.iter().enumerate() {
+            plan.meter.table("导出表结构", i, t);
             let (ddl, late) = match native::definition(link, t, plan.native_ddl).await {
                 Ok(parts) => parts,
                 Err(e) => {
@@ -300,13 +302,16 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
             return Err("含无法回导的约束或类型。可改用仅数据或原生 SQL。");
         }
     }
-    for t in tables {
+    for (i, t) in tables.iter().enumerate() {
         if plan.mode == 0 {
             break;
         }
+        plan.meter.table("导出表数据", i, t);
         let cols = columns(link, t, pg, plan.mode == 0).await?;
         if let Link::Dm(c) = link {
-            count += dm_export(&mut writer, c, t, plan, &cols).await?;
+            let rows = dm_export(&mut writer, c, t, plan, &cols).await?;
+            plan.meter.rows(rows % 128);
+            count += rows;
             continue;
         }
         let names = cols
@@ -320,7 +325,9 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
         };
         let extra = if pg { " OVERRIDING SYSTEM VALUE" } else { "" };
         let start = format!("INSERT INTO {dest} ({}){extra} VALUES (", names.join(", "));
-        count += write_table(&mut writer, t, link, plan, &cols, pg, &start).await?;
+        let rows = write_table(&mut writer, t, link, plan, &cols, pg, &start).await?;
+        plan.meter.rows(rows % 128);
+        count += rows;
         if plan.native_ddl
             && plan.mode == 2
             && !plan.json
@@ -328,6 +335,9 @@ async fn export(link: &mut Link, plan: &Plan, tables: &[Table]) -> Result<u64> {
         {
             pg_export::sequences(c, t, &mut writer).await?;
         }
+    }
+    if !plan.meter.finalize("保存文件") {
+        return Err("已取消");
     }
     writer
         .write_all(deferred.as_bytes())
@@ -361,7 +371,8 @@ async fn write_table(
         // The transfer owns this connection, including on cancellation.
         let c = match link {
             Link::Pg(c) => {
-                return pg_export::export(c, &sql, cols.len(), &mut encoder, writer).await;
+                return pg_export::export(c, &sql, cols.len(), &mut encoder, writer, &plan.meter)
+                    .await;
             }
             Link::My(c) => c,
             Link::Dm(_) => return Err(INVALID),
@@ -374,6 +385,7 @@ async fn write_table(
                 tokio::task::yield_now().await;
             }
             count += 1;
+            plan.meter.streamed(count);
         }
     }
     Ok(count)
@@ -518,7 +530,7 @@ pub(super) async fn dispatch(link: &mut Link, p: &Profile, plan: &Plan) -> Resul
                 .filter(|t| t.name == name || t.label(false) == name);
             single.table = all.next();
             if single.table.is_none() || all.next().is_some() {
-                return Err("请用表名或架构.表名命名 JSONL，或从目标表导入。");
+                return Err("请用表名或模式.表名命名 JSONL，或从目标表导入。");
             }
             single.check(p)?;
         }
@@ -564,10 +576,15 @@ pub(super) async fn run(link: &mut Link, plan: &Plan) -> Result<u64> {
     } else {
         let path = plan.path.as_ref().ok_or(FILE)?;
         let file = tokio::fs::File::open(path).await.map_err(|_| FILE)?;
-        if !file.metadata().await.map_err(|_| FILE)?.is_file() {
+        let meta = file.metadata().await.map_err(|_| FILE)?;
+        if !meta.is_file() {
             return Err(FILE);
         }
-        reader = Some(BufReader::with_capacity(128 * 1024, file));
+        plan.meter.focus(t);
+        reader = Some((
+            BufReader::with_capacity(128 * 1024, file),
+            meter::Reader::new(&plan.meter, meta.len(), false),
+        ));
     }
     check_table(link, t).await?;
     exec(link, "BEGIN".into()).await?;
@@ -576,7 +593,7 @@ pub(super) async fn run(link: &mut Link, plan: &Plan) -> Result<u64> {
     if let Some(row) = single {
         count += batch.push(link, t, &cols, row).await?;
     }
-    if let Some(mut input) = reader {
+    if let Some((mut input, mut progress)) = reader {
         let mut line = Vec::new();
         loop {
             line.clear();
@@ -588,6 +605,7 @@ pub(super) async fn run(link: &mut Link, plan: &Plan) -> Result<u64> {
             if len == 0 {
                 break;
             }
+            progress.advance(len);
             if len as u64 > SIZE {
                 return Err(LARGE);
             }
@@ -603,15 +621,20 @@ pub(super) async fn run(link: &mut Link, plan: &Plan) -> Result<u64> {
                         }
                     }
                 }
-                count += batch.push(link, t, &cols, row).await?;
+                let n = batch.push(link, t, &cols, row).await?;
+                plan.meter.rows(n);
+                count += n;
             }
         }
     }
-    count += batch.flush(link, t, &cols).await?;
+    let n = batch.flush(link, t, &cols).await?;
+    plan.meter.rows(n);
+    count += n;
     if count == 0 {
         return Err("文件没有可导入的数据。");
     }
     if plan.op == Action::Import {
+        plan.meter.phase("提交中");
         advance_sequences(link, t).await?;
     }
     exec(link, "COMMIT".into()).await.map_err(|_| UNKNOWN)?;
@@ -921,6 +944,7 @@ async fn dm_export(
         let line = encoder.row(|i| row.get(i).map(|v| v.as_deref()).ok_or(FORMAT))?;
         w.write_all(line).await.map_err(|_| FILE)?;
         count += 1;
+        plan.meter.streamed(count);
     }
     if identity {
         w.write_all(format!("SET IDENTITY_INSERT {table} OFF;\n").as_bytes())

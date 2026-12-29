@@ -43,9 +43,9 @@ pub(super) fn header(ui: &Ui, rect: Rect, text: &str, ink: Color32, right: bool)
         right,
     )
 }
-pub(super) fn column_detail(ui: &Ui, rect: Rect, ty: &str, comment: &str) {
+pub(super) fn column_detail(ui: &Ui, rect: Rect, ty: &str, comment: &str) -> bool {
     if rect.width() < 24. || !ui.is_rect_visible(rect) {
-        return;
+        return true;
     }
     let p = super::theme::colors(ui);
     let mut job = egui::text::LayoutJob::default();
@@ -74,7 +74,7 @@ pub(super) fn column_detail(ui: &Ui, rect: Rect, ty: &str, comment: &str) {
     job.wrap.max_width = rect.width() - 20.;
     job.wrap.break_anywhere = true;
     let label = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    place(ui, rect, label, p.ink, false);
+    place(ui, rect, label, p.ink, false)
 }
 
 type Label = std::sync::Arc<egui::Galley>;
@@ -160,11 +160,25 @@ fn place(ui: &Ui, rect: Rect, label: Label, ink: Color32, right: bool) -> bool {
     }
     clipped
 }
+pub(super) fn detail_tip(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .show(ui, |ui| {
+            let right = ui.ctx().content_rect().right();
+            let space = (right - ui.cursor().left() - 16.).max(1.);
+            ui.set_max_width(width.min(space));
+            ui.spacing_mut().item_spacing = egui::vec2(8., 5.);
+            ui.spacing_mut().interact_size.y = 18.;
+            contents(ui);
+        });
+}
+
 pub(super) fn overflow(hit: &egui::Response, clipped: bool, value: &str) {
     if clipped && hit.hovered() && !hit.dragged() {
         hit.clone().on_hover_ui(|ui| {
-            ui.set_max_width(420.);
-            ui.add(egui::Label::new(value).wrap());
+            detail_tip(ui, 420., |ui| {
+                ui.add(egui::Label::new(value).wrap());
+            });
         });
     }
 }

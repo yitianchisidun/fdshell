@@ -16,11 +16,59 @@ pub(super) enum Intent {
     Copied,
 }
 
+fn pretty_json(raw: &str) -> Option<Zeroizing<String>> {
+    super::value_format::json(raw, false)
+        .map(Zeroizing::new)
+        .filter(|s| s.len() <= keys::EDIT_LIMIT && s.as_str() != raw)
+}
+
+// Cache only for the lifetime of the value. Scanning many distinct keys
+// must not accumulate a new global UI entry per key or per refresh.
+fn default_view(k: &mut Snapshot, editable: bool) -> bool {
+    if k.edit.is_some() {
+        return false;
+    }
+    let Some(value) = &mut k.string else {
+        return false;
+    };
+    let raw = if editable {
+        let Some(raw) = value.full.as_deref() else {
+            return false;
+        };
+        raw
+    } else {
+        let part = &value.part;
+        if part.hex || part.more || part.start != 0 {
+            return false;
+        }
+        &part.display
+    };
+    if let Some(available) = value.format_available {
+        return available;
+    }
+    if raw.len() > keys::EDIT_LIMIT || !raw.trim_start().starts_with(['{', '[']) {
+        value.format_available = Some(false);
+        return false;
+    }
+    value.formatted = pretty_json(raw);
+    let available = value.formatted.is_some();
+    value.format_available = Some(available);
+    available
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormatMode {
+    Manual,
+    Preview,
+    Draft,
+}
+
 fn format_switch(
     ui: &mut Ui,
     raw: &str,
     view: &mut Option<Zeroizing<String>>,
     editable: bool,
+    mode: FormatMode,
 ) -> bool {
     let lang = language(raw);
     let title = match lang {
@@ -33,23 +81,40 @@ fn format_switch(
     };
     ui.label(super::bold(title, 14.));
     let restore = view.is_some();
-    let compact = editable && raw.contains('\n');
-    let label = if restore {
-        "原始值"
-    } else if compact {
-        "压缩"
-    } else if editable {
-        "格式化"
+    let compact = editable && mode != FormatMode::Preview && raw.contains('\n');
+    let segmented = mode != FormatMode::Manual
+        && lang == "json"
+        && ui.available_width() >= if editable { 396. } else { 270. };
+    let switched = if segmented {
+        let initial = usize::from(!(restore || compact));
+        let mut selection = initial;
+        let alternate = if mode == FormatMode::Draft {
+            l("压缩")
+        } else {
+            l("原始值")
+        };
+        ui.allocate_ui(egui::vec2(168., super::theme::CONTROL), |ui| {
+            super::theme::segments(ui, &mut selection, &[l("格式化"), alternate]);
+        });
+        initial != selection
     } else {
-        "仅预览格式化结果"
+        let label = if restore {
+            "原始值"
+        } else if compact {
+            "压缩"
+        } else if editable {
+            "格式化"
+        } else {
+            "仅预览格式化结果"
+        };
+        let icon = if view.as_deref().map_or(compact, |s| s.contains('\n')) {
+            "compress"
+        } else {
+            "format"
+        };
+        super::icon_button(ui, icon, l(label), super::TOOL_BUTTON).clicked()
     };
-    let icon = if view.as_deref().map_or(compact, |s| s.contains('\n')) {
-        "compress"
-    } else {
-        "format"
-    };
-    let hit = super::icon_button(ui, icon, l(label), super::TOOL_BUTTON);
-    if hit.clicked() {
+    if switched {
         if restore {
             *view = None;
         } else {
@@ -68,24 +133,22 @@ fn format_switch(
             *view = Some(Zeroizing::new(text));
         }
     }
-    if !editable && view.is_some() {
+    if !segmented && !editable && view.is_some() {
         ui.caption(l("预览"));
     }
-    hit.clicked()
+    switched
 }
 
-fn editor(ui: &mut Ui, k: &mut Snapshot) -> Intent {
+fn editor(ui: &mut Ui, k: &mut Snapshot, auto: bool) -> Intent {
     let Some(value) = &mut k.string else {
         return Intent::Idle;
     };
     let Some(original) = value.full.as_deref() else {
         return Intent::Idle;
     };
-    let mut draft = k.edit.take().unwrap_or_else(|| Edit {
-        text: Zeroizing::new(original.to_owned()),
-        ttl: None,
-        review: false,
-    });
+    // Borrow the original until an edit occurs; do not clone a 64 KiB value each frame.
+    let mut raw = std::borrow::Cow::Borrowed(original);
+    let mut draft = k.edit.take();
     let mut refresh = false;
     let mut undo = false;
     let mut submit = false;
@@ -94,33 +157,45 @@ fn editor(ui: &mut Ui, k: &mut Snapshot) -> Intent {
         egui::vec2(ui.available_width(), 30.),
         egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
         |ui| {
-            switched = format_switch(ui, &draft.text, &mut value.formatted, true);
+            let content = draft.as_ref().map_or(original, |d| d.text.as_str());
+            let mode = if draft.is_some() {
+                FormatMode::Draft
+            } else if auto {
+                FormatMode::Preview
+            } else {
+                FormatMode::Manual
+            };
+            switched = format_switch(ui, content, &mut value.formatted, true, mode);
             // Once a draft exists, explicit formatting acts on that draft.
-            if draft.text.as_str() != original
+            if let Some(edit) = &mut draft
                 && let Some(text) = value.formatted.take()
             {
-                draft.text = text;
+                edit.text = text;
             }
-            ui.caption(format!("{} B", draft.text.len()));
+            let content = draft.as_ref().map_or(original, |d| d.text.as_str());
+            ui.caption(format!("{} B", content.len()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 submit = ui
-                    .add_enabled_ui(draft.valid(original), |ui| tool(ui, "cell-save", l("保存")))
+                    .add_enabled_ui(draft.as_ref().is_some_and(|d| d.valid(original)), |ui| {
+                        tool(ui, "cell-save", l("保存"))
+                    })
                     .inner;
                 undo = ui
-                    .add_enabled_ui(draft.text.as_str() != original, |ui| {
-                        tool(ui, "cell-undo", l("撤销"))
-                    })
+                    .add_enabled_ui(content != original, |ui| tool(ui, "cell-undo", l("撤销")))
                     .inner;
                 ui.separator();
                 if tool(ui, "copy-path", l("复制")) {
-                    ui.ctx()
-                        .copy_text(value.formatted.as_ref().unwrap_or(&draft.text).to_string());
+                    ui.ctx().copy_text(
+                        value
+                            .formatted
+                            .as_ref()
+                            .map_or(content, |s| s.as_str())
+                            .to_owned(),
+                    );
                 }
                 if k.browsing {
                     refresh = ui
-                        .add_enabled_ui(draft.text.as_str() == original, |ui| {
-                            tool(ui, "reload", l("刷新"))
-                        })
+                        .add_enabled_ui(content == original, |ui| tool(ui, "reload", l("刷新")))
                         .inner;
                 }
             });
@@ -131,14 +206,25 @@ fn editor(ui: &mut Ui, k: &mut Snapshot) -> Intent {
     let id = ui
         .id()
         .with(("value", k.target.id, k.target.db_index(), &k.key, k.started));
+    // Changing display mode is not a text edit and must not populate undo history.
+    if (switched && draft.is_none()) || undo {
+        egui::text_edit::TextEditState::default().store(ui.ctx(), id);
+    }
     egui::ScrollArea::vertical()
         .id_salt(id.with("scroll"))
         .max_height(h)
         .show(ui, |ui| {
-            let text = value.formatted.as_mut().unwrap_or(&mut draft.text);
+            let text: &mut dyn egui::TextBuffer = if let Some(edit) = &mut draft {
+                &mut *edit.text
+            } else if let Some(preview) = &mut value.formatted {
+                &mut **preview
+            } else {
+                &mut raw
+            };
             let response = ui.add_sized(
                 [ui.available_width(), h],
-                TextEdit::multiline(&mut **text)
+                TextEdit::multiline(text)
+                    .char_limit(keys::EDIT_LIMIT + 1)
                     .id(id)
                     .layouter(&mut layout)
                     .font(egui::TextStyle::Monospace)
@@ -149,10 +235,15 @@ fn editor(ui: &mut Ui, k: &mut Snapshot) -> Intent {
             if switched {
                 response.request_focus();
             }
-            if response.changed()
-                && let Some(text) = value.formatted.take()
-            {
-                draft.text = text;
+            if response.changed() && draft.is_none() {
+                draft = Some(Edit {
+                    text: value
+                        .formatted
+                        .take()
+                        .unwrap_or_else(|| Zeroizing::new(raw.into_owned())),
+                    ttl: None,
+                    review: false,
+                });
             }
             if response.has_focus() && crate::ui::shortcuts::Action::Save.take(ui.ctx()) {
                 submit = true;
@@ -163,7 +254,7 @@ fn editor(ui: &mut Ui, k: &mut Snapshot) -> Intent {
         k.error = None;
         return Intent::Idle;
     }
-    if draft.text.as_str() != original {
+    if let Some(mut draft) = draft.filter(|d| d.text.as_str() != original) {
         if !draft.valid(original) {
             ui.colored_label(
                 ui.visuals().error_fg_color,
@@ -212,9 +303,14 @@ pub(super) fn show(
         super::progress_line(ui, ui.available_rect_before_wrap());
         super::hold_content(ui);
     }
-    if !p.protect && value.full.is_some() {
-        return editor(ui, k);
+    let editable = !p.protect && value.full.is_some();
+    let auto = default_view(k, editable);
+    if editable {
+        return editor(ui, k, auto);
     }
+    let Some(value) = &mut k.string else {
+        return Intent::Idle;
+    };
     let part = &value.part;
     ui.add_space(4.);
     let preview = part.display.as_str();
@@ -228,7 +324,12 @@ pub(super) fn show(
         |ui| {
             ui.add_space(6.);
             if !paged && !part.hex {
-                format_switch(ui, preview, formatted, false);
+                let mode = if auto {
+                    FormatMode::Preview
+                } else {
+                    FormatMode::Manual
+                };
+                format_switch(ui, preview, formatted, false, mode);
             } else {
                 ui.label(super::bold(l("原始值"), 14.));
             }
@@ -255,9 +356,9 @@ pub(super) fn show(
     ui.add_space(4.);
     ui.horizontal_top(|ui| {
         ui.add_space(6.);
-        let width = (ui.available_width() - 40.).max(1.);
+        let viewport = ui.available_rect_before_wrap();
         ui.vertical(|ui| {
-            ui.set_width(width);
+            ui.set_width(viewport.width());
             let previous = ui.data_mut(|d| {
                 let id = egui::Id::new(("redis_preview_offset", p.id, p.db_index(), &k.key));
                 let old = d.get_temp::<usize>(id);
@@ -281,46 +382,54 @@ pub(super) fn show(
             } else {
                 (ui.clip_rect().bottom() - ui.cursor().top() - 18.).max(72.)
             };
-            area.max_height(height)
-                .auto_shrink([false, !paged])
-                .show(ui, |ui| {
-                    if !paged && !part.hex && !preview.is_empty() {
-                        let text = formatted.as_ref().map_or(preview, |s| s.as_str());
-                        ui.add(
-                            egui::Label::new(styled(ui, text, language(text)))
-                                .wrap()
-                                .selectable(true),
-                        );
-                        return;
-                    }
-                    let text = if preview.is_empty() {
-                        l("空字符串")
-                    } else {
-                        preview
-                    };
-                    let label = egui::Label::new(
-                        egui::RichText::new(text)
-                            .monospace()
-                            .size(15.)
-                            .line_height(Some(27.))
-                            .color(super::hash::tones(ui).1),
-                    )
-                    .wrap();
-                    ui.add(label);
-                });
+            // The copy button occupies part of the content, not a separate
+            // column beyond the scrollbar. Keep the scroll track at the edge.
+            super::theme::edge_scroll(ui, 0., |ui, width| {
+                area.max_height(height)
+                    .auto_shrink([false, !paged])
+                    .show(ui, |ui| {
+                        ui.set_width((width - 40.).max(1.));
+                        ui.set_min_height(super::TOOL_BUTTON.y);
+                        if !paged && !part.hex && !preview.is_empty() {
+                            let text = formatted.as_ref().map_or(preview, |s| s.as_str());
+                            ui.add(
+                                egui::Label::new(styled(ui, text, language(text)))
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                            return;
+                        }
+                        let text = if preview.is_empty() {
+                            l("空字符串")
+                        } else {
+                            preview
+                        };
+                        let label = egui::Label::new(
+                            egui::RichText::new(text)
+                                .monospace()
+                                .size(15.)
+                                .line_height(Some(27.))
+                                .color(super::hash::tones(ui).1),
+                        )
+                        .wrap();
+                        ui.add(label);
+                    })
+            });
         });
         if !preview.is_empty() {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::hover());
-            if super::copy_button(ui, rect)
-                .on_hover_text(l(if part.hex {
-                    "复制十六进制"
-                } else if paged {
-                    "复制本段"
-                } else {
-                    "复制"
-                }))
-                .clicked()
-            {
+            let target = egui::Rect::from_min_size(
+                viewport.right_top() - egui::vec2(super::TOOL_BUTTON.x + 8., 0.),
+                super::TOOL_BUTTON,
+            );
+            let mut actions = ui.new_child(egui::UiBuilder::new().max_rect(target));
+            let label = if part.hex {
+                "复制十六进制"
+            } else if paged {
+                "复制本段"
+            } else {
+                "复制"
+            };
+            if tool(&mut actions, "copy-path", l(label)) {
                 ui.ctx().copy_text(
                     formatted
                         .as_ref()
@@ -466,6 +575,9 @@ pub(super) fn members(
         });
     action
 }
+
+#[cfg(test)]
+mod visual;
 
 #[cfg(test)]
 mod tests {
@@ -667,6 +779,7 @@ mod tests {
             let mut p = Profile::new("redis");
             p.protect = protect;
             let mut k = Snapshot {
+                temporary: None,
                 key: "sample".into(),
                 browsing: true,
                 kind: "string".into(),
@@ -728,7 +841,19 @@ mod tests {
                     );
                 }
             };
-            click(&mut k, pos);
+            let toggle = |frame: &egui::FullOutput, label| {
+                frame.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == l(label) => {
+                        Some(t.pos + 0.5 * t.galley.size())
+                    }
+                    _ => None,
+                })
+            };
+            if raw.starts_with('{') {
+                assert!(k.string.as_ref().is_some_and(|v| v.formatted.is_some()));
+            } else {
+                click(&mut k, pos);
+            }
             assert!(k.edit.is_none());
             assert!(
                 k.string
@@ -736,9 +861,11 @@ mod tests {
                     .and_then(|v| v.formatted.as_ref())
                     .is_some_and(|s| s.contains('\n'))
             );
-            click(&mut k, pos);
+            click(&mut k, toggle(&frame, "原始值").unwrap_or(pos));
             assert!(k.edit.is_none() && k.string.as_ref().is_some_and(|v| v.formatted.is_none()));
-            click(&mut k, pos);
+            draw(&mut k, vec![]);
+            assert!(k.string.as_ref().is_some_and(|v| v.formatted.is_none()));
+            click(&mut k, toggle(&frame, "格式化").unwrap_or(pos));
             let key = |key| Event::Key {
                 key,
                 physical_key: None,
@@ -776,10 +903,11 @@ mod tests {
                     Some(raw.replace("测试", "新测试").as_str())
                 );
             }
-            click(&mut k, pos);
+            let (edited, _) = draw(&mut k, vec![]);
+            click(&mut k, toggle(&edited, "压缩").unwrap_or(pos));
             let compact = k.edit.as_ref().ok_or("compact draft")?;
             assert_eq!(compact.text.as_str(), raw.replace("测试", "新测试"));
-            click(&mut k, pos);
+            click(&mut k, toggle(&edited, "格式化").unwrap_or(pos));
             assert!(
                 k.edit
                     .as_ref()

@@ -101,7 +101,7 @@ pub(super) async fn execute(
     if result.len() >= 5800 {
         return Err("RESULT_TOO_LARGE: use a shorter prefix or the desktop.");
     }
-    ReadLease::release(link);
+    ReadLease::release(p, link);
     Ok(result)
 }
 
@@ -179,7 +179,7 @@ async fn scan(
             .cloned()
             .collect::<Vec<_>>();
         let n = if kind == "keys" {
-            let info = logical::metadata(link, &batch).await;
+            let info = logical::metadata(link, &batch).await.map_err(|_| FAILED)?;
             rows(
                 page,
                 batch

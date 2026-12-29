@@ -200,7 +200,13 @@ impl Editor {
                 });
         });
     }
-    fn view(&mut self, ui: &mut Ui, d: &mut Draft, rt: &tokio::runtime::Runtime) {
+    fn view(
+        &mut self,
+        ui: &mut Ui,
+        d: &mut Draft,
+        rt: &tokio::runtime::Runtime,
+        session: impl FnOnce(&Profile) -> Profile,
+    ) {
         let mut reload = false;
         if let Some(reply) = self.rows.as_mut().and_then(Task::poll) {
             self.rows = None;
@@ -239,7 +245,7 @@ impl Editor {
                         && let Some(to) = ui::pager::jump(
                             ui,
                             self.page,
-                            ui::pager::Total::remote(self.page, v.more),
+                            ui::pager::Total::remote_page(self.page, v.more, v.rows.is_empty()),
                             false,
                         )
                         .page
@@ -255,7 +261,7 @@ impl Editor {
             });
         });
         if self.rows.is_none() && (reload || self.load_error.is_none() && d.result.is_none()) {
-            let (p, t, index) = (self.target.clone(), self.object.clone(), self.page);
+            let (p, t, index) = (session(&self.target), self.object.clone(), self.page);
             self.rows = Some(Task::start(
                 rt,
                 ui.ctx(),
@@ -499,6 +505,13 @@ fn select(ui: &mut Ui, name: &str, value: &mut usize, choices: &[&str]) {
 }
 impl Desktop {
     pub(in crate::ui) fn object_page(&mut self, ui: &mut Ui, key: u64) {
+        let session = |p: &Profile| {
+            super::super::session_target(
+                p,
+                self.databases.get(&p.id).map(Box::as_ref),
+                self.db_lists.get(&p.id),
+            )
+        };
         let Some(e) = self.studio.objects.editors.get_mut(&key) else {
             return;
         };
@@ -527,7 +540,7 @@ impl Desktop {
                 ui.colored_label(ui.visuals().error_fg_color, l(msg));
             }
             if ui::secondary(ui, l("重试")) {
-                let (p, o) = (e.target.clone(), e.object.clone());
+                let (p, o) = (session(&e.target), e.object.clone());
                 e.error = None;
                 e.read = Some(read_task(&self.runtime, ui.ctx(), p, o));
             }
@@ -565,7 +578,7 @@ impl Desktop {
             }
         }
         if e.show_rows {
-            ui.push_id(("view", key), |ui| e.view(ui, d, &self.runtime));
+            ui.push_id(("view", key), |ui| e.view(ui, d, &self.runtime, session));
             return;
         }
         if !ui.push_id(("object", key), |ui| e.draw(ui, d)).inner || e.work.is_some() {
@@ -604,6 +617,7 @@ impl Desktop {
                 }
             }
         };
+        let p = session(&p);
         let target = e.object.clone();
         e.error = None;
         e.work = Some(Task::start(

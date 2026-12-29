@@ -180,7 +180,7 @@ pub(super) fn paint_glyph(ui: &Ui, id: &str, rect: egui::Rect) {
         palette.muted.gamma_multiply(0.55)
     } else {
         match alias(id) {
-            "trash" | "empty-table" => palette.danger,
+            "trash" | "empty-table" => palette.failure,
             "publish" | "copy" | "save" | "copy-ddl" | "clone-table" | "new-query" => palette.blue,
             "redis-db" | "key" => palette.rose,
             "rabbitmq" => palette.warn,

@@ -267,7 +267,9 @@ struct Glass {
 struct Crop {
     size: [u32; 2],
     view: wgpu::TextureView,
-    scene: Vec<ClippedShape>,
+    // None is an uncacheable or uninitialized frame. Some(empty) is a real
+    // transparent sample and must clear ink left by the previous frame.
+    scene: Option<Vec<ClippedShape>>,
     key: (bool, f32, f32),
     last: Option<[f32; 24]>,
     buffer: wgpu::Buffer,
@@ -319,6 +321,41 @@ fn background(shape: &Shape, panel: bool) -> Option<Shape> {
         }
         _ if panel => None,
         other => Some(other.clone()),
+    }
+}
+
+// The crop is cleared to the opaque background before replay. If all
+// remaining geometry fills it with exactly that colour, one texel carries
+// the same signal. Never compact text, layered colour, or a moving lens.
+fn uniform_background(scene: &[ClippedShape], clear: Color32) -> bool {
+    !scene.is_empty()
+        && clear.is_opaque()
+        && scene.iter().all(|shape| {
+            matches!(&shape.shape, Shape::Rect(r) if r.fill == clear
+                && r.stroke.is_empty() && r.brush.is_none())
+        })
+}
+
+#[test]
+fn only_clear_coloured_geometry_can_share_a_single_texel() {
+    let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(512., 320.));
+    let clipped = |shape| ClippedShape {
+        clip_rect: bounds,
+        shape,
+    };
+    for dark in [false, true] {
+        let bg = palette(dark).bg;
+        let fill = clipped(Shape::rect_filled(bounds, 10., bg));
+        assert!(uniform_background(std::slice::from_ref(&fill), bg));
+        assert!(!uniform_background(&[], bg));
+        for other in [
+            Shape::rect_filled(bounds, 0., palette(!dark).bg),
+            Shape::rect_stroke(bounds, 0., (1., Color32::RED), egui::StrokeKind::Inside),
+            Shape::circle_filled(bounds.center(), 30., Color32::BLUE),
+            Shape::rect_filled(bounds, 0., bg.gamma_multiply(0.5)),
+        ] {
+            assert!(!uniform_background(&[fill.clone(), clipped(other)], bg));
+        }
     }
 }
 
@@ -706,7 +743,11 @@ impl Glass {
         } else {
             &mut self.control
         };
-        let size = texture_size;
+        let flat = !moving && !coverage && uniform_background(&scene, palette(self.dark).bg);
+        let size = if flat { [1, 1] } else { texture_size };
+        if flat {
+            scene.clear();
+        }
         if target.as_ref().is_none_or(|t| t.size != size) {
             let descriptor = wgpu::TextureDescriptor {
                 label: Some("fdshell glass crop"),
@@ -754,7 +795,7 @@ impl Glass {
             *target = Some(Crop {
                 size,
                 view,
-                scene: Vec::new(),
+                scene: None,
                 last: None,
                 key: (self.dark, ppp, scale),
                 buffer,
@@ -764,21 +805,19 @@ impl Glass {
         let crop = target.as_mut()?;
         let key = (self.dark, ppp, scale);
         let mut prepass = None;
-        if crop.key != key || crop.scene != scene || crop.last.is_none() {
+        if crop.key != key || crop.scene.as_ref() != Some(&scene) || crop.last.is_none() {
             crop.key = key;
             // Bound retained geometry even if a plot or table is under the panel.
             let mut remaining = if lens.panel { 1024 } else { 64 };
-            let shapes = if scene.len() <= remaining
-                && scene.iter().all(|v| cacheable(&v.shape, &mut remaining, 0))
-            {
-                crop.scene = scene;
-                crop.scene.clone()
+            crop.scene = (scene.len() <= remaining
+                && scene.iter().all(|v| cacheable(&v.shape, &mut remaining, 0)))
+            .then(|| scene.clone());
+            let mut jobs = if scene.is_empty() {
+                Vec::new()
             } else {
-                crop.scene.clear();
-                scene
+                Tessellator::new(scale, Default::default(), [1, 1], Vec::new())
+                    .tessellate_shapes(scene)
             };
-            let mut jobs = Tessellator::new(scale, Default::default(), [1, 1], Vec::new())
-                .tessellate_shapes(shapes);
             if coverage || moving {
                 for job in &mut jobs {
                     if let egui::epaint::Primitive::Mesh(mesh) = &mut job.primitive
@@ -789,8 +828,8 @@ impl Glass {
                     }
                 }
             }
-            if jobs.is_empty() && !moving {
-                crop.scene.clear();
+            if jobs.is_empty() && !moving && !flat {
+                crop.scene = None;
                 return None;
             }
             let screen = ScreenDescriptor {
@@ -798,8 +837,11 @@ impl Glass {
                 pixels_per_point: scale,
             };
             let mut encoder = device.create_command_encoder(&Default::default());
-            let commands =
-                renderer.update_buffers(device, &self.queue, &mut encoder, &jobs, &screen);
+            let commands = if jobs.is_empty() {
+                Vec::new()
+            } else {
+                renderer.update_buffers(device, &self.queue, &mut encoder, &jobs, &screen)
+            };
             let [red, green, blue, _] = palette(self.dark).bg.to_array();
             let clear = if moving || coverage {
                 wgpu::Color::TRANSPARENT
@@ -826,14 +868,16 @@ impl Glass {
                         ..Default::default()
                     })
                     .forget_lifetime();
-                renderer.render(&mut pass, &jobs, &screen);
+                if !jobs.is_empty() {
+                    renderer.render(&mut pass, &jobs, &screen);
+                }
             }
             // A moving lens is redrawn each frame. If this is the last crop,
             // egui can submit its commands with the window, ahead of the UI.
             // Submit cached crops immediately, even if the window skips a
             // frame. Earlier layers must finish recording before buffer reuse.
             let encoded = encoder.finish();
-            if level == 0 && !lens.panel && crop.scene.is_empty() && commands.is_empty() {
+            if level == 0 && !lens.panel && crop.scene.is_none() && commands.is_empty() {
                 prepass = Some(encoded);
             } else {
                 self.queue.submit(commands.into_iter().chain([encoded]));
@@ -861,8 +905,8 @@ impl Glass {
             r.max.y * ppp,
             region.min.x * ppp,
             region.min.y * ppp,
-            (region.min.x + size[0] as f32 / scale) * ppp,
-            (region.min.y + size[1] as f32 / scale) * ppp,
+            (region.min.x + texture_size[0] as f32 / scale) * ppp,
+            (region.min.y + texture_size[1] as f32 / scale) * ppp,
             f32::from(rr) / 255.,
             f32::from(gg) / 255.,
             f32::from(bb) / 255.,

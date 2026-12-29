@@ -190,7 +190,7 @@ impl Desktop {
             .replace(self.book.mono_font)
             .is_some_and(|old| old != self.book.mono_font)
         {
-            let fonts = ctx.fonts(|f| f.definitions().clone());
+            let fonts = crate::desktop_fonts();
             crate::apply_mono(ctx, fonts, self.book.mono_font);
         }
         let theme = match self.book.dark {
@@ -541,9 +541,7 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
         }
         if matches("通用") || matches("等宽字体") {
             setting(ui, "等宽字体", |ui| {
-                let available = |f: &MonoFont| {
-                    ui.fonts(|fonts| fonts.definitions().font_data.contains_key(f.name()))
-                };
+                let available = |f: &MonoFont| crate::mono_available(*f);
                 let choices = MonoFont::ALL
                     .into_iter()
                     .filter(available)

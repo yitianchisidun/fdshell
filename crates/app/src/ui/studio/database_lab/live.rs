@@ -660,14 +660,7 @@ fn live_catalog_workflow() -> Check {
         for (label, shot) in [
             ("新建表空间", "create-space"),
             ("重命名表空间", "rename-space"),
-            (
-                if lab.p.driver == "dm" {
-                    "新建模式"
-                } else {
-                    "新建架构"
-                },
-                "new-schema",
-            ),
+            ("新建模式", "new-schema"),
         ] {
             lab.menu(&name, label, -1)?;
             lab.snap(shot)?;
@@ -675,7 +668,7 @@ fn live_catalog_workflow() -> Check {
         }
     }
     if lab.p.driver == "postgres" {
-        lab.menu("public", "重命名架构", -1)?;
+        lab.menu("public", "重命名模式", -1)?;
         lab.snap("rename-schema")?;
         lab.click(l("取消"), Primary, 0)?;
     }
@@ -785,10 +778,9 @@ fn live_list_seek() -> Check {
                 get(first.step(false).ok_or("next")?).await?.rows,
                 second.rows
             );
-            assert!(matches!(
-                get(Cursor::jump(3)).await,
-                Err(crate::catalog::paging::OUT_OF_RANGE)
-            ));
+            let empty = get(Cursor::jump(3)).await?;
+            assert!(empty.rows.is_empty() && empty.index == 3 && !empty.more);
+            assert_eq!(get(empty.step(true).ok_or("back")?).await?.index, 2);
             Check::Ok(())
         })?;
     }

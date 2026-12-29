@@ -323,6 +323,7 @@ mod tests {
         let mut p = Profile::new("redis");
         p.protect = false;
         let k = Snapshot {
+            temporary: None,
             key: "orders:01:00049".into(),
             browsing: true,
             kind: "string".into(),

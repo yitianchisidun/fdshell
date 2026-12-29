@@ -471,7 +471,7 @@ async fn redis_query(
         _ => Err(FAILED),
     };
     if result.is_ok() {
-        ReadLease::release(c);
+        ReadLease::release(p, c);
     }
     result
 }

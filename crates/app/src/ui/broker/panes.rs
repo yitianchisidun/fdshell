@@ -1,5 +1,8 @@
 use super::*;
 
+pub(super) const SIDE_PAD: i8 = 9;
+pub(super) const FEED_PAD: i8 = 10;
+
 #[derive(Default)]
 pub(super) struct Panes {
     pub(super) sidebar: Option<f32>,
@@ -19,8 +22,15 @@ pub(super) fn divider(
     ratio: &mut Option<f32>,
     total: f32,
 ) {
+    // Keep the splitter hit area on the content side of the rail. The thumb
+    // can then be grabbed at the very edge, even when a long list is active.
+    let grip = if horizontal {
+        rect
+    } else {
+        rect.translate(vec2(rect.width() * 0.5, 0.))
+    };
     let hit = ui
-        .interact(rect, ui.id().with(id), egui::Sense::click_and_drag())
+        .interact(grip, ui.id().with(id), egui::Sense::click_and_drag())
         .on_hover_cursor(if horizontal {
             egui::CursorIcon::ResizeVertical
         } else {

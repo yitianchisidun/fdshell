@@ -22,13 +22,55 @@ const CAP: usize = 512 * 1024;
 tokio::task_local! {
     pub(crate) static LOOPBACK_CA: (u16, tokio_native_tls::native_tls::Certificate);
 }
-const AUTH: &str = "登录失败。请检查账号、权限、证书和加密设置，不会自动降级。";
+pub(super) const AUTH: &str = "登录失败。请检查账号、权限、证书和加密设置，不会自动降级。";
+// Only a desktop directory, its key tabs and its console can retain this.
+// Logical DB selection may change; switching endpoints or TLS settings may not.
+#[derive(Clone)]
+pub(crate) struct Temporary(Arc<crate::storage::ProtectedPassword>);
+impl Temporary {
+    fn binding(p: &Profile) -> String {
+        format!(
+            "fdshell/redis/session/v1/{}/{}/{}/{}/{}/{}/{}",
+            p.id, p.driver, p.tls, p.protect, p.host, p.port, p.user
+        )
+    }
+    pub(crate) fn matches(&self, p: &Profile) -> bool {
+        self.0.bound_to(&Self::binding(p))
+    }
+}
+
 pub(crate) struct Link {
+    pub(super) temporary: Option<Temporary>,
     pub inner: MultiplexedConnection,
     driver: JoinHandle<()>,
     next: Arc<AtomicBool>,
 }
 impl Link {
+    // This is a health check, not a substitute for an explicit PING command.
+    pub(crate) async fn probe(&mut self) -> Result<(), &'static str> {
+        use redis::Value;
+        match redis::cmd("PING")
+            .query_async::<Value>(&mut self.inner)
+            .await
+        {
+            Ok(Value::SimpleString(reply)) if reply == "PONG" => Ok(()),
+            Ok(_) => Err("Redis 响应异常。"),
+            Err(e) if e.code() == Some("NOPERM") => {
+                match redis::cmd("DBSIZE")
+                    .query_async::<Value>(&mut self.inner)
+                    .await
+                {
+                    Ok(Value::Int(n)) if n >= 0 => Ok(()),
+                    Ok(_) => Err("Redis 响应异常。"),
+                    Err(e) if e.code() == Some("NOPERM") => {
+                        Err("Redis 无权执行 PING 和 DBSIZE，请检查访问权限。")
+                    }
+                    Err(e) => Err(probe_error(&e)),
+                }
+            }
+            Err(e) => Err(probe_error(&e)),
+        }
+    }
     pub(crate) fn closed(&self) -> bool {
         self.driver.is_finished()
     }
@@ -37,29 +79,65 @@ impl Link {
         self.next.store(true, Ordering::Release);
     }
 }
+pub(super) fn probe_error(err: &redis::RedisError) -> &'static str {
+    if err.is_io_error() {
+        crate::adapter::UNREACHABLE
+    } else if matches!(err.code(), Some("NOAUTH" | "WRONGPASS")) {
+        AUTH
+    } else {
+        "Redis 响应异常。"
+    }
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
         self.driver.abort();
     }
 }
-pub(crate) async fn connect(p: &Profile, secret: &str) -> Result<Link, &'static str> {
-    let mut opts = RedisConnectionInfo::default()
-        .set_skip_set_lib_name()
-        .set_db(if p.database.is_empty() {
-            0
-        } else {
-            p.database.parse().map_err(|_| AUTH)?
-        });
-    if !p.user.is_empty() {
-        opts = opts.set_username(&p.user);
+pub(crate) async fn desktop(p: &Profile, secret: &str) -> Result<Link, &'static str> {
+    let mut link = connect(p, secret).await?;
+    if !secret.is_empty() && !p.has_password() {
+        link.temporary = Some(Temporary(Arc::new(
+            crate::storage::ProtectedPassword::seal(Temporary::binding(p), secret)?,
+        )));
     }
-    if !secret.is_empty() {
-        opts = opts.set_password(secret);
+    Ok(link)
+}
+
+pub(super) async fn reopen(
+    p: &Profile,
+    temporary: Option<Temporary>,
+) -> Result<Link, &'static str> {
+    let secret = match &temporary {
+        Some(v) => v.0.open(&Temporary::binding(p))?,
+        None => p.password()?,
+    };
+    let mut link = connect(p, &secret).await?;
+    link.temporary = temporary;
+    Ok(link)
+}
+
+pub(crate) async fn connect(p: &Profile, secret: &str) -> Result<Link, &'static str> {
+    let db = if p.database.is_empty() {
+        0u32
+    } else {
+        p.database.parse().map_err(|_| AUTH)?
+    };
+    let named = !p.user.is_empty() && p.user != "default";
+    if named && secret.is_empty() {
+        return Err(AUTH);
+    }
+    let mut opts = RedisConnectionInfo::default().set_skip_set_lib_name();
+    if !named {
+        opts = opts.set_db(i64::from(db));
+        if !secret.is_empty() {
+            opts = opts.set_password(secret);
+        }
     }
     let socket = TcpStream::connect((p.host.as_str(), p.port))
         .await
         .map_err(|_| crate::adapter::UNREACHABLE)?;
-    if p.tls {
+    let mut link = if p.tls {
         let tls = tokio_native_tls::native_tls::TlsConnector::new().map_err(|_| AUTH)?;
         #[cfg(test)]
         let tls = match LOOPBACK_CA.try_with(Clone::clone) {
@@ -78,7 +156,25 @@ pub(crate) async fn connect(p: &Profile, secret: &str) -> Result<Link, &'static 
         start(stream, &opts).await
     } else {
         start(socket, &opts).await
+    }?;
+    if named {
+        // redis-rs retries a rejected two-argument AUTH without the username
+        // on legacy servers. A named account must never become "default".
+        let mut auth = redis::pipe();
+        auth.cmd("AUTH").arg(&p.user).arg(secret);
+        if db != 0 {
+            auth.cmd("SELECT").arg(db);
+        }
+        let reply = auth
+            .query_async::<Vec<redis::Value>>(&mut link.inner)
+            .await
+            .map_err(|_| AUTH)?;
+        if reply.len() != 1 + usize::from(db != 0) || reply.iter().any(|v| *v != redis::Value::Okay)
+        {
+            return Err(AUTH);
+        }
     }
+    Ok(link)
 }
 async fn start<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     socket: S,
@@ -98,6 +194,7 @@ async fn start<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     .await
     .map_err(|_| AUTH)?;
     Ok(Link {
+        temporary: None,
         inner,
         driver: tokio::spawn(driver),
         next,

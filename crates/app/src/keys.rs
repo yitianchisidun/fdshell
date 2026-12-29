@@ -42,6 +42,7 @@ pub(crate) struct Snapshot {
     pub updated: Option<&'static str>,
     pub started: Instant,
     pub(crate) target: Profile,
+    pub(crate) temporary: Option<wire::Temporary>,
     pub connection: Option<Link>,
 }
 impl Snapshot {
@@ -139,6 +140,7 @@ async fn read_at(
         updated: None,
         started,
         target: p.clone(),
+        temporary: c.temporary.clone(),
         connection: retain.then_some(c),
     })))
 }
@@ -228,13 +230,14 @@ async fn apply(p: &Profile, snapshot: &mut Snapshot, change: Change) -> Result<(
     if p.driver != "redis" || p.protect || p != &snapshot.target {
         return Err(RELOAD);
     }
-    if snapshot.connection.is_none() || snapshot.started.elapsed() >= LEASE {
+    if snapshot.connection.as_ref().is_none_or(Link::closed) || snapshot.started.elapsed() >= LEASE
+    {
         // Two incomplete snapshots compare equal even if the key was replaced.
         // Only a complete string can be revalidated after losing WATCH.
         if matches!(change, Change::Field) || snapshot.original().is_none() {
             return Err(RELOAD);
         }
-        let link = wire::connect(p, &p.password()?).await?;
+        let link = wire::reopen(p, snapshot.temporary.clone()).await?;
         let Report::Key(mut fresh) =
             read_key(link, p, snapshot.key.clone(), snapshot.browsing).await?
         else {

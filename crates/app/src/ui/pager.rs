@@ -8,6 +8,7 @@ pub(crate) enum Total {
     Exact(u64),
     Estimate(u64),
     AtLeast(usize),
+    Unknown,
 }
 impl Total {
     pub(crate) fn known(n: usize) -> Self {
@@ -18,6 +19,13 @@ impl Total {
             Self::AtLeast(index + 2)
         } else {
             Self::known(index + 1)
+        }
+    }
+    pub(crate) fn remote_page(index: usize, more: bool, empty: bool) -> Self {
+        if index > 0 && empty {
+            Self::Unknown
+        } else {
+            Self::remote(index, more)
         }
     }
     pub(super) fn rows(
@@ -46,6 +54,7 @@ impl Total {
             Self::Exact(n) => format!("{page} / {n}"),
             Self::Estimate(n) => format!("{page} / ≈{n}"),
             Self::AtLeast(n) => format!("{page} / ≥{n}"),
+            Self::Unknown => format!("{page} / —"),
         }
     }
     fn index(self, value: &str) -> Option<usize> {
@@ -113,6 +122,7 @@ fn select(
         Total::Exact(n) => format!("/ {n}"),
         Total::Estimate(n) => format!("/ ≈{n}"),
         Total::AtLeast(n) => format!("/ ≥{n}"),
+        Total::Unknown => "/ —".into(),
     };
     let colors = theme::colors(ui);
     let clickable = allow_count && !matches!(total, Total::Exact(_));
@@ -201,7 +211,7 @@ fn select(
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(l("统计精确总数"))
                     .clicked();
-            } else if !matches!(total, Total::Exact(_)) {
+            } else if matches!(total, Total::AtLeast(_) | Total::Estimate(_)) {
                 total_hit.on_hover_text(l(if matches!(total, Total::Estimate(_)) {
                     "总页数为估算值"
                 } else {
@@ -242,6 +252,8 @@ fn pages_do_not_treat_estimates_as_bounds() {
         assert_eq!(Total::AtLeast(2).index(bad), None);
     }
     assert_eq!(Total::Estimate(3).index("9"), Some(8));
+    assert_eq!(Total::remote_page(8, false, true).label(8), "9 / —");
+    assert_eq!(Total::remote_page(8, false, true).index("1"), Some(0));
     assert_eq!(Total::known(3).index("4"), None);
     assert_eq!(Total::known(3).index("3"), Some(2));
 }

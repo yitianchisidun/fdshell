@@ -1,6 +1,9 @@
 //! DM8 JDBC process scoped to one authenticated Link. No TCP listener.
 mod runtime;
-use super::{FAIL, FIELDS, Result, TableMeta, ident};
+mod warm;
+pub(crate) use warm::Warm;
+mod directory;
+use super::{FAIL, FIELDS, Result, ident};
 use crate::Profile;
 use sha2::{Digest, Sha256};
 use std::{env, path::PathBuf, process::Stdio};
@@ -16,7 +19,7 @@ pub(crate) const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::fro
 const TLS_ERROR: &str = "达梦安全连接失败，请检查加密模式、证书、主机名和登录凭据。";
 const DRIVER: &str = "无法释放内置达梦驱动，请检查本机目录权限和磁盘空间。";
 const JVM: &str = "无法启动达梦组件，请修复安装。";
-const IO: &str = "达梦连接中断，请刷新核实操作结果。";
+pub(super) const IO: &str = "达梦连接中断，请刷新核实操作结果。";
 const DENIED: &str = "达梦操作失败，请检查权限、约束和数据格式。";
 const LARGE: &str = "结果过大，请缩小范围。";
 pub(crate) type Values = Vec<Option<String>>;
@@ -41,10 +44,15 @@ pub(crate) async fn prepare_runtime() -> Result<()> {
 
 fn launch(java: PathBuf) -> Result<Child> {
     let dir = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or(DRIVER)?).join("fdshell/drivers");
-    let mut hash = Sha256::new();
-    hash.update(Sha256::digest(JDBC));
-    hash.update(BRIDGE);
-    let classes = dir.join(format!("bridge-{}", digest(&hash.finalize())));
+    // The cache directory is derived only from the immutable embedded
+    // artifacts. Its contents are still verified on every login.
+    static BUNDLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let classes = dir.join(BUNDLE.get_or_init(|| {
+        let mut hash = Sha256::new();
+        hash.update(Sha256::digest(JDBC));
+        hash.update(BRIDGE);
+        format!("bridge-{}", digest(&hash.finalize()))
+    }));
     std::fs::create_dir_all(&classes).map_err(|_| JVM)?;
     let jar = classes.join("dm.jar");
     runtime::install(&jar, JDBC)?;
@@ -70,6 +78,9 @@ fn launch(java: PathBuf) -> Result<Child> {
 }
 impl Session {
     pub(crate) async fn open(p: &Profile, secret: &str) -> Result<Self> {
+        Self::connect(p, secret, None).await
+    }
+    pub(crate) async fn connect(p: &Profile, secret: &str, warm: Option<Warm>) -> Result<Self> {
         let store_pass = if p.tls {
             let profile = p.clone();
             Some(
@@ -91,20 +102,25 @@ impl Session {
         {
             return Err(FAIL);
         }
-        let java = runtime::java().await?;
+        let mut c = match warm {
+            Some(w) => w.take().await?,
+            None => Self::prepare().await?,
+        };
         tokio::time::timeout(
             std::time::Duration::from_secs(20),
-            Self::login(p, secret, java, store_pass),
+            c.login(p, secret, store_pass),
         )
         .await
-        .map_err(|_| IO)?
+        .map_err(|_| IO)??;
+        Ok(c)
     }
-    async fn login(
-        p: &Profile,
-        secret: &str,
-        java: PathBuf,
-        store_pass: Option<zeroize::Zeroizing<String>>,
-    ) -> Result<Self> {
+    async fn prepare() -> Result<Self> {
+        let java = runtime::java().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(8), Self::launch_ready(java))
+            .await
+            .map_err(|_| JVM)?
+    }
+    async fn launch_ready(java: PathBuf) -> Result<Self> {
         let mut child = tokio::task::spawn_blocking(move || launch(java))
             .await
             .map_err(|_| JVM)??;
@@ -112,11 +128,19 @@ impl Session {
             input: Box::new(BufWriter::new(child.stdin.take().ok_or(JVM)?)),
             output: Box::new(BufReader::new(child.stdout.take().ok_or(JVM)?)),
             _child: Box::new(child),
-            schema: p.database.clone(),
+            schema: String::new(),
         };
         if c.int().await.map_err(|_| JVM)? != 18 {
             return Err(JVM);
         }
+        Ok(c)
+    }
+    async fn login(
+        &mut self,
+        p: &Profile,
+        secret: &str,
+        store_pass: Option<zeroize::Zeroizing<String>>,
+    ) -> Result<()> {
         let host = if p.host.contains(':') {
             format!("[{}]", p.host)
         } else {
@@ -124,32 +148,43 @@ impl Session {
         };
         let url = format!("jdbc:dm://{host}:{}", p.port);
         for s in [&url, &p.user, secret] {
-            c.write(Some(s)).await?;
+            self.write(Some(s)).await?;
         }
         if let Some(password) = store_pass {
-            c.write(Some(&p.host)).await?;
-            c.write(Some(&p.dm_keystore)).await?;
-            c.write(Some(&password)).await?;
+            self.write(Some(&p.host)).await?;
+            self.write(Some(&p.dm_keystore)).await?;
+            self.write(Some(&password)).await?;
         } else {
-            c.write(None).await?;
+            self.write(None).await?;
         }
-        c.input.flush().await.map_err(|_| IO)?;
-        if c.int().await.map_err(|_| {
-            if p.tls {
-                TLS_ERROR
-            } else {
-                "达梦登录失败，请检查地址、账号和密码。"
-            }
-        })? != 0
-        {
-            return Err(FAIL);
+        self.input.flush().await.map_err(|_| IO)?;
+        // DmBridge sends only a bounded status. Never expose JDBC text.
+        match self.int().await.map_err(|_| "连接失败")? {
+            0 => {}
+            2 => return Err(crate::adapter::UNREACHABLE),
+            3 => return Err(TLS_ERROR),
+            4 => return Err("身份验证失败。请重新输入密码或检查账号权限。"),
+            5 => return Err("建立连接或登录超时，请检查网络和数据库连接数。"),
+            6 => return Err("与达梦通信失败，请检查网络、端口和实例是否已就绪。"),
+            _ => return Err("连接失败"),
         }
         if !p.database.is_empty() {
-            c.exec(&format!("SET SCHEMA {}", ident(&p.database, true)?), &[])
-                .await?;
+            self.select_schema(&p.database).await?;
         }
-        Ok(c)
+        Ok(())
     }
+    pub(super) async fn select_schema(&mut self, name: &str) -> Result<()> {
+        self.exec(&format!("SET SCHEMA {}", ident(name, true)?), &[])
+            .await?;
+        name.clone_into(&mut self.schema);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn process_id(&self) -> Option<u32> {
+        self._child.id()
+    }
+
     async fn write(&mut self, s: Option<&str>) -> Result<()> {
         let n = match s {
             None => -1,
@@ -305,58 +340,6 @@ impl Session {
             .into_iter()
             .filter_map(|r| r.into_iter().next().flatten())
             .collect())
-    }
-    pub async fn tables(
-        &mut self,
-        name: String,
-        term: &str,
-        reverse: bool,
-        skip: i64,
-    ) -> Result<Vec<TableMeta>> {
-        let (cmp, dir) = if reverse { ("<", "DESC") } else { (">", "ASC") };
-        let cond = if !name.is_empty() {
-            format!("AND TABLE_NAME {cmp} ?")
-        } else {
-            String::new()
-        };
-        let schema = self.schema.clone();
-        let mut args = vec![schema.as_str()];
-        let filter = if term.is_empty() {
-            ""
-        } else {
-            args.push(term);
-            {
-                args.push(term);
-                " AND (INSTR(LOWER(TABLE_NAME),LOWER(?))>0 OR INSTR(LOWER(COMMENTS),LOWER(?))>0)"
-            }
-        };
-        if !name.is_empty() {
-            args.push(name.as_str());
-        }
-        let sql = format!(
-            "SELECT TABLE_NAME,COMMENTS,TABLE_TYPE FROM ALL_TAB_COMMENTS WHERE OWNER=? {filter} {cond} ORDER BY TABLE_NAME {dir} LIMIT 101 OFFSET {skip}"
-        );
-        self.rows(&sql, &args)
-            .await?
-            .into_iter()
-            .map(|r| {
-                Ok((
-                    schema.clone(),
-                    r[0].clone().ok_or(FAIL)?,
-                    r[1].clone().unwrap_or_default(),
-                    if r[2].as_deref() == Some("TABLE") {
-                        "BASE TABLE"
-                    } else {
-                        "VIEW"
-                    }
-                    .into(),
-                    None,
-                    None,
-                    None,
-                    None,
-                ))
-            })
-            .collect()
     }
 }
 

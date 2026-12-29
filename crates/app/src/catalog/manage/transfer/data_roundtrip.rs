@@ -89,7 +89,10 @@ async fn native_sequence(p: &Profile, link: &mut Link, t: &Table, full: &str) ->
     export.native_ddl = true;
     let path = env::temp_dir().join(format!("{}-native.sql", t.name));
     export.path = Some(path.clone());
+    export.meter = meter::Meter::start(&export, 1);
     let n = execute(p, &export).await?;
+    let status = export.meter.snapshot().ok_or("export progress")?;
+    assert_eq!((status.step, status.total, status.rows), (4, 4, n));
     let script = fs::read_to_string(&path);
     fs::remove_file(path)?;
     let script = script?;
@@ -122,7 +125,20 @@ async fn native_sequence(p: &Profile, link: &mut Link, t: &Table, full: &str) ->
 #[tokio::test]
 #[ignore = "requires a disposable database and fixture secret files"]
 async fn clipboard_query_and_export_replay() -> Check {
-    let p = fixture()?;
+    roundtrip(fixture()?).await
+}
+
+#[tokio::test]
+#[ignore = "requires synthetic fd35 loopback databases"]
+async fn three_engine_export_replay() -> Check {
+    for driver in ["postgres", "mysql", "dm"] {
+        roundtrip(crate::catalog::loopback_profile(driver)?).await?;
+        eprintln!("export and replay {driver} passed");
+    }
+    Ok(())
+}
+
+async fn roundtrip(p: Profile) -> Check {
     let mut link = connect(&p, false).await?;
     configure(&mut link, true).await?;
     let mut name = format!("data73_{:016x}", getrandom::u64().map_err(|_| "random")?);
@@ -184,8 +200,13 @@ async fn clipboard_query_and_export_replay() -> Check {
         let mut export = Plan::new(Action::Export, Some(t.clone()));
         export.mode = 1;
         export.path = Some(path.clone());
+        export.meter = meter::Meter::start(&export, 1);
         let n = execute(&p, &export).await?;
         written = true;
+        let status = export.meter.snapshot().ok_or("export progress")?;
+        if (status.step, status.total, status.rows) != (3, 3, n) {
+            return Err("export progress".into());
+        }
         if n != 1 {
             return Err("export count".into());
         }
@@ -205,8 +226,14 @@ async fn clipboard_query_and_export_replay() -> Check {
                 } else if mode == "file" {
                     let mut import = Plan::new(Action::Import, Some(t.clone()));
                     import.path = Some(path.clone());
+                    import.meter = meter::Meter::start(&import, 0);
                     if execute(&p, &import).await? != 1 {
                         return Err("import count".into());
+                    }
+                    let status = import.meter.snapshot().ok_or("import progress")?;
+                    let bytes = exported.len() as u64;
+                    if (status.input, status.rows) != (Some((bytes, bytes)), 1) {
+                        return Err("import progress".into());
                     }
                 } else if script::submit(&p, sql).await? != 1 {
                     return Err("paste count".into());

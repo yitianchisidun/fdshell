@@ -1075,7 +1075,7 @@ async fn string(
     }
     let current = String::from_utf8(value).map_err(|_| INVALID)?;
     if !write {
-        ReadLease::release(link);
+        ReadLease::release(p, link);
         return Ok(current);
     }
     if args["expected"].as_str() != Some(current.as_str()) {

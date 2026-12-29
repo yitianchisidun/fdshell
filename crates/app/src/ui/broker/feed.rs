@@ -621,7 +621,7 @@ impl Record {
 mod tests {
     use super::*;
     #[test]
-    fn message_scroll_tracks_arrivals_until_the_reader_scrolls_up() {
+    fn message_scroll_tracks_arrivals_until_the_reader_scrolls_up() -> Result<(), &'static str> {
         let ctx = egui::Context::default();
         crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
         theme::install(&ctx);
@@ -634,7 +634,7 @@ mod tests {
         for n in 0..5000 {
             history.push(msg(), n % 2 == 0);
         }
-        let render = |h: &mut History, frame: usize, wheel: f32| {
+        let render = |h: &mut History, frame: usize, wheel: f32| -> Result<f32, &'static str> {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -644,36 +644,38 @@ mod tests {
                 events: vec![egui::Event::PointerMoved(egui::pos2(150., 120.))],
                 ..Default::default()
             };
-            let mut offset = 0.;
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.input_mut(|i| i.smooth_scroll_delta.y = wheel);
                     h.list(ui, 340.);
-                    let id = ui.make_persistent_id(egui::Id::new("log"));
-                    offset = egui::scroll_area::State::load(ctx, id)
-                        .unwrap_or_default()
-                        .offset
-                        .y;
                 });
             });
-            offset
+            // Read the visible row after scrolling, independent of the panel's UI id.
+            let (seq, local) = h.position.anchor.ok_or("visible message")?;
+            let i = h
+                .layout
+                .indices
+                .binary_search_by_key(&seq, |&i| h.rows[i].seq)
+                .map_err(|_| "visible row")?;
+            Ok(h.layout.offsets[i] + local)
         };
-        let end = render(&mut history, 0, 0.);
+        let end = render(&mut history, 0, 0.)?;
         assert!(end > 500000.);
         history.push(msg(), false);
-        let easing = render(&mut history, 1, 0.);
+        let easing = render(&mut history, 1, 0.)?;
         assert!(easing < end && easing > end - 130., "{easing} {end}");
         let mut y = easing;
         for frame in 2..24 {
-            let next = render(&mut history, frame, 0.);
+            let next = render(&mut history, frame, 0.)?;
             assert!(next >= y && next <= end);
             y = next;
         }
-        let up = render(&mut history, 24, 90.);
+        let up = render(&mut history, 24, 90.)?;
         assert!(up < y);
         history.push(msg(), true);
-        let anchored = render(&mut history, 25, 0.);
+        let anchored = render(&mut history, 25, 0.)?;
         assert!((up - anchored - 127.).abs() < 4.);
+        Ok(())
     }
 
     #[test]

@@ -84,6 +84,54 @@ pub(crate) fn rail_color(ui: &Ui) -> Color32 {
 }
 // Keep placeholders local to their surface. A busy toolbar must not obscure the
 // last successful result, and a pending panel must not move adjacent controls.
+pub(super) fn progress_track(ui: &mut Ui, value: Option<f32>, color: egui::Color32, active: bool) {
+    let width = ui.available_width();
+    let (track, hit) = ui.allocate_exact_size(egui::vec2(width, 4.), egui::Sense::hover());
+    hit.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator);
+        info.value = value.map(|v| f64::from(v.clamp(0., 1.)) * 100.);
+        info
+    });
+    ui.painter().rect_filled(
+        track,
+        2.,
+        ui.visuals().widgets.noninteractive.bg_stroke.color,
+    );
+    let Some(value) = value else {
+        let span = width * 0.28;
+        let position = theme::phase(ui, track).map_or(0.5, |_| {
+            ui.input(|i| (1. - (i.time * std::f64::consts::PI).cos()) as f32 * 0.5)
+        });
+        let start = track.left() + (width - span) * position;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(egui::pos2(start, track.top()), egui::vec2(span, 4.)),
+            2.,
+            color,
+        );
+        return;
+    };
+    if value <= 0. || width <= 0. {
+        return;
+    }
+    let fill = egui::Rect::from_min_size(
+        track.min,
+        egui::vec2((width * value).max(3.).min(width), 4.),
+    );
+    ui.painter().rect_filled(fill, 2., color);
+    if active && let Some(t) = theme::phase(ui, track) {
+        let w = (fill.width() * 0.28).min(40.);
+        let pulse = egui::Rect::from_min_size(
+            fill.min + egui::vec2((fill.width() + w) * t - w, 0.),
+            egui::vec2(w, 4.),
+        );
+        ui.painter().rect_filled(
+            pulse.intersect(fill),
+            2.,
+            egui::Color32::from_white_alpha(120),
+        );
+    }
+}
+
 pub(super) fn progress_ring(ui: &Ui, center: egui::Pos2, radius: f32) {
     let rect = egui::Rect::from_center_size(center, vec2(radius * 2. + 3., radius * 2. + 3.));
     if !ui.is_rect_visible(rect) || ui.input(|i| i.viewport().minimized == Some(true)) {
@@ -816,12 +864,44 @@ pub(crate) fn secondary(ui: &mut Ui, text: &str) -> bool {
 pub(crate) fn danger(ui: &mut Ui, text: &str) -> bool {
     action(ui, text, Role::Danger).clicked()
 }
+/// All rows in a menu share one width. Keep distinguishing suffixes visible
+/// when a translation is wider than the default command column.
+#[derive(Clone, Copy)]
+pub(super) struct MenuWidth(f32);
+
+impl MenuWidth {
+    pub(super) fn fit(ui: &mut Ui, labels: &[&str]) -> Self {
+        let widest = labels
+            .iter()
+            .map(|label| {
+                ui.painter()
+                    .layout_no_wrap(
+                        (*label).into(),
+                        egui::FontId::proportional(13.5),
+                        ui.visuals().text_color(),
+                    )
+                    .size()
+                    .x
+            })
+            .fold(0., f32::max);
+        let width = (widest.ceil() + 48.)
+            .max(MENU_WIDTH)
+            .min((ui.ctx().content_rect().width() - 24.).max(1.));
+        ui.set_width(width);
+        Self(width)
+    }
+
+    pub(super) fn item(self, ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
+        ui.scope(|ui| {
+            ui.set_width(self.0);
+            styled_row(ui, icon, label, false, MENU_HEIGHT, RowStyle::Menu, "")
+        })
+        .inner
+    }
+}
+
 pub(super) fn menu_item(ui: &mut Ui, icon: &str, label: &str) -> egui::Response {
-    ui.scope(|ui| {
-        ui.set_width(MENU_WIDTH);
-        styled_row(ui, icon, label, false, MENU_HEIGHT, RowStyle::Menu, "")
-    })
-    .inner
+    MenuWidth(MENU_WIDTH).item(ui, icon, label)
 }
 pub(super) fn option(ui: &mut Ui, text: &str, choice: &mut bool) {
     let width = ui.available_width();

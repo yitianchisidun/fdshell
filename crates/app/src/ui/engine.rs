@@ -1001,7 +1001,7 @@ impl Workspace {
             }
         }
         if remove {
-            ui.colored_label(theme::colors(ui).danger, l("删除后无法恢复，请确认目标。"));
+            ui.colored_label(theme::colors(ui).failure, l("删除后无法恢复，请确认目标。"));
         }
         ui.add_space(6.);
         let mut cancel = false;

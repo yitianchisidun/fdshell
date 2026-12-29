@@ -88,7 +88,7 @@ impl Browser {
         let key = single_key(v);
         let lease = Lease {
             link: None,
-            profile: self.target.clone(),
+            profile: self.authenticated().clone(),
             probe: false,
         };
         self.totals.cancel();

@@ -258,20 +258,22 @@ impl Desktop {
             d.notice = Some(query::CONFLICT);
             return;
         }
+        let login = base.authenticated().clone();
         target.database = database;
+        let handoff = w
+            .alternate
+            .get_mut(&key)
+            .and_then(|previous| crate::catalog::directory::Handoff::editor(&target, previous));
+        d.db_lookup = None;
+        d.db_request = false;
         w.pending_tasks.insert(key);
         d.switching = Some(crate::task::Task::start(
             &self.runtime,
             ctx,
             crate::catalog::CLOSED,
             async move {
-                let pass = target.password()?;
-                let crate::adapter::Report::Catalog(b) =
-                    crate::adapter::run(&target, &pass, false, String::new()).await?
-                else {
-                    return Err(query::CONFLICT);
-                };
-                Ok(b)
+                let pass = login.password()?;
+                crate::adapter::open_using(&target, &pass, true, handoff).await
             },
         ));
     }
@@ -471,7 +473,7 @@ impl Desktop {
         let protected = p.protect;
         let base = self.databases.get_mut(&p.id);
         let base_name = base.as_ref().map(|b| b.target().database.clone());
-        let b = self.queries.alternate.get_mut(&key).or(base);
+        let mut b = self.queries.alternate.get_mut(&key).or(base);
         let scoped = b.as_ref().map_or_else(|| p.clone(), |b| b.target().clone());
         let p = &scoped;
         let ready = b
@@ -503,7 +505,9 @@ impl Desktop {
             })
             .inner;
         if std::mem::take(&mut d.db_request) {
-            let scope = p.clone();
+            let scope = b
+                .as_ref()
+                .map_or_else(|| p.clone(), |b| b.authenticated().clone());
             let term = d.db_search.trim().to_owned();
             d.db_lookup = Some(crate::task::Task::start(
                 &self.runtime,
@@ -512,7 +516,7 @@ impl Desktop {
                 async move {
                     tokio::time::sleep(std::time::Duration::from_millis(160)).await;
                     tokio::time::timeout(
-                        std::time::Duration::from_secs(10),
+                        crate::catalog::metadata_timeout(&scope, 15),
                         crate::catalog::directory::matching_names(scope, term),
                     )
                     .await
@@ -585,7 +589,7 @@ impl Desktop {
                 }
             } else if !d.doc.matches(p) {
                 d.error = Some(query::CONFLICT);
-            } else if let Some(b) = b
+            } else if let Some(b) = b.as_deref_mut()
                 && ready
                 && !d.busy
             {
@@ -718,7 +722,9 @@ impl Desktop {
                 });
             });
             if submit {
-                let scope = p.clone();
+                let scope = b
+                    .as_ref()
+                    .map_or_else(|| p.clone(), |b| b.authenticated().clone());
                 let sql = d.statement.clone();
                 d.risk = None;
                 d.busy = true;
@@ -1402,6 +1408,8 @@ pub(super) mod tests {
         let mut p = Profile::new("mysql");
         p.database = "alpha".into();
         let page = crate::catalog::directory::Page {
+            handoff: None,
+            login: None,
             rows: vec![("beta".into(), String::new(), String::new())],
             index: 0,
             more: false,

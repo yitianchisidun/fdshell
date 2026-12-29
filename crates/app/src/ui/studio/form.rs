@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::{self, theme::Caption as _};
 use egui::{Align, Layout};
+mod progress;
 fn input(ui: &mut Ui, v: &mut String, title: &str) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let width = [
@@ -45,13 +46,16 @@ fn input(ui: &mut Ui, v: &mut String, title: &str) {
     }
 }
 impl Dialog {
-    fn poll_form(&mut self) {
+    fn poll_form(&mut self, ctx: &Context) {
         if let Some(result) = self.transfer.review.as_mut().and_then(Task::poll) {
             self.transfer.review = None;
             self.transfer.confirm.clear();
             match result {
                 Ok(mapping) => self.plan.mapping = Some(mapping),
-                Err(e) => self.error = Some(e),
+                Err(e) => {
+                    feedback::post(ctx, feedback::Tone::Failure, "检查失败");
+                    self.error = Some(e);
+                }
             }
         }
         if let Some(res) = self.settings.as_mut().and_then(Task::poll) {
@@ -86,15 +90,11 @@ impl Dialog {
         }
     }
     pub(super) fn show(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
-        self.poll_form();
+        self.poll_form(ctx);
         let mut run = false;
         let mut cancel = false;
         let op = self.plan.op;
-        let title = if op == Action::CreateSchema && self.p.driver == "dm" {
-            "新建模式"
-        } else {
-            op.title()
-        };
+        let title = op.title();
         let reviewing = self.transfer.review.is_some();
         let preflight = op == Action::Migrate && self.plan.mapping.is_none();
         let busy = reviewing
@@ -109,6 +109,10 @@ impl Dialog {
             ui.set_width((ctx.content_rect().width() - 64.).clamp(245., limit));
             ui.spacing_mut().item_spacing = vec2(8., 8.);
             let mut switching = false;
+            if busy && (self.work.is_some() || reviewing) && let Some(status) = self.plan.meter.snapshot() {
+                cancel = progress::show(ui, &self.p, &self.plan, &status, reviewing);
+                return;
+            }
             if op.sync() {
                 ui.horizontal(|ui| {
                     ui::glyph(
@@ -177,23 +181,14 @@ impl Dialog {
                 });
                 return;
             }
-            if busy && op.sync() && (reviewing || self.work.is_some()) {
-                ui::progress_line(ui, ui.available_rect_before_wrap());
-                ui.disable();
-            } else if busy {
-                ui::progress_line(ui, ui.available_rect_before_wrap());
-                ui.horizontal(|ui| {
-                    ui::inline_loading(ui);
-                    ui.label(l(if self.work.is_some() {
-                        "执行中"
-                    } else {
-                        "加载中"
-                    }));
-                });
-                if self.picker.is_none() && (self.work.is_none() || op == Action::Export) {
-                    cancel = ui::secondary(ui, l("取消"));
+            if busy {
+                if self.picker.is_some() {
+                    // Keep the export form in place behind the native file picker.
+                    ui.disable();
+                } else {
+                    cancel = progress::waiting(ui, self.work.is_some());
+                    return;
                 }
-                return;
             }
             let file = op.transfer();
             let ddl = !file;
@@ -218,9 +213,9 @@ impl Dialog {
                     }
                     {
                         match op {
-                            Action::CreateSchema => input(ui, &mut self.plan.name, if self.p.driver=="dm" {"模式名称"} else {"架构名称"}),
+                            Action::CreateSchema => input(ui, &mut self.plan.name, "模式名称"),
                             Action::RenameSchema => {
-                                ui.label(format!("{}   {}",l("架构名称"),self.plan.schema));
+                                ui.label(format!("{}   {}",l("模式名称"),self.plan.schema));
                                 input(ui,&mut self.plan.name,"新名称");
                             }
                             Action::RenameSpace => {
@@ -385,6 +380,16 @@ impl Dialog {
             return self.transfer.cancel_source();
         }
         if cancel {
+            if self.work.is_some() && op == Action::Export {
+                if !self.plan.meter.cancel() {
+                    return true;
+                }
+                feedback::post(ctx, feedback::Tone::Warning, "已取消");
+            } else if reviewing {
+                self.transfer.review = None;
+                feedback::post(ctx, feedback::Tone::Warning, "已取消");
+                return true;
+            }
             return false;
         }
         if run {
@@ -420,7 +425,7 @@ impl Dialog {
                 self.error = Some("连接配置已变化。");
                 return true;
             }
-            let p = self.p.clone();
+            let p = app.sql_session(&self.p);
             self.plan.progress = Default::default();
             let mut plan = self.plan.clone();
             plan.tables = self
@@ -465,8 +470,14 @@ impl Dialog {
                     return true;
                 }
             }
+            // Resolve the destination independently, only after validating both profiles.
+            if let Some(dst) = plan.destination.as_mut() {
+                *dst = app.sql_session(dst);
+            }
             self.error = None;
             self.confirm.clear();
+            self.plan.meter = manage::meter::Meter::start(&plan, plan.tables.len());
+            plan.meter = self.plan.meter.clone();
             if preflight {
                 self.transfer.confirm.clear();
                 self.transfer.review = Some(Task::start(

@@ -200,3 +200,58 @@ fn reconnect_skips_repeat_and_unrelated_popups() -> std::io::Result<()> {
     assert!(s.status() == Status::Closed);
     Ok(())
 }
+
+#[test]
+fn first_use_requires_an_explicit_host_choice() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::ui::ops_lab::{click, frame, scene};
+    use crate::ui::test_frame::Capture;
+    let key = format!("SHA256:{}", "x".repeat(43));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let root = std::env::var_os("FDSHELL_TRUST_PATH").map(std::path::PathBuf::from);
+    for (n, enabled, button, wanted) in [
+        (0, true, "信任并连接", Some(true)),
+        (1, true, "取消", Some(false)),
+        (2, false, "信任并连接", None),
+    ] {
+        let ctx = scene();
+        ctx.set_theme(if n == 1 {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        });
+        let mut capture = root.as_ref().map(|_| Capture::new(&rt, &ctx)).transpose()?;
+        let answer = std::cell::Cell::new(None);
+        let mut paint = |ui: &mut Ui| {
+            ui.set_width(if n == 1 { 310. } else { 460. });
+            ui.spacing_mut().item_spacing.y = 10.;
+            ui.monospace("fixture@127.0.0.1:2222");
+            if let Some(choice) = host_prompt(ui, &key, enabled) {
+                answer.set(Some(choice));
+            }
+        };
+        for i in 0..3 {
+            let events = if i == 2 {
+                vec![Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            } else {
+                vec![]
+            };
+            let out = frame(&ctx, events, &mut paint);
+            assert!(answer.get().is_none());
+            if let (Some(cap), Some(root)) = (&mut capture, &root) {
+                let path = root.join(format!("trust-{n}.png"));
+                cap.push(&ctx, &out, (i == 2).then_some(path.as_path()))?;
+            }
+        }
+        click(&ctx, l(button), &mut paint)?;
+        assert_eq!(answer.get(), wanted);
+    }
+    Ok(())
+}

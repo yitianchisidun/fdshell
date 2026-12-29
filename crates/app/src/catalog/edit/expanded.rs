@@ -48,7 +48,7 @@ impl Browser {
         let excluded = v.excluded[c];
         let writable = !self.target.protect && !v.pk.is_empty() && !excluded && v.table.base;
         let partial = original.is_none() && old.as_ref().is_some_and(|s| s.chars().count() > 256);
-        let p = self.target.clone();
+        let p = self.authenticated().clone();
         let mut sql = None;
         if !v.pk.is_empty() && (partial || excluded) {
             let dm = p.driver == "dm";
@@ -101,7 +101,7 @@ impl Browser {
             };
             tokio::time::timeout(TIME, async move {
                 let pass = p.password()?;
-                let mut link = crate::adapter::sql_link(&p, &pass).await?;
+                let mut link = crate::adapter::resume_catalog(&p, &pass).await?;
                 macro_rules! read {
                     ($db:expr) => {{
                         let mut q = sqlx::query_scalar::<_, Option<String>>(AssertSqlSafe(query));

@@ -112,7 +112,6 @@ pub(crate) struct Reply {
 mod embedded;
 
 pub(crate) fn verified_bridge() -> io::Result<(std::path::PathBuf, fs::File)> {
-    use std::io::Read;
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let hash = HASH.get_or_init(|| {
         use base64::Engine as _;
@@ -122,23 +121,34 @@ pub(crate) fn verified_bridge() -> io::Result<(std::path::PathBuf, fs::File)> {
         std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
             .join("fdshell")
             .join("protocols");
-    fs::create_dir_all(&dir)?;
+    verified_in(&dir, hash)
+}
+
+fn verified_in(dir: &std::path::Path, hash: &str) -> io::Result<(std::path::PathBuf, fs::File)> {
+    use std::io::Read;
     let path = dir.join(format!("queue-{hash}.exe"));
-    if !path.exists() {
-        let tmp = dir.join(format!(
-            "queue-{}-{:?}.tmp",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let mut file = fs::File::create_new(&tmp)?;
-        #[cfg(windows)]
-        let written = embedded::write(&mut file);
-        #[cfg(not(windows))]
-        let written = std::io::Write::write_all(&mut file, BRIDGE);
-        drop(file);
-        if written.is_err() || fs::rename(&tmp, &path).is_err() {
-            let _ = fs::remove_file(tmp);
-            written?;
+    if !path.try_exists()? {
+        // All callers (terminal, installer, DM runtime and queue workers) share
+        // the first extraction. Never replace a peer's image while it opens it.
+        static FIRST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _first = FIRST.lock().unwrap_or_else(|e| e.into_inner());
+        if !path.try_exists()? {
+            fs::create_dir_all(dir)?;
+            let nonce = getrandom::u64().map_err(|_| io::ErrorKind::Other)?;
+            let tmp = dir.join(format!("queue-{nonce:016x}.tmp"));
+            let mut file = fs::File::create_new(&tmp)?;
+            #[cfg(windows)]
+            let written = embedded::write(&mut file);
+            #[cfg(not(windows))]
+            let written = std::io::Write::write_all(&mut file, BRIDGE);
+            drop(file);
+            if let Err(error) = written.and_then(|()| publish_image(&tmp, &path)) {
+                let _ = fs::remove_file(&tmp);
+                if !path.try_exists()? {
+                    return Err(error);
+                }
+                // An independent instance may have won. Verify its file below.
+            }
         }
     }
     let mut options = fs::OpenOptions::new();
@@ -164,6 +174,21 @@ pub(crate) fn verified_bridge() -> io::Result<(std::path::PathBuf, fs::File)> {
     Ok((path, file))
 }
 
+#[cfg(windows)]
+fn publish_image(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+    winsafe::MoveFile(
+        from.to_str().ok_or(io::ErrorKind::InvalidInput)?,
+        to.to_str().ok_or(io::ErrorKind::InvalidInput)?,
+    )
+    .map_err(|_| io::Error::other("Unable to publish the bundled helper"))
+}
+
+#[cfg(not(windows))]
+fn publish_image(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+    fs::hard_link(from, to)?;
+    fs::remove_file(from)
+}
+
 pub(crate) fn launch(tty: bool) -> io::Result<tokio::process::Child> {
     let (path, _guard) = verified_bridge()?;
     let mut cmd = tokio::process::Command::new(path);
@@ -179,16 +204,21 @@ pub(crate) fn launch(tty: bool) -> io::Result<tokio::process::Child> {
         .spawn()
 }
 
+pub(crate) async fn start_exchange(data: Zeroizing<Vec<u8>>) -> io::Result<tokio::process::Child> {
+    let mut child = tokio::task::spawn_blocking(|| launch(false)).await??;
+    let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    input.write_all(&data).await?;
+    drop(input);
+    Ok(child)
+}
+
 pub(crate) async fn exchange(data: Zeroizing<Vec<u8>>) -> io::Result<Reply> {
     exchange_as(data).await
 }
 pub(crate) async fn exchange_as<T: serde::de::DeserializeOwned>(
     data: Zeroizing<Vec<u8>>,
 ) -> io::Result<T> {
-    let mut child = tokio::task::spawn_blocking(|| launch(false)).await??;
-    let mut input = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
-    input.write_all(&data).await?;
-    drop(input);
+    let mut child = start_exchange(data).await?;
     let mut bytes = Zeroizing::new(Vec::new());
     child
         .stdout

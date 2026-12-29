@@ -242,6 +242,7 @@ pub(crate) enum Tab {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum CloseTarget {
+    Group,
     Window,
     Refresh(u64),
     Tab(Tab),
@@ -250,6 +251,7 @@ pub(super) enum CloseTarget {
 #[derive(Default)]
 pub(crate) struct Tabs {
     pub(super) pending: Option<CloseTarget>,
+    group: batch::Batch,
     opened: Vec<Tab>,
     strip: Vec<Tab>,
     captions: Vec<Caption>,
@@ -285,6 +287,9 @@ impl Tabs {
         self.filtered = None;
     }
     fn changed(&mut self) {
+        self.group
+            .folded
+            .retain(|(parent, child)| self.opened.contains(parent) && self.opened.contains(child));
         self.strip_limit = 0;
         self.captions.clear();
         self.invalidate_filter();
@@ -315,6 +320,12 @@ impl Tabs {
         self.opened.get(i).or_else(|| self.opened.last()).copied()
     }
     fn visible(&mut self, limit: usize, active: Option<Tab>) -> Vec<Tab> {
+        if active.is_some_and(|t| self.group.folded.iter().any(|(parent, _)| *parent == t)) {
+            self.group
+                .folded
+                .retain(|(parent, _)| Some(*parent) != active);
+            self.strip_limit = 0;
+        }
         if limit == 0 {
             return Vec::new();
         }
@@ -340,7 +351,9 @@ impl Tabs {
             .iter()
             .copied()
             .filter(|t| {
-                Some(*t) == active || !matches!(t, Tab::Connection(id) if parents.contains(id))
+                Some(*t) == active
+                    || !(matches!(t, Tab::Connection(id) if parents.contains(id))
+                        || self.group.folded.iter().any(|(parent, _)| parent == t))
             })
             .collect();
         // Only scroll enough to expose the requested tab. Keep neighbouring hit targets still.
@@ -837,6 +850,7 @@ impl Desktop {
     pub(super) fn tabs(&mut self, ui: &mut Ui) {
         let active = self.selected_tab();
         let mut another = None;
+        let mut command = None;
         let glass = super::theme::glass::enabled(ui.ctx());
         ui.spacing_mut().item_spacing.x = 0.;
         if self.shell.tabs.opened.is_empty() {
@@ -943,7 +957,10 @@ impl Desktop {
                         super::theme::focus(ui, face, super::theme::choice_radius(face));
                     }
                     if !glass {
-                        super::theme::tab_marker(ui, strip, marker, r);
+                        // A removed tab has no surface under its old marker. Start at
+                        // the new selection when the strip changes length, preserving
+                        // travel between tabs within an unchanged layout.
+                        super::theme::tab_marker(ui, strip, marker.with(visible.len()), r);
                     }
                 } else if !ui.input(|i| i.pointer.primary_down()) {
                     super::theme::surface(ui, face, &body, Some(&exit), false, super::theme::choice_radius(face));
@@ -969,7 +986,7 @@ impl Desktop {
                 let text = if matches!(tab,Tab::Table(id,n) if self.databases.get(&id).is_some_and(|b|b.dirty_slot(n))) {
                     text.color(ui.visuals().warn_fg_color)
                 } else if selected && glass && env.is_none() {
-                    text.color(super::theme::colors(ui).primary)
+                    text.color(super::theme::colors(ui).focus)
                 } else if let Some(e) = env {
                     text.color(super::connect::env_color(ui, e))
                 } else if glass {
@@ -1000,36 +1017,7 @@ impl Desktop {
                 exit.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, l("关闭标签"))
                 });
-                if let Tab::Table(id, slot) = tab
-                    && let Some(table) = self.databases.get(&id).and_then(|b| b.table(slot))
-                {
-                    body.context_menu(|ui| {
-                        if super::menu_item(ui, "new-query", l("新建查询")).clicked() {
-                            another = Some((id, Some(table.clone())));
-                            ui.close();
-                        }
-                    });
-                }
-                if let Tab::Query(key) = tab
-                    && let Some(d) = self.queries.open.get(&key)
-                {
-                    body.context_menu(|ui| {
-                        if super::menu_item(ui, "new-query", l("另开查询")).clicked() {
-                            let table =
-                                d.doc
-                                    .source
-                                    .as_ref()
-                                    .map(|(schema, name)| crate::catalog::Table {
-                                        schema: schema.clone(),
-                                        name: name.clone(),
-                                        base: true,
-                                        comment: String::new(),
-                                    });
-                            another = Some((d.doc.owner, table));
-                            ui.close();
-                        }
-                    });
-                }
+                body.clone().union(exit.clone()).context_menu(|ui|self.tab_commands(ui,tab,&mut command,&mut another));
                 doc_rows.push((face, body.clone()));
                 if body.middle_clicked() || exit.clicked() || exit.middle_clicked() {
                     close = Some(tab);
@@ -1052,7 +1040,9 @@ impl Desktop {
             self.new_query(id, table.as_ref(), true);
             return;
         }
-        if let Some(t) = close {
+        if let Some((tab, scope)) = command {
+            self.request_group(ui.ctx(), tab, scope);
+        } else if let Some(t) = close {
             self.request_close(ui.ctx(), t);
         } else if let Some(tab) = choose {
             self.choose_tab(ui.ctx(), tab);
@@ -1123,6 +1113,7 @@ impl Desktop {
             return;
         };
         let (title, button, tab) = match target {
+            CloseTarget::Group => ("关闭多个标签？", "关闭标签", None),
             CloseTarget::Window => ("断开所有连接并退出？", "断开并退出", None),
             CloseTarget::Refresh(id) => ("断开并重新连接？", "刷新连接", Some(Tab::Connection(id))),
             CloseTarget::Tab(t @ Tab::Table(..)) => ("放弃表格修改？", "放弃并关闭", Some(t)),
@@ -1148,15 +1139,33 @@ impl Desktop {
                 });
             }
             ui.label(
-                RichText::new(l(if tab.is_none() {
-                    "所有会话将结束，未保存的数据可能丢失。"
-                } else if matches!(tab, Some(Tab::Table(..))) {
-                    "此表的未保存修改将丢失。"
-                } else {
-                    "当前会话将结束，未保存的数据可能丢失。"
-                }))
+                RichText::new(l(
+                    if target == CloseTarget::Group && !self.shell.tabs.group.drafts.is_empty() {
+                        "将断开对应会话。默认保留未保存的标签，执行中的操作不会中断。"
+                    } else if target == CloseTarget::Group {
+                        "关闭标签并断开对应会话。未保存或正在处理的标签会保留。"
+                    } else if tab.is_none() {
+                        "所有会话将结束，未保存的数据可能丢失。"
+                    } else if matches!(tab, Some(Tab::Table(..))) {
+                        "此表的未保存修改将丢失。"
+                    } else {
+                        "当前会话将结束，未保存的数据可能丢失。"
+                    },
+                ))
                 .weak(),
             );
+            if target == CloseTarget::Group && !self.shell.tabs.group.drafts.is_empty() {
+                let count = self.shell.tabs.group.drafts.len();
+                let label = format!("{} ({count})", l("同时放弃这些标签的修改"));
+                super::theme::checkbox(ui, &mut self.shell.tabs.group.discard, &label);
+                egui::ScrollArea::vertical().max_height(96.).show(ui, |ui| {
+                    for &t in &self.shell.tabs.opened {
+                        if self.shell.tabs.group.drafts.contains(&t) {
+                            ui.add(egui::Label::new(self.label_for(t).1).truncate());
+                        }
+                    }
+                });
+            }
             ui.add_space(4.);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 confirm = super::danger(ui, l(button));
@@ -1164,6 +1173,9 @@ impl Desktop {
             });
         });
         if cancel || response.should_close() {
+            if target == CloseTarget::Group {
+                self.cancel_group();
+            }
             self.shell.tabs.pending = None;
         } else if confirm {
             self.approve_disconnect(ctx, target);
@@ -1178,6 +1190,7 @@ impl Desktop {
             return;
         }
         match target {
+            CloseTarget::Group => self.close_group(ctx),
             CloseTarget::Refresh(id) => self.refresh_connection(ctx, id, true),
             CloseTarget::Tab(t) => self.close_now(ctx, t),
             CloseTarget::Window => {
@@ -1207,6 +1220,9 @@ impl Desktop {
         }
     }
     fn close_now(&mut self, ctx: &egui::Context, t: Tab) {
+        self.remove_tab(ctx, t, true, false)
+    }
+    fn remove_tab(&mut self, ctx: &egui::Context, t: Tab, focus: bool, discard: bool) {
         if !self.shell.tabs.opened.contains(&t) {
             return;
         }
@@ -1226,7 +1242,7 @@ impl Desktop {
             {
                 return;
             }
-            if self.queries.open.get(&key).is_some_and(|d| d.dirty()) {
+            if !discard && self.queries.open.get(&key).is_some_and(|d| d.dirty()) {
                 self.queries.closing = Some(key);
                 return;
             }
@@ -1239,7 +1255,7 @@ impl Desktop {
             }
         }
         if let Tab::Key(id, n) = t {
-            if self.key_snapshot((id, n)).is_some_and(|k| k.edit.is_some()) {
+            if !discard && self.key_snapshot((id, n)).is_some_and(|k| k.edit.is_some()) {
                 self.key_tabs.closing = Some((id, n));
                 return;
             }
@@ -1273,6 +1289,9 @@ impl Desktop {
             self.select(None);
             self.active_console = console;
             self.queries.active = query;
+        }
+        if !focus {
+            return;
         }
         if active == Some(t)
             || matches!((active,t),(Some(Tab::Table(id,_) | Tab::Key(id,_)),Tab::Connection(db)) if db==id)
@@ -1315,6 +1334,7 @@ fn tab_regions(r: egui::Rect) -> (egui::Rect, egui::Rect) {
     close.min.x = title.max.x;
     (title, close)
 }
+mod batch;
 mod picker;
 
 #[cfg(test)]

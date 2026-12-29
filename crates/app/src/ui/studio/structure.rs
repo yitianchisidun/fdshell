@@ -161,7 +161,7 @@ impl Sheet {
         self.filter.clear();
         self.discard = false;
         if let Some(t) = self.initial.table.clone() {
-            let p = self.form.p.clone();
+            let p = app.sql_session(&self.form.p);
             self.loading = Some(Task::start(
                 &app.runtime,
                 ctx,
@@ -467,7 +467,7 @@ impl Sheet {
                         ui.add(crate::ui::theme::entry(
                             crate::ui::theme::line_edit(&mut a.schema)
                                 .desired_width(95.)
-                                .hint_text("架构"),
+                                .hint_text("模式"),
                         ));
                     }
                     ui.add(crate::ui::theme::entry(
@@ -882,7 +882,7 @@ fn object(ui: &mut Ui, name: &mut String, change: usize, e: &mut schema::Extra, 
         if change == 7 {
             theme::checkbox(ui, &mut e.unique, "唯一索引");
         } else {
-            input(ui, "引用表 · 可含架构", &mut e.reference);
+            input(ui, "引用表 · 可含模式", &mut e.reference);
             input(ui, "引用字段", &mut e.remote);
             let rules = if driver == "dm" {
                 schema::DM_RULES
@@ -907,7 +907,7 @@ fn column(ui: &mut Ui, c: &mut Column, driver: &str, only_type: bool, filter: &m
             ui.caption("选项 · 每行一个");
             crate::ui::form_lines(ui, TextEdit::multiline(&mut c.args), 3);
         }
-        "自定义类型" => input(ui, "类型名 · 可含架构", &mut c.args),
+        "自定义类型" => input(ui, "类型名 · 可含模式", &mut c.args),
         _ => {
             if let Some(rule) = schema::parameters(driver, ty) {
                 ui.caption(rule.title);

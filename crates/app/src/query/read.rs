@@ -392,7 +392,7 @@ pub(crate) fn warning(text: &str) -> Option<&'static str> {
     for st in clean.split(';').filter(|s| !s.trim().is_empty()) {
         let mut w = st.split_whitespace();
         match (w.next()?, w.next()) {
-            ("DROP", Some("DATABASE" | "SCHEMA")) => return Some("此命令可能删除整个数据库或架构"),
+            ("DROP", Some("DATABASE" | "SCHEMA")) => return Some("此命令可能删除整个数据库或模式"),
             ("DROP", Some("TABLE")) => return Some("此命令可能删除表结构和全部数据"),
             ("TRUNCATE", _) => return Some("此命令可能清空整张表"),
             ("DELETE", _) if !st.split_whitespace().any(|v| v == "WHERE") => {
@@ -420,7 +420,7 @@ mod tests {
         );
         assert_eq!(
             warning("drop database app"),
-            Some("此命令可能删除整个数据库或架构")
+            Some("此命令可能删除整个数据库或模式")
         );
         assert_eq!(warning("SELECT 1;"), None);
         assert_eq!(

@@ -173,7 +173,7 @@ impl Workspace {
                 egui::Rect::from_min_size(ui.cursor().min, vec2(w, ui.available_height()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(box_rect), |ui| {
                 egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(8, 0))
+                    .inner_margin(egui::Margin::symmetric(panes::SIDE_PAD, 0))
                     .show(ui, |ui| self.subscriptions(ui, p, narrow));
             });
             if narrow {
@@ -192,13 +192,13 @@ impl Workspace {
             );
             let mut area = box_rect;
             area.min.x = box_rect.right() + 10.;
-            area.max.x = rect.right() - 10.;
+            area.max.x = rect.right() - f32::from(panes::FEED_PAD);
             ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
                 self.console(ui, p, s.v5, rt)
             });
         } else {
             egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(8, 0))
+                .inner_margin(egui::Margin::symmetric(panes::FEED_PAD, 0))
                 .show(ui, |ui| self.console(ui, p, s.v5, rt));
         }
     }
@@ -296,7 +296,7 @@ impl Workspace {
                     self.send(subscribe, p);
                 }
                 if !self.filter.is_empty() && !valid {
-                    ui.colored_label(theme::colors(ui).danger, l("过滤器无效"));
+                    ui.colored_label(theme::colors(ui).failure, l("过滤器无效"));
                 }
             },
         );
@@ -304,50 +304,55 @@ impl Workspace {
         let mut choice = None;
         let available = !self.link.loading() && self.pending.is_none() && self.restore.is_empty();
         let selected = self.selected_listener();
-        ScrollArea::vertical()
-            .id_salt("subs")
-            .max_height(ui.available_height() * 0.42)
-            .show(ui, |ui| {
-                for (f, q) in &self.subs {
-                    let local_remove = self.can_forget_locally(p, f);
-                    ui.push_id(f, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 3.;
-                            ui.allocate_ui_with_layout(
-                                vec2((ui.available_width() - 62.).max(60.), 30.),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    if styled_row(
-                                        ui,
-                                        "mqtt-sub",
-                                        f,
-                                        selected == Some(f.as_str()),
-                                        30.,
-                                        RowStyle::Label,
-                                        &format!("Q{q}"),
+        theme::edge_scroll(ui, f32::from(panes::SIDE_PAD), |ui, width| {
+            ScrollArea::vertical()
+                .id_salt("subs")
+                .auto_shrink([false, true])
+                .max_height(ui.available_height() * 0.42)
+                .show(ui, |ui| {
+                    ui.set_width(width);
+                    for (f, q) in &self.subs {
+                        let local_remove = self.can_forget_locally(p, f);
+                        ui.push_id(f, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.;
+                                ui.allocate_ui_with_layout(
+                                    vec2((ui.available_width() - 62.).max(60.), 30.),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        if styled_row(
+                                            ui,
+                                            "mqtt-sub",
+                                            f,
+                                            selected == Some(f.as_str()),
+                                            30.,
+                                            RowStyle::Label,
+                                            &format!("Q{q}"),
+                                        )
+                                        .on_hover_text(f)
+                                        .clicked()
+                                        {
+                                            choice = Some((f.clone(), *q));
+                                        }
+                                    },
+                                );
+                                if self.listener(ui, p, f) {
+                                    changed = Some((f.clone(), false));
+                                }
+                                if ui
+                                    .add_enabled_ui(
+                                        available && (self.ready || local_remove),
+                                        |ui| icon(ui, "dismiss", "移除订阅"),
                                     )
-                                    .on_hover_text(f)
-                                    .clicked()
-                                    {
-                                        choice = Some((f.clone(), *q));
-                                    }
-                                },
-                            );
-                            if self.listener(ui, p, f) {
-                                changed = Some((f.clone(), false));
-                            }
-                            if ui
-                                .add_enabled_ui(available && (self.ready || local_remove), |ui| {
-                                    icon(ui, "dismiss", "移除订阅")
-                                })
-                                .inner
-                            {
-                                changed = Some((f.clone(), true));
-                            }
-                        })
-                    });
-                }
-            });
+                                    .inner
+                                {
+                                    changed = Some((f.clone(), true));
+                                }
+                            })
+                        });
+                    }
+                })
+        });
         if let Some((f, remove)) = changed {
             self.change_listener(p, f, remove);
         }
@@ -520,7 +525,7 @@ impl Workspace {
             .scope_builder(
                 egui::UiBuilder::new().id_salt("mqtt-list").max_rect(area),
                 |ui| {
-                    ui.shrink_clip_rect(area);
+                    ui.shrink_clip_rect(area.with_max_x(area.right() + f32::from(panes::FEED_PAD)));
                     h.list(ui, area.height().max(1.))
                 },
             )
@@ -658,7 +663,7 @@ impl Workspace {
                 .truncate(),
             );
         } else if !d.topic.is_empty() && !mqtt::topic(&d.topic, false) {
-            ui.colored_label(theme::colors(ui).danger, l("发布主题不能含通配符"));
+            ui.colored_label(theme::colors(ui).failure, l("发布主题不能含通配符"));
         }
         ScrollArea::vertical()
             .id_salt("compose")
@@ -808,63 +813,64 @@ impl History {
                 - height * 0.5)
                 .clamp(0., bottom);
         }
-        let output = ScrollArea::vertical()
-            .id_salt("log")
-            .vertical_scroll_offset(target)
-            .max_height(height)
-            .auto_shrink([false, false])
-            .show_viewport(ui, |ui, viewport| {
-                ui.set_min_height(content);
-                let start = offsets
-                    .partition_point(|y| *y <= viewport.top())
-                    .saturating_sub(1)
-                    .min(indices.len());
-                let end = offsets
-                    .partition_point(|y| *y < viewport.bottom())
-                    .min(indices.len());
-                ui.add_space(offsets[start]);
-                ui.skip_ahead_auto_ids(start);
-                for &i in &indices[start..end] {
-                    let r = &self.rows[i];
-                    let m = &r.msg;
-                    let selected = self.selected == Some(r.seq) || previous_menu == Some(r.seq);
-                    let (hit, _) = r.row(
-                        ui,
-                        selected,
-                        &metrics,
-                        self.find.as_deref().filter(|f| f.record == r.seq),
-                    );
-                    if hit.secondary_clicked() || previous_menu == Some(r.seq) {
-                        hit.context_menu(|ui| {
-                            if r.menu(ui) {
-                                remove = Some(r.seq);
+        let mut offset = target;
+        theme::edge_scroll(ui, f32::from(panes::FEED_PAD), |ui, width| {
+            let output = ScrollArea::vertical()
+                .id_salt("log")
+                .vertical_scroll_offset(target)
+                .max_height(height)
+                .auto_shrink([false, false])
+                .show_viewport(ui, |ui, viewport| {
+                    ui.set_width(width);
+                    ui.set_min_height(content);
+                    let start = offsets
+                        .partition_point(|y| *y <= viewport.top())
+                        .saturating_sub(1)
+                        .min(indices.len());
+                    let end = offsets
+                        .partition_point(|y| *y < viewport.bottom())
+                        .min(indices.len());
+                    ui.add_space(offsets[start]);
+                    ui.skip_ahead_auto_ids(start);
+                    for &i in &indices[start..end] {
+                        let r = &self.rows[i];
+                        let m = &r.msg;
+                        let selected = self.selected == Some(r.seq) || previous_menu == Some(r.seq);
+                        let (hit, _) = r.row(
+                            ui,
+                            selected,
+                            &metrics,
+                            self.find.as_deref().filter(|f| f.record == r.seq),
+                        );
+                        if hit.secondary_clicked() || previous_menu == Some(r.seq) {
+                            hit.context_menu(|ui| {
+                                if r.menu(ui) {
+                                    remove = Some(r.seq);
+                                }
+                            });
+                            if hit.context_menu_opened() {
+                                self.menu_row = Some(r.seq);
                             }
-                        });
-                        if hit.context_menu_opened() {
-                            self.menu_row = Some(r.seq);
+                        } else if hit.clicked() {
+                            select = Some((
+                                r.seq,
+                                if !r.preview.binary && std::str::from_utf8(&m.body).is_ok() {
+                                    1
+                                } else {
+                                    3
+                                },
+                            ));
                         }
-                    } else if hit.clicked() {
-                        select = Some((
-                            r.seq,
-                            if !r.preview.binary && std::str::from_utf8(&m.body).is_ok() {
-                                1
-                            } else {
-                                3
-                            },
-                        ));
                     }
-                }
-                if indices.is_empty() {
-                    ui.centered_and_justified(|ui| ui.weak(l("暂无消息")));
-                }
-            });
-        self.position.track(
-            &self.rows,
-            &self.layout,
-            output.state.offset.y,
-            target,
-            bottom,
-        );
+                    if indices.is_empty() {
+                        ui.centered_and_justified(|ui| ui.weak(l("暂无消息")));
+                    }
+                });
+            offset = output.state.offset.y;
+            output
+        });
+        self.position
+            .track(&self.rows, &self.layout, offset, target, bottom);
         if let Some(seq) = remove {
             self.remove_local(seq);
             ui.ctx().request_repaint();

@@ -1,4 +1,4 @@
-//! Keep a same-directory rollback copy before MSI replaces a per-user executable.
+//! Stage package-owned files in their own directory for transactional replacement.
 //! Never follow a file junction, overwrite a backup or remove a directory tree.
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
@@ -73,13 +73,14 @@ fn run() -> io::Result<()> {
         let backup = directory.join(format!(".{old}-{id}.rollback"));
         transfer(&target, &backup, action, true)?;
     }
-    // Only stage files the engine will actually recreate. /fs touches links alone.
+    // A major upgrade installs the whole feature. Staging just the first
+    // executable lets MSI move a changed bridge or tool into Config.Msi,
+    // where a per-user install may be unable to apply rollback permissions.
+    // A selective repair such as /fs must leave all payloads in place.
     let files = if mode.as_ref().is_some_and(|m| !m.contains('a')) {
         &names[..0]
-    } else if uninstall || repair {
-        &names[..]
     } else {
-        &names[..1]
+        &names[..]
     };
     for name in files {
         let target = directory.join(name);

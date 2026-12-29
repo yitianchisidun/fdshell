@@ -487,7 +487,7 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Unsupported constraints or types. Choose data only or native SQL.",
         ],
         "新建数据库" => ["新增資料庫", "新規データベース", "New database"],
-        "重命名架构" => ["重新命名結構描述", "スキーマの名前を変更", "Rename schema"],
+        "重命名模式" => ["重新命名結構描述", "スキーマの名前を変更", "Rename schema"],
         "新建模式" => ["新增綱要", "スキーマを作成", "Create schema"],
         "重命名表空间" => [
             "重新命名資料表空間",
@@ -535,7 +535,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "データと構造の管理",
             "Data and schema management",
         ],
-        "架构名称" => ["結構描述名稱", "スキーマ名", "Schema name"],
         "读取表结构与定义" => [
             "讀取資料表結構與定義",
             "テーブル構造と定義の読み取り",
@@ -547,7 +546,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Create, alter, truncate and drop tables",
         ],
         "插入数据行" => ["插入資料列", "行を挿入", "Insert rows"],
-        "新建架构" => ["新增結構描述", "新規スキーマ", "New schema"],
         "编辑数据库" => ["編輯資料庫", "データベースを編集", "Edit database"],
         "删除数据库" => ["刪除資料庫", "データベースを削除", "Drop database"],
         "编辑表结构" => ["編輯表結構", "テーブル定義を編集", "Edit table"],
@@ -589,7 +587,7 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "全索引扫描" => ["全索引掃描", "全インデックス走査", "Full index scan"],
         "全表扫描" => ["全表掃描", "全表走査", "Full table scan"],
         "全选" => ["全選", "すべて選択", "Select all"],
-        "全部架构" => ["全部結構描述", "すべてのスキーマ", "All schemas"],
+        "全部模式" => ["全部結構描述", "すべてのスキーマ", "All schemas"],
         "内容超过 1 MiB，无法应用。" => [
             "內容超過 1 MiB，無法套用。",
             "1 MiB を超えるため適用できません。",
@@ -608,7 +606,7 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "再読み込みして元に戻す",
             "Reload and reset",
         ],
-        "刷新架构" => ["重新整理結構描述", "スキーマを更新", "Refresh schemas"],
+        "刷新模式" => ["重新整理結構描述", "スキーマを更新", "Refresh schemas"],
         "刷新表" => ["重新整理資料表", "テーブルを更新", "Refresh tables"],
         "压缩" => ["壓縮", "圧縮", "Compact"],
         "原文" => ["原文", "元のテキスト", "Original"],
@@ -1097,7 +1095,7 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "MCP 与 Agent" => ["MCP 與 Agent", "MCP と Agent", "MCP & agents"],
         "等宽字体" => ["等寬字型", "等幅フォント", "Monospace font"],
         "显示连接延迟" => ["顯示連線延遲", "接続遅延を表示", "Show connection latency"],
-        "显示架构名称" => ["顯示結構描述名稱", "スキーマ名を表示", "Show schema names"],
+        "显示模式名称" => ["顯示結構描述名稱", "スキーマ名を表示", "Show schema names"],
         "自动显示值预览" => [
             "自動顯示值預覽",
             "値を自動表示",
@@ -1288,10 +1286,10 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "パッケージを検証しました",
             "Download verified",
         ],
-        "正在下载并校验…" => [
-            "正在下載並驗證…",
-            "ダウンロードして検証中…",
-            "Downloading and verifying…",
+        "正在校验安装包…" => [
+            "正在驗證安裝程式…",
+            "インストーラを検証中…",
+            "Verifying installer…",
         ],
         "已是最新正式版本" => ["已是最新正式版本", "最新の正式版です", "Up to date"],
         "发现新版本" => [
@@ -2147,6 +2145,7 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "引擎版本" => ["引擎版本", "エンジンバージョン", "Engine version"],
         "总内存" => ["總記憶體", "総メモリ", "Total memory"],
         "操作系统" => ["作業系統", "オペレーティングシステム", "Operating system"],
+        "模式" => ["綱要", "スキーマ", "Schema"],
         "架构" => ["架構", "アーキテクチャ", "Architecture"],
         "请先添加仓库标签。" => [
             "請先新增倉庫標籤。",
@@ -2536,7 +2535,7 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "预检" => ["預檢", "事前チェック", "Preflight"],
         "迁移完成" => ["遷移完成", "移行完了", "Migration complete"],
         "目标类型" => ["目標類型", "移行先の種類", "Target engine"],
-        "目标架构" => ["目標結構描述", "移行先スキーマ", "Target schema"],
+        "目标模式" => ["目標結構描述", "移行先スキーマ", "Target schema"],
         "源类型" => ["來源類型", "移行元の種類", "Source engine"],
         "选择源连接" => [
             "選擇來源連線",
@@ -2592,6 +2591,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "請分批複製自動產生和手動指定識別值的列。",
             "自動採番と手入力の行を別々にコピーしてください。",
             "Copy rows with generated and explicit identity values separately.",
+        ],
+        "与达梦通信失败，请检查网络、端口和实例是否已就绪。" => [
+            "與達夢通訊失敗，請檢查網路、連接埠及執行個體是否已就緒。",
+            "DM と通信できません。ネットワーク、ポート、インスタンスの起動状態を確認してください。",
+            "Cannot reach DM. Check the network, port and whether the instance is ready.",
         ],
         "达梦登录失败，请检查地址、账号和密码。" => [
             "達夢登入失敗，請檢查位址、帳號和密碼。",
@@ -3635,7 +3639,7 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "接続も終了します",
             "Also disconnects this session",
         ],
-        "此命令可能删除整个数据库或架构" => [
+        "此命令可能删除整个数据库或模式" => [
             "此命令可能刪除整個資料庫或結構描述",
             "データベースまたはスキーマを削除する可能性があります",
             "May drop an entire database or schema",
@@ -3764,6 +3768,145 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "接続先が無効です。接続設定を編集してください。",
             "Invalid target. Edit the connection.",
         ],
+        "检查表" => ["檢查資料表", "テーブルを確認", "Check table"],
+        "导出表结构" => [
+            "匯出資料表結構",
+            "テーブル定義をエクスポート",
+            "Export table definition",
+        ],
+        "导出表数据" => [
+            "匯出資料表資料",
+            "テーブルデータをエクスポート",
+            "Export table data",
+        ],
+        "迁移表数据" => [
+            "移轉資料表資料",
+            "テーブルデータを移行",
+            "Migrate table data",
+        ],
+        "核对行数" => ["核對列數", "行数を確認", "Verify row count"],
+        "提交中" => ["提交中", "コミット中", "Committing"],
+        "已处理" => ["已處理", "処理済み", "Processed"],
+        "当前表" => ["目前資料表", "現在のテーブル", "Current table"],
+        "导出失败" => ["匯出失敗", "エクスポートに失敗しました", "Export failed"],
+        "迁移失败" => ["移轉失敗", "移行に失敗しました", "Migration failed"],
+        "同步失败" => ["同步失敗", "同期に失敗しました", "Sync failed"],
+        "导入失败" => ["匯入失敗", "インポートに失敗しました", "Import failed"],
+        "部分表已完成，请核对目标库" => [
+            "部分資料表已完成，請核對目標資料庫",
+            "一部のテーブルが完了しました。移行先を確認してください",
+            "Some tables completed. Check the destination database.",
+        ],
+        "建立连接或登录超时，请检查网络和数据库连接数。" => [
+            "建立連線或登入逾時，請檢查網路和資料庫連線數。",
+            "接続またはログインがタイムアウトしました。ネットワークと接続数を確認してください。",
+            "Connection or login timed out. Check the network and database connection count.",
+        ],
+        "已连接，读取数据库列表超时，请重试。" => [
+            "已連線，讀取資料庫清單逾時，請重試。",
+            "接続しましたが、データベース一覧の取得がタイムアウトしました。再試行してください。",
+            "Connected, but listing databases timed out. Try again.",
+        ],
+        "已连接，读取表清单超时，请重试。" => [
+            "已連線，讀取資料表清單逾時，請重試。",
+            "接続しましたが、テーブル一覧の取得がタイムアウトしました。再試行してください。",
+            "Connected, but listing tables timed out. Try again.",
+        ],
+        "引用表 · 可含模式" => [
+            "參照資料表 · 可含綱要",
+            "参照テーブル（スキーマ可）",
+            "Referenced table with optional schema",
+        ],
+        "类型名 · 可含模式" => [
+            "類型名稱 · 可含綱要",
+            "型名（スキーマ可）",
+            "Type name with optional schema",
+        ],
+        "该模式受保护。" => [
+            "此綱要受保護。",
+            "このスキーマは保護されています。",
+            "This schema is protected.",
+        ],
+        "请用表名或模式.表名命名 JSONL，或从目标表导入。" => [
+            "請用資料表名稱或綱要.資料表名稱命名 JSONL，或從目標資料表匯入。",
+            "JSONL にテーブル名またはスキーマ.テーブル名を付けるか、対象テーブルからインポートしてください。",
+            "Name the JSONL file table or schema.table, or import from the destination table.",
+        ],
+        "可能已写入部分变更，请核对目标库" => [
+            "可能已寫入部分變更，請核對目標資料庫",
+            "一部の変更が書き込まれた可能性があります。移行先を確認してください",
+            "Some changes may have been written. Check the destination database.",
+        ],
+        "向新目标发送当前密码" => [
+            "向新目標傳送目前密碼",
+            "変更先に現在のパスワードを送信",
+            "Send this password to the new destination",
+        ],
+        "向新目标使用此客户端证书" => [
+            "向新目標使用此用戶端憑證",
+            "変更先でこのクライアント証明書を使用",
+            "Use this client certificate for the new destination",
+        ],
+        "信任并连接" => ["信任並連線", "信頼して接続", "Trust and connect"],
+        "Redis 无权执行 PING 和 DBSIZE，请检查访问权限。" => [
+            "Redis 無權執行 PING 和 DBSIZE，請檢查存取權限。",
+            "Redis で PING と DBSIZE を実行できません。アクセス権を確認してください。",
+            "Redis denied both PING and DBSIZE. Check access permissions.",
+        ],
+        "关闭其他标签" => ["關閉其他標籤", "ほかのタブを閉じる", "Close Other Tabs"],
+        "关闭所有标签" => ["關閉所有標籤", "すべてのタブを閉じる", "Close All Tabs"],
+        "关闭未修改的标签" => [
+            "關閉未修改的標籤",
+            "未変更のタブを閉じる",
+            "Close Unmodified Tabs",
+        ],
+        "关闭左侧标签" => [
+            "關閉左側標籤",
+            "左側のタブを閉じる",
+            "Close Tabs to the Left",
+        ],
+        "关闭右侧标签" => [
+            "關閉右側標籤",
+            "右側のタブを閉じる",
+            "Close Tabs to the Right",
+        ],
+        "关闭多个标签？" => [
+            "關閉多個標籤？",
+            "複数のタブを閉じますか？",
+            "Close multiple tabs?",
+        ],
+        "关闭标签并断开对应会话。未保存或正在处理的标签会保留。" => [
+            "關閉標籤並中斷對應工作階段。未儲存或正在處理的標籤會保留。",
+            "対象のセッションを切断します。未保存または処理中のタブは残ります。",
+            "Associated sessions will disconnect. Unsaved or busy tabs will stay open.",
+        ],
+        "已保留未保存或正在处理的标签。" => [
+            "已保留未儲存或正在處理的標籤。",
+            "未保存または処理中のタブは残しました。",
+            "Unsaved or busy tabs were kept open.",
+        ],
+        "在新端口沿用密钥库密码" => [
+            "在新連接埠沿用金鑰庫密碼",
+            "新しいポートでキーストアのパスワードを再利用",
+            "Reuse keystore password on this port",
+        ],
+        "在新端口沿用客户端证书" => [
+            "在新連接埠沿用用戶端憑證",
+            "新しいポートでクライアント証明書を再利用",
+            "Reuse client certificate on this port",
+        ],
+        "同时放弃这些标签的修改" => [
+            "同時放棄這些標籤的修改",
+            "以下のタブの変更も破棄",
+            "Also discard changes in these tabs",
+        ],
+        "将断开对应会话。默认保留未保存的标签，执行中的操作不会中断。" => {
+            [
+                "將中斷對應工作階段。預設保留未儲存的標籤，執行中的操作不會中斷。",
+                "対象のセッションを切断します。未保存のタブは既定で保持されます。処理中のタブは閉じません。",
+                "Associated sessions will disconnect. Unsaved tabs are kept by default. Busy tabs stay open.",
+            ]
+        }
         "操作超时，请检查网络和服务器状态。" => [
             "操作逾時，請檢查網路和伺服器狀態。",
             "タイムアウトしました。ネットワークとサーバーの状態を確認してください。",

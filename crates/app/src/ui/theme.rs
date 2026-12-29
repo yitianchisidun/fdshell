@@ -639,7 +639,7 @@ pub(super) fn limited_segments(ui: &mut Ui, current: &mut usize, labels: &[&str]
             if i >= enabled {
                 ui.visuals().weak_text_color()
             } else if selected && glass::enabled(ui.ctx()) {
-                palette.primary
+                palette.focus
             } else if selected {
                 palette.heading
             } else {
@@ -697,7 +697,7 @@ pub fn presets<const N: usize>(
             focus(ui, rect, choice_radius(rect));
         }
         let fg = if on {
-            p.primary
+            p.focus
         } else if glass::enabled(ui.ctx()) {
             p.segment_label
         } else {
@@ -826,8 +826,19 @@ pub fn compact_option(
     // A trailing column remains available for shortcuts and submenus.
     let text = text.into();
     let button = if popup {
-        let mark = egui::Atom::custom(ui.next_auto_id().with("check"), vec2(11., 11.));
-        egui::Button::selectable(selected, (mark, text))
+        // Native context menus shrink button padding to two points. Keep the
+        // check in its own column instead of letting the label overlap it.
+        let inset = if ui.stack().contained_in(egui::UiKind::Menu) {
+            36.
+        } else {
+            26.
+        };
+        let gap = ui.spacing().button_padding.x + ui.spacing().icon_spacing;
+        let mark = egui::Atom::custom(
+            ui.next_auto_id().with("check"),
+            vec2((inset - gap).max(11.), 11.),
+        );
+        egui::Button::selectable(selected, (mark, text)).min_size(vec2(0., CONTROL))
     } else {
         egui::Button::selectable(selected, text)
     }
@@ -914,7 +925,12 @@ pub(crate) fn popup_option(
 }
 
 pub(crate) fn popup_check(ui: &Ui, r: Rect) {
-    checkmark(ui, r.left_center() + vec2(13., 0.), colors(ui).ink);
+    let x = if ui.stack().contained_in(egui::UiKind::Menu) {
+        18.
+    } else {
+        13.
+    };
+    checkmark(ui, r.left_center() + vec2(x, 0.), colors(ui).ink);
 }
 
 fn checkmark(ui: &Ui, c: egui::Pos2, ink: Color32) {

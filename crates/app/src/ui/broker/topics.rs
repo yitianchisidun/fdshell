@@ -132,55 +132,56 @@ impl History {
             last = name;
         }
         let mut chosen = None;
-        egui::ScrollArea::vertical().id_salt("topics").show_rows(
-            ui,
-            28.,
-            entries.len(),
-            |ui, range| {
-                for i in range {
-                    let (key, label, depth, n) = entries[i];
-                    ui.horizontal(|ui| {
-                        ui.add_space(depth as f32 * 11.);
-                        if n.is_none() {
-                            let closed = self.folded.contains(key);
-                            if icon_button(
-                                ui,
-                                if closed { "next-page" } else { "chevron-down" },
-                                l(if closed { "展开" } else { "折叠" }),
-                                vec2(18., 26.),
-                            )
-                            .clicked()
-                                && !self.folded.remove(key)
-                            {
-                                if self.folded.len() >= 512 {
-                                    self.folded.pop_first();
+        theme::edge_scroll(ui, f32::from(panes::SIDE_PAD), |ui, width| {
+            egui::ScrollArea::vertical()
+                .id_salt("topics")
+                .auto_shrink([false, true])
+                .show_rows(ui, 28., entries.len(), |ui, range| {
+                    ui.set_width(width);
+                    for i in range {
+                        let (key, label, depth, n) = entries[i];
+                        ui.horizontal(|ui| {
+                            ui.add_space(depth as f32 * 11.);
+                            if n.is_none() {
+                                let closed = self.folded.contains(key);
+                                if icon_button(
+                                    ui,
+                                    if closed { "next-page" } else { "chevron-down" },
+                                    l(if closed { "展开" } else { "折叠" }),
+                                    vec2(18., 26.),
+                                )
+                                .clicked()
+                                    && !self.folded.remove(key)
+                                {
+                                    if self.folded.len() >= 512 {
+                                        self.folded.pop_first();
+                                    }
+                                    self.folded.insert(key.into());
                                 }
-                                self.folded.insert(key.into());
                             }
-                        }
-                        let suffix = n.map(|count| count.to_string()).unwrap_or_default();
-                        let hit = styled_row(
-                            ui,
-                            if n.is_none() { "folder" } else { "hash" },
-                            if label.is_empty() { "/" } else { label },
-                            self.scope.label() == key
-                                && matches!(self.scope, Topic::Prefix(_)) == n.is_none(),
-                            28.,
-                            RowStyle::Label,
-                            &suffix,
-                        )
-                        .on_hover_text(key);
-                        if hit.clicked() {
-                            chosen = Some(if n.is_none() {
-                                Topic::Prefix(key.into())
-                            } else {
-                                Topic::Exact(key.into())
-                            });
-                        }
-                    });
-                }
-            },
-        );
+                            let suffix = n.map(|count| count.to_string()).unwrap_or_default();
+                            let hit = styled_row(
+                                ui,
+                                if n.is_none() { "folder" } else { "hash" },
+                                if label.is_empty() { "/" } else { label },
+                                self.scope.label() == key
+                                    && matches!(self.scope, Topic::Prefix(_)) == n.is_none(),
+                                28.,
+                                RowStyle::Label,
+                                &suffix,
+                            )
+                            .on_hover_text(key);
+                            if hit.clicked() {
+                                chosen = Some(if n.is_none() {
+                                    Topic::Prefix(key.into())
+                                } else {
+                                    Topic::Exact(key.into())
+                                });
+                            }
+                        });
+                    }
+                })
+        });
         chosen
     }
     pub(super) fn compare(&self, row: &Record) -> String {

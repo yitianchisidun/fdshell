@@ -756,7 +756,7 @@ impl Browser {
         let columns = preview.columns.clone();
         let lease = Lease {
             link: self.link.take(),
-            profile: self.target.clone(),
+            profile: self.login.as_deref().unwrap_or(&self.target).clone(),
             probe: true,
         };
         edit.error = None;

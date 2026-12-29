@@ -321,7 +321,7 @@ pub(super) fn plan(ui: &mut Ui, v: &crate::catalog::Preview, raw: bool) {
                                             "Filter" => "过滤条件",
                                             "Index Cond" => "索引条件",
                                             "Join Type" => "连接方式",
-                                            "Schema" => "架构",
+                                            "Schema" => "模式",
                                             k => k,
                                         };
                                         col.horizontal(|ui| {

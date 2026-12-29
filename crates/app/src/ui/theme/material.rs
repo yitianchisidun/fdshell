@@ -282,15 +282,38 @@ impl Slide {
         self.place(ui, rect, pressed, false);
     }
 
+    /// Expanding a branch moves the selected category without changing selection.
+    /// Keep its background attached to the row, even during a scroll or resize.
+    pub(in crate::ui) fn category(self, ui: &Ui, rect: Rect, pressed: bool) {
+        let layout = (ui.id(), rect.translate(-self.origin.to_vec2()));
+        let moved = ui.data_mut(|data| {
+            let last = data.get_temp_mut_or_insert_with(self.id.with("category-rect"), || layout);
+            let moved = last.0 == layout.0
+                && (last.1.min.distance(layout.1.min) > 0.5
+                    || last.1.max.distance(layout.1.max) > 0.5);
+            *last = layout;
+            moved
+        });
+        if moved {
+            self.settle(ui, rect);
+        }
+        self.paint(ui, rect, pressed);
+    }
+
+    fn settle(self, ui: &Ui, rect: Rect) {
+        let delta = rect.center() - self.origin;
+        let frame = ui.ctx().cumulative_frame_nr();
+        ui.data_mut(|d| {
+            for (key, value) in [("x", delta.x), ("y", delta.y), ("width", rect.width())] {
+                d.insert_temp(self.id.with(key), Travel::settled(value, frame));
+            }
+        });
+    }
+
     fn place(self, ui: &Ui, rect: Rect, pressed: bool, follow: bool) {
         let delta = rect.center() - self.origin;
         if follow {
-            let frame = ui.ctx().cumulative_frame_nr();
-            ui.data_mut(|d| {
-                for (key, value) in [("x", delta.x), ("y", delta.y), ("width", rect.width())] {
-                    d.insert_temp(self.id.with(key), Travel::settled(value, frame));
-                }
-            });
+            self.settle(ui, rect);
         }
         let center = self.origin
             + vec2(
@@ -773,6 +796,118 @@ mod tests {
             assert_eq!(last, 0.);
             assert_eq!(track.update(112., 51. / hz, 51, true), 112.);
         }
+    }
+
+    #[test]
+    fn active_category_tracks_tree_layout_but_keeps_selection_motion()
+    -> crate::ui::ops_lab::TestResult {
+        use crate::ui::{navigation::branch_row, ops_lab::scene, test_frame::Capture};
+        let root = std::env::var_os("FDSHELL_NAVIGATION").map(std::path::PathBuf::from);
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let mut drift: Vec<f32> = Vec::new();
+        for (glass, scheme) in [
+            (false, egui::Theme::Dark),
+            (true, egui::Theme::Dark),
+            (true, egui::Theme::Light),
+        ] {
+            let ctx = scene();
+            ctx.set_theme(scheme);
+            crate::ui::theme::glass::set_enabled(&ctx, glass);
+            crate::ui::theme::reduce_motion(&ctx, false);
+            let mut cap = root.as_ref().map(|_| Capture::new(&rt, &ctx)).transpose()?;
+            let mut previous = 0.;
+            for (index, time) in [0., 0.2, 0.4, 0.6, 0.64, 1., 1.2, 1.24]
+                .into_iter()
+                .enumerate()
+            {
+                let mut actual = 0.;
+                let mut target = 0.;
+                let frame = ctx.cumulative_frame_nr();
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(245., 282.))),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let slide = Slide::new(ui, ui.id().with("main-category"));
+                            for (i, title) in ["SSH", "Redis"].into_iter().enumerate() {
+                                let selected = i == usize::from(!(3..6).contains(&index));
+                                if i == 1 && index != 1 {
+                                    ui.add_space(125.);
+                                }
+                                let row = ui
+                                    .push_id(("category", i), |ui| {
+                                        branch_row(
+                                            ui,
+                                            if i == 0 { "ssh" } else { "redis" },
+                                            (title, None),
+                                            "1",
+                                            false,
+                                            selected,
+                                            Some(slide),
+                                        )
+                                    })
+                                    .inner;
+                                if selected {
+                                    target = row.rect.center().y;
+                                    let Some(mut tr) =
+                                        ui.data(|d| d.get_temp::<Travel>(slide.id.with("y")))
+                                    else {
+                                        actual = f32::NAN;
+                                        return;
+                                    };
+                                    actual = slide.origin.y + tr.step(tr.to, frame, time, true);
+                                }
+                            }
+                        });
+                    },
+                );
+                assert!(actual.is_finite(), "missing selection track");
+                if let (Some(root), Some(cap)) = (&root, &mut cap) {
+                    let dark = scheme == egui::Theme::Dark;
+                    let prefix = if dark { "tree" } else { "tree-light" };
+                    let path = root.join(format!("{prefix}-{glass}-{index}.png"));
+                    cap.push(&ctx, &out, Some(&path))?;
+                    if matches!(index, 4 | 7) {
+                        // The moving lens is halfway across a blank gap. Previous
+                        // labels, icons and counts must not travel with it.
+                        let rgb = image::open(&path)?.into_rgb8();
+                        let ghost = rgb.enumerate_pixels().any(|(x, y, pixel)| {
+                            (18..210).contains(&x)
+                                && (74..147).contains(&y)
+                                && pixel
+                                    .0
+                                    .iter()
+                                    .any(|&v| if dark { v > 155 } else { v < 112 })
+                        });
+                        assert!(!ghost, "stale ink in {}", path.display());
+                    }
+                }
+                if matches!(index, 1 | 2) {
+                    drift.push((actual - target).abs());
+                }
+                if index == 4 {
+                    assert!(
+                        target < actual && actual < previous,
+                        "upward travel {actual}"
+                    );
+                }
+                if index == 7 {
+                    assert!(
+                        target > actual && actual > previous,
+                        "downward travel {actual}"
+                    );
+                }
+                previous = actual;
+            }
+        }
+        assert!(
+            drift.iter().all(|&error| error < 0.5),
+            "layout drift = {drift:?}"
+        );
+        Ok(())
     }
 
     #[test]

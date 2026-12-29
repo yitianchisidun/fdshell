@@ -18,6 +18,52 @@ mod transfer;
 pub(super) use inspector::{inspect, inspect_result};
 pub(super) use objects::{routines, view_menu, view_open};
 use transfer::initial_selection;
+fn transfer_failure(plan: &Plan, reason: &'static str) -> &'static str {
+    if plan
+        .progress
+        .lock()
+        .is_ok_and(|rows| rows.iter().any(|(_, state)| *state == "已完成"))
+    {
+        return "部分表已完成，请核对目标库";
+    }
+    if plan.meter.snapshot().is_some_and(|state| state.non_atomic) {
+        return "可能已写入部分变更，请核对目标库";
+    }
+    if reason == manage::UNKNOWN {
+        return reason;
+    }
+    match plan.op {
+        Action::Export => "导出失败",
+        Action::Import => "导入失败",
+        Action::Migrate => "迁移失败",
+        _ => "同步失败",
+    }
+}
+
+#[test]
+fn transfer_progress_failure_feedback() {
+    for (op, title) in [
+        (Action::Export, "导出失败"),
+        (Action::Import, "导入失败"),
+        (Action::Migrate, "迁移失败"),
+        (Action::SyncData, "同步失败"),
+        (Action::SyncSchema, "同步失败"),
+    ] {
+        let plan = Plan::new(op, None);
+        assert_eq!(transfer_failure(&plan, "error"), title);
+        assert_eq!(transfer_failure(&plan, manage::UNKNOWN), manage::UNKNOWN);
+    }
+    let plan = Plan::new(Action::Migrate, None);
+    plan.progress
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(("test".into(), "已完成"));
+    assert_eq!(
+        transfer_failure(&plan, "error"),
+        "部分表已完成，请核对目标库"
+    );
+}
+
 type Key = (u64, String);
 #[derive(Clone)]
 pub(super) enum Intent {
@@ -90,7 +136,7 @@ pub(super) fn schema_menu(ui: &mut Ui, p: &Profile, schema: &str) {
         && p.driver == "postgres"
         && !schema.starts_with("pg_")
         && schema != "information_schema"
-        && menu_item(ui, "rename", l("重命名架构")).clicked()
+        && menu_item(ui, "rename", l("重命名模式")).clicked()
     {
         send(
             ui,
@@ -102,11 +148,11 @@ pub(super) fn schema_menu(ui: &mut Ui, p: &Profile, schema: &str) {
         ui.close();
     }
     copy_name(ui, schema);
-    if menu_item(ui, "reload", l("刷新架构")).clicked() {
+    if menu_item(ui, "reload", l("刷新模式")).clicked() {
         choose_schema(ui, p, schema);
         ui.close();
     }
-    if menu_item(ui, "grid", l("全部架构")).clicked() {
+    if menu_item(ui, "grid", l("全部模式")).clicked() {
         choose_schema(ui, p, "");
         ui.close();
     }
@@ -117,12 +163,7 @@ pub(super) fn db_menu(ui: &mut Ui, p: &Profile, name: &str, group: bool) {
     scoped.database = name.into();
     let writable = Plan::new(Action::Create, None).check(&scoped).is_ok();
     if writable && !group && matches!(p.driver.as_str(), "postgres" | "dm") {
-        let title = if p.driver == "dm" {
-            "新建模式"
-        } else {
-            "新建架构"
-        };
-        if menu_item(ui, "new-schema", l(title)).clicked() {
+        if menu_item(ui, "new-schema", l("新建模式")).clicked() {
             send(ui, p.id, name, None, Intent::Menu(Action::CreateSchema));
             ui.close();
         }
@@ -130,7 +171,7 @@ pub(super) fn db_menu(ui: &mut Ui, p: &Profile, name: &str, group: bool) {
         item(ui, p, name, None, Action::RenameSpace, "rename");
         ui.separator();
     }
-    if p.driver == "postgres" && !group && menu_item(ui, "grid", l("全部架构")).clicked() {
+    if p.driver == "postgres" && !group && menu_item(ui, "grid", l("全部模式")).clicked() {
         send(ui, p.id, name, None, Intent::Schema(String::new()));
         ui.close();
     }
@@ -283,19 +324,47 @@ impl Studio {
             .insert((p.id, p.database.clone()), Box::new(cached));
     }
 }
-fn load(app: &Desktop, ctx: &Context, p: Profile) -> Task<Box<Browser>> {
+// Resolve credentials only at dispatch. Keep document identities, confirmations,
+// profile storage and background MCP lookups separate from the desktop session.
+fn session_target(
+    p: &Profile,
+    browser: Option<&Browser>,
+    page: Option<&crate::catalog::directory::Page>,
+) -> Profile {
+    let mut scoped = p.clone();
+    if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
+        && let Some(login) = browser
+            .and_then(Browser::temporary)
+            .or_else(|| page?.login.as_deref())
+            .filter(|login| login.credential_target() == p.credential_target())
+    {
+        scoped.restore_credential(login);
+    }
+    scoped
+}
+
+fn load(app: &mut Desktop, ctx: &Context, p: Profile) -> Task<Box<Browser>> {
+    let login = app.sql_session(&p);
+    let handoff = app
+        .db_lists
+        .get_mut(&p.id)
+        .and_then(|page| page.handoff.take());
     Task::start(&app.runtime, ctx, crate::catalog::CLOSED, async move {
-        let secret = p.password()?;
-        let crate::adapter::Report::Catalog(mut b) =
-            crate::adapter::run(&p, &secret, false, String::new()).await?
-        else {
-            return Err(manage::INVALID);
-        };
+        let secret = login.password()?;
+        let mut b = crate::adapter::open_using(&p, &secret, false, handoff).await?;
         b.stop();
         Ok(b)
     })
 }
 impl Desktop {
+    pub(crate) fn sql_session(&self, p: &Profile) -> Profile {
+        session_target(
+            p,
+            self.databases.get(&p.id).map(Box::as_ref),
+            self.db_lists.get(&p.id),
+        )
+    }
+
     pub(crate) fn remember_tree(&mut self, id: u64) {
         if let Some(old) = self.databases.get(&id) {
             self.studio.remember(old);
@@ -351,6 +420,7 @@ impl Desktop {
                 if let Some(t) = table
                     && self.studio.copy_table.is_none()
                 {
+                    let p = if active { p } else { self.sql_session(&p) };
                     self.studio.copy_table = Some((
                         id,
                         Browser::copy_ddl(
@@ -415,14 +485,14 @@ impl Desktop {
                     transfer: Default::default(),
                 };
                 if op == Action::EditDb {
-                    let target = dialog.p.clone();
+                    let target = self.sql_session(&dialog.p);
                     dialog.settings = Some(Task::start(
                         &self.runtime,
                         ctx,
                         crate::catalog::CLOSED,
                         async move {
                             tokio::time::timeout(
-                                Duration::from_secs(12),
+                                crate::catalog::metadata_timeout(&target, 12),
                                 manage::properties(&target),
                             )
                             .await
@@ -462,7 +532,8 @@ impl Desktop {
                 if self.selected != Some(id) {
                     return;
                 }
-                if !active && let Some(b) = self.studio.trees.remove(&key) {
+                if !active && let Some(mut b) = self.studio.trees.remove(&key) {
+                    b.resume_login(&self.sql_session(&p));
                     self.remember_tree(id);
                     self.detach_database(id);
                     self.databases.insert(id, b);
@@ -564,6 +635,13 @@ impl Desktop {
             }
             match result {
                 Err(msg) => {
+                    if dialog.plan.op.transfer() {
+                        feedback::post(
+                            ctx,
+                            feedback::Tone::Failure,
+                            transfer_failure(&dialog.plan, msg),
+                        );
+                    }
                     dialog.error = Some(msg);
                     dialog.plan.mapping = None;
                     dialog.confirm.clear();
@@ -658,6 +736,8 @@ impl Desktop {
 #[cfg(test)]
 mod database_lab;
 
+#[cfg(test)]
+mod session;
 #[cfg(test)]
 mod tests {
     use super::*;

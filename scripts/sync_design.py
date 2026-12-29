@@ -55,11 +55,11 @@ def luminance(value):
 
 def check_contrast(colors):
     pairs = [(fg, bg) for bg in ("bg", "side", "hover", "picked", "glass")
-             for fg in ("heading", "ink", "muted", "indicator", "focus", "comment", "blue", "gold", "sky", "rose",
+             for fg in ("heading", "ink", "muted", "placeholder", "indicator", "focus", "comment", "blue", "gold", "sky", "rose",
                         "word", "literal", "flag", "dev", "test", "prod", "success", "warn", "failure")]
-    pairs.extend([("segment-label", "segment-bed"), ("placeholder", "bg"), ("placeholder", "side"), ("on-primary", "primary"),
+    pairs.extend([("segment-label", "segment-bed"), ("ink", "selection"), ("muted", "selection"), ("on-primary", "primary"),
                   ("on-primary", "primary-hover"), ("on-primary", "primary-pressed"),
-                  ("white", "danger-hover"), ("white", "danger-pressed"),
+                  ("on-primary", "success"), ("white", "danger-hover"), ("white", "danger-pressed"),
                   ("selection-ink", "selection"), ("match-ink", "match-fill"),
                   ("current-ink", "current"), ("white", "danger")])
     for index, mode in enumerate(("light", "dark")):
@@ -77,12 +77,12 @@ def check_contrast(colors):
             low, high = sorted((levels[fg], surface))
             if (high + 0.05) / (low + 0.05) < 4.5:
                 raise SystemExit(f"{mode} {fg} on composited glass below 4.5")
-        for fg in ("focus", "switch-off", "primary", "edge"):
+        for fg in ("focus", "switch-off", "switch-on", "primary", "edge"):
             for bg in ("bg", "side", "glass"):
                 low, high = sorted((levels[fg], levels[bg]))
                 if (high + 0.05) / (low + 0.05) < 3:
                     raise SystemExit(f"{mode} {fg} on {bg}: control contrast below 3")
-    print(f"Contrast OK: {2 * len(pairs)} text/background pairs, 10 glass boundary pairs, 24 control pairs")
+    print(f"Contrast OK: {2 * len(pairs)} text/background pairs, 10 glass boundary pairs, 30 control pairs")
 
 
 def check_components(page):

@@ -76,7 +76,7 @@ SSH 关闭只读保护后，命令具有远端账号的实际权限。服务端�
 
 先核对目标库或模式，建议启用 TLS。确认需要修改后关闭只读保护，将 MCP 权限上限设为「所有权限」。重新获取连接清单，并在桌面审批本次会话。已有的只读授权需先撤销并恢复申请。连接变更后重新核对目标。
 
-例如，给测试表加一列时，向 `fdshell_sql_add_column` 传 connectionId 和以下 command。MySQL 的 schema 填库名，PostgreSQL 填架构名，达梦填写准确模式名，保留对象名称大小写。
+例如，给测试表加一列时，向 `fdshell_sql_add_column` 传 connectionId 和以下 command。MySQL 的 schema 填库名，PostgreSQL 填模式名，达梦填写准确模式名，保留对象名称大小写。
 
 ```json
 {"schema":"public","table":"demo","field":"note","dataType":"VARCHAR(64)","comment":"备注","confirmTable":""}
@@ -84,7 +84,7 @@ SSH 关闭只读保护后，命令具有远端账号的实际权限。服务端�
 
 空 confirmTable 返回预览。核对生成的 SQL 后，得到用户明确许可才把 confirmTable 填为原表名执行。达梦的加列和注释分两步提交，注释失败后先检查字段，避免重复加列。插入也使用 confirmTable。
 
-结构管理传 action、schema、table、field、newName、columns、confirmTarget。未使用的字段传空字符串。建表的 columns 是含 field、dataType 和可选 primary、nullable、comment 的 JSON 数组字符串。复制表仅复制结构，newName 为同一范围内的新名称。confirmTarget 留空预览，执行时填原表名，架构操作填架构名。删除、清空无法撤回。请求失败后先查实际状态。
+结构管理传 action、schema、table、field、newName、columns、confirmTarget。未使用的字段传空字符串。建表的 columns 是含 field、dataType 和可选 primary、nullable、comment 的 JSON 数组字符串。复制表仅复制结构，newName 为同一范围内的新名称。confirmTarget 留空预览，执行时填原表名，模式操作填模式名。删除、清空无法撤回。请求失败后先查实际状态。
 
 数据库改名、达梦新建模式、跨库迁移、服务器表空间管理仍从桌面操作。MCP 的单库或单模式授权不扩展到服务器的其他库、模式或文件。
 

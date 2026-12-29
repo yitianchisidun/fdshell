@@ -12,7 +12,7 @@ use tokio::sync::watch;
 const IDLE: Duration = Duration::from_secs(15);
 
 enum Transport {
-    Redis(Link),
+    Redis(u32, Link),
     Sql(String, Box<catalog::Link>),
 }
 
@@ -77,8 +77,10 @@ impl ReadLease {
         CURRENT.scope(self, task).await
     }
     fn left(&self) -> Duration {
-        if matches!(self.scope, Scope::Get | Scope::Inspect | Scope::Query)
-            && self.grant.has_changed().is_ok()
+        if matches!(
+            self.scope,
+            Scope::Get | Scope::Inspect | Scope::Query | Scope::RedisBrowse | Scope::SqlCatalog
+        ) && self.grant.has_changed().is_ok()
             && let State::Allowed(scopes, window) = &*self.grant.borrow()
             && scopes.contains(&self.scope)
         {
@@ -101,7 +103,8 @@ impl ReadLease {
         p: &crate::Profile,
         password: &str,
     ) -> Result<Link, &'static str> {
-        if let Ok(Some(Transport::Redis(link))) = CURRENT.try_with(Self::take)
+        if let Ok(Some(Transport::Redis(db, link))) = CURRENT.try_with(Self::take)
+            && db == p.db_index()
             && !link.closed()
         {
             link.begin_batch();
@@ -164,9 +167,9 @@ impl ReadLease {
     }
     // Only after a complete successful, stateless read. Errors and cancellation
     // drop the owned link, and WATCH/SET always use a separate connection.
-    pub(in crate::mcp) fn release(link: Link) {
+    pub(in crate::mcp) fn release(p: &crate::Profile, link: Link) {
         if !link.closed() {
-            Self::save(Transport::Redis(link));
+            Self::save(Transport::Redis(p.db_index(), link));
         }
     }
     fn save(link: Transport) {
@@ -196,5 +199,44 @@ impl ReadLease {
                 _alarm: alarm,
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browsing_needs_a_live_matching_grant_and_never_caches_writes() {
+        let ttl = super::super::Window::new(Duration::from_secs(60));
+        for scope in [
+            Scope::RedisBrowse,
+            Scope::SqlCatalog,
+            Scope::Query,
+            Scope::Get,
+            Scope::Inspect,
+            Scope::SqlManage,
+            Scope::Set,
+            Scope::Update,
+        ] {
+            let (tx, grant) = watch::channel(State::Allowed(vec![scope], ttl));
+            let lease = ReadLease {
+                cache: Cache::default(),
+                grant,
+                scope,
+                dm_schema: None,
+            };
+            assert_eq!(
+                lease.left(),
+                if scope.read() { IDLE } else { Duration::ZERO }
+            );
+            tx.send_replace(State::Allowed(vec![], ttl));
+            assert!(lease.left().is_zero());
+            tx.send_replace(State::Blocked);
+            assert!(lease.left().is_zero());
+            tx.send_replace(State::Allowed(vec![scope], ttl));
+            drop(tx);
+            assert!(lease.left().is_zero());
+        }
     }
 }

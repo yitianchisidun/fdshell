@@ -17,6 +17,7 @@ async fn stage(
     temp: &Table,
     cols: &[Field],
     pg: bool,
+    meter: &meter::Meter,
 ) -> Result<()> {
     let sql = select(t, cols, pg)?;
     // Signatures already include both endpoints' precision. Temporary tables
@@ -39,7 +40,7 @@ async fn stage(
                         ))
                     })
                     .collect::<Result<Record>>()?;
-                batch.push(dst, temp, cols, record).await?;
+                meter.rows(batch.push(dst, temp, cols, record).await?);
             }
         }};
     }
@@ -48,7 +49,7 @@ async fn stage(
         Link::My(c) => read!(c),
         Link::Pg(c) => read!(c),
     }
-    batch.flush(dst, temp, cols).await?;
+    meter.rows(batch.flush(dst, temp, cols).await?);
     Ok(())
 }
 // SQLx decodes a column's base type without typmods. Compare the full
@@ -78,7 +79,7 @@ async fn data(
     t: &Table,
     d: &Table,
     pg: bool,
-    mirror: bool,
+    plan: &Plan,
 ) -> Result<u64> {
     check_table(src, t).await?;
     check_table(dst, d).await?;
@@ -124,7 +125,7 @@ async fn data(
     } else {
         exec(dst,format!("CREATE TEMPORARY TABLE {temp} (PRIMARY KEY ({cols_key})) ENGINE=InnoDB AS SELECT {names} FROM {dest} WHERE 1=0")).await?;
     }
-    stage(src, dst, t, &tmp, &cols, pg).await?;
+    stage(src, dst, t, &tmp, &cols, pg, &plan.meter).await?;
     let join = pk
         .iter()
         .map(|n| format!("d.{n}=s.{n}"))
@@ -162,7 +163,7 @@ async fn data(
     if pg {
         advance_sequences(dst, d).await?;
     }
-    if mirror {
+    if plan.mirror {
         let head = if pg {
             "DELETE FROM ONLY"
         } else {
@@ -217,6 +218,7 @@ pub(super) async fn run(src: &mut Link, p: &Profile, plan: &Plan, tables: &[Tabl
             tables.iter().map(|t| (t.label(!pg), "未执行")).collect();
     }
     for (i, t) in tables.iter().enumerate() {
+        plan.meter.table("检查表", i, t);
         let d = Table {
             schema: if pg {
                 t.schema.clone()
@@ -246,13 +248,15 @@ pub(super) async fn run(src: &mut Link, p: &Profile, plan: &Plan, tables: &[Tabl
         pending.push((t, d, steps));
     }
     for (i, (t, d, steps)) in pending.into_iter().enumerate() {
+        plan.meter.table(plan.op.title(), i, t);
         if !structure {
-            n += data(src, &mut dst, t, &d, pg, plan.mirror).await?;
+            n += data(src, &mut dst, t, &d, pg, plan).await?;
             continue;
         }
         let changed = !steps.is_empty();
         for sql in steps {
             if !transactional {
+                plan.meter.non_atomic();
                 plan.progress.lock().map_err(|_| UNKNOWN)?[i].1 = "待核对";
             }
             if let Err(e) = exec(&mut dst, sql).await {
@@ -268,6 +272,7 @@ pub(super) async fn run(src: &mut Link, p: &Profile, plan: &Plan, tables: &[Tabl
         }
         n += u64::from(changed);
     }
+    plan.meter.finalize("提交中");
     if transactional {
         exec(&mut dst, "COMMIT".into()).await.map_err(|_| UNKNOWN)?;
     }

@@ -12,6 +12,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(test)]
+pub(super) mod timing;
+
 pub(crate) type Rows = Vec<(u64, Entry)>;
 pub(crate) type Batch = (Rows, usize);
 pub(crate) type Reply = mpsc::Receiver<Option<Batch>>;
@@ -55,6 +58,8 @@ enum Job {
 }
 #[derive(Clone)]
 pub(crate) struct Journal {
+    #[cfg(test)]
+    pub(super) timing: timing::Samples,
     tx: mpsc::SyncSender<Job>,
     revision: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
@@ -66,7 +71,11 @@ impl Journal {
         let revision = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(AtomicBool::new(false));
         let seed = Arc::new(std::sync::OnceLock::new());
+        #[cfg(test)]
+        let timing = timing::Samples::default();
         let worker = Self {
+            #[cfg(test)]
+            timing: timing.clone(),
             seed: seed.clone(),
             tx,
             revision: revision.clone(),
@@ -80,6 +89,10 @@ impl Journal {
                     ctx.request_repaint();
                     return;
                 };
+                #[cfg(test)]
+                {
+                    db.3 = timing;
+                }
                 if let Some(key) = path.parent().and_then(super::transport::publish) {
                     let _ = seed.set(key);
                 }

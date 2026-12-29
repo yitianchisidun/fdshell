@@ -185,7 +185,6 @@ impl Access {
         self.opening = None;
         if let Some(action) = self.pending.take()
             && let Some(reason) = error
-            && reason != crate::catalog::paging::OUT_OF_RANGE
         {
             self.prompt = Some((action, reason));
         }
@@ -392,6 +391,7 @@ impl Desktop {
             })
             && let Some(mut b) = self.studio.trees.remove(&key)
         {
+            b.resume_login(&self.sql_session(&next));
             self.remember_tree(p.id);
             self.detach_database(p.id);
             b.tree.collapsed = false;
@@ -709,6 +709,8 @@ mod tests {
             p.name = driver.into();
             app.book.profiles.push(p.clone());
             let mut page = crate::catalog::directory::Page {
+                handoff: None,
+                login: None,
                 rows: vec![("analytics".into(), "".into(), "".into())],
                 index: 0,
                 more: false,

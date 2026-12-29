@@ -15,6 +15,9 @@ pub(crate) struct Capture {
     renderer: std::sync::Arc<egui::epaint::mutex::RwLock<Renderer>>,
 }
 impl Capture {
+    pub(crate) fn texture_limit(&self) -> usize {
+        self.device.limits().max_texture_dimension_2d as usize
+    }
     const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
     pub(crate) fn new(rt: &tokio::runtime::Runtime, ctx: &egui::Context) -> Result<Self> {
@@ -26,16 +29,8 @@ impl Capture {
     }
 
     pub(crate) async fn with_compiler(ctx: &egui::Context, background: bool) -> Result<Self> {
-        let adapter = Instance::new(&wgpu::InstanceDescriptor::from_env_or_default())
-            .request_adapter(&Default::default())
-            .await?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                memory_hints: crate::graphics::memory(&adapter),
-                required_limits: crate::graphics::limits(&adapter, wgpu::Limits::default()),
-                ..Default::default()
-            })
-            .await?;
+        let setup = crate::graphics::capture_device().await?;
+        let (device, queue) = (setup.device, setup.queue);
         let renderer = std::sync::Arc::new(egui::epaint::mutex::RwLock::new(Renderer::new(
             &device,
             Self::FORMAT,
@@ -198,7 +193,7 @@ fn atlas_density_capture() -> Result<()> {
             ctx.add_plugin(crate::graphics::FontSheet::default());
         }
         let mut cap = Capture::new(&rt, &ctx)?;
-        let side = cap.device.limits().max_texture_dimension_2d as usize;
+        let side = cap.texture_limit();
         for (i, scale) in [1., 1.25, 1.5, 2., 1.].into_iter().enumerate() {
             let mut raw = egui::RawInput {
                 max_texture_side: (i == 0).then_some(side),
@@ -214,21 +209,42 @@ fn atlas_density_capture() -> Result<()> {
                 .native_pixels_per_point = Some(scale);
             let out = ctx.run(raw, |ctx| {
                 let w = ctx.fonts(|f| f.font_image_size()[0]);
-                assert_eq!(w, side.min(if compact { 4096 } else { 16384 }));
+                assert_eq!(
+                    w,
+                    side.min(if compact {
+                        crate::graphics::INITIAL_ATLAS
+                    } else {
+                        16384
+                    })
+                );
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.heading("数据库 · SQL / 消息队列");
                     ui.label(format!("订单 {i}   已连接    2026-05-22 09:12:25.000"));
                     ui.monospace("SELECT id, '上海' FROM orders WHERE id > 12;");
                     let image = ctx.load_texture(
                         "preview",
-                        egui::ColorImage::filled([4096, 1], egui::Color32::GREEN),
+                        egui::ColorImage::filled([4096, 128], egui::Color32::GREEN),
                         Default::default(),
                     );
-                    ui.image((image.id(), egui::vec2(390., 2.)));
+                    // Match the SFTP viewer's texture path and require visible
+                    // content, not just equal captures of a missing texture.
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(384., 12.), egui::Sense::hover());
+                    ui.painter().image(
+                        image.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                        egui::Color32::WHITE,
+                    );
                 });
             });
             let path = root.join(format!("sheet-{i}-{compact}.png"));
             cap.push(&ctx, &out, Some(&path))?;
+            let rgb = image::open(&path)?.into_rgb8();
+            assert!(
+                rgb.pixels().filter(|p| p.0 == [0, 255, 0]).count() >= 3000,
+                "missing 4096px preview, DPI {scale}"
+            );
             if compact {
                 let reference = root.join(format!("sheet-{i}-false.png"));
                 assert!(

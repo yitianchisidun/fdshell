@@ -88,6 +88,30 @@ fn retry_enter(ui: &Ui, session: u64) -> bool {
     })
 }
 
+fn host_prompt(ui: &mut Ui, key: &str, enabled: bool) -> Option<bool> {
+    ui.label(l(
+        "首次连接，请核对主机指纹。信任后将保存到系统 SSH 已知主机列表。",
+    ));
+    ui.add(
+        egui::Label::new(egui::RichText::new(key).monospace())
+            .wrap()
+            .selectable(true),
+    );
+    let mut answer = None;
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            if secondary(ui, l("取消")) {
+                answer = Some(false);
+            }
+            let hit = super::action(ui, l("信任并连接"), super::Role::Primary);
+            if hit.clicked() && !hit.double_clicked() && !hit.triple_clicked() {
+                answer = Some(true);
+            }
+        });
+    });
+    answer.filter(|_| enabled)
+}
+
 const SIDE_MIN: f32 = 600.;
 fn file_width_limit(width: f32) -> f32 {
     (width - 310.).clamp(super::theme::FILES_MIN, 450.)
@@ -1380,13 +1404,23 @@ impl Desktop {
         }
         if !live {
             let needs_password = status == Some(Status::Failed(crate::terminal::DENIED));
-            if enabled && !needs_password && retry_enter(ui, session) {
+            let fingerprint = self
+                .terminals
+                .get_mut(&session)
+                .and_then(|t| t.fingerprint(&p))
+                .map(str::to_owned);
+            if enabled && !needs_password && fingerprint.is_none() && retry_enter(ui, session) {
                 self.connect_terminal(ui.ctx(), p);
                 return;
             }
             let bounds = ui.available_rect_before_wrap().shrink(12.);
-            let width = bounds.width().clamp(40., 376.);
-            let top = bounds.top() + ((bounds.height() - 140.) * 0.42).max(0.);
+            let (width, height) = if fingerprint.is_some() {
+                (460., 200.)
+            } else {
+                (376., 140.)
+            };
+            let width = bounds.width().clamp(40., width);
+            let top = bounds.top() + ((bounds.height() - height) * 0.42).max(0.);
             let rect = egui::Rect::from_min_size(
                 egui::pos2(bounds.center().x - width * 0.5, top),
                 vec2(width, bounds.bottom() - top),
@@ -1400,6 +1434,29 @@ impl Desktop {
                         egui::RichText::new(format!("{}@{}", p.user, p.target())).monospace(),
                     );
                 });
+                if let Some(key) = fingerprint {
+                    let can_review = enabled
+                        && ui.memory(|m| m.top_modal_layer().is_none())
+                        && self.shell.tabs.owner(session) == p.id
+                        && self.book.profiles.contains(&p);
+                    let choice = ui
+                        .push_id(("ssh-host", session, &key), |ui| {
+                            host_prompt(ui, &key, can_review)
+                        })
+                        .inner;
+                    match choice {
+                        Some(true) => {
+                            if let Some(t) = self.terminals.get_mut(&session) {
+                                t.trust_and_connect(&self.runtime, ui.ctx(), &p, &key);
+                            }
+                        }
+                        Some(false) => {
+                            self.terminals.remove(&session);
+                        }
+                        None => {}
+                    }
+                    return;
+                }
                 if let Some(Status::Failed(reason)) = status
                     && (!needs_password
                         || self

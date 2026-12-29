@@ -1,5 +1,5 @@
 //! Bounded cursor scans, with literal prefix lookup on request. The directory and current key exchange
-//! ownership of one authenticated connection. Neither retains a password.
+//! ownership of one authenticated connection and a session-scoped sealed credential.
 use super::{Answer, LEASE, Link, Profile, Report};
 use crate::{Desktop, Probe, egui};
 use fdshell_contracts::{Action, Surface};
@@ -50,6 +50,7 @@ pub(crate) struct Page {
     pub overview: bool,
     pub expanded: bool,
     pub db_start: u32,
+    pub(crate) temporary: Option<super::wire::Temporary>,
     link: Option<Link>,
     since: Instant,
     watched: bool,
@@ -180,6 +181,7 @@ fn make_page(
         filter: prefix.clone(),
         prefix,
         target,
+        temporary: link.temporary.clone(),
         link: Some(link),
         since: Instant::now(),
         watched: false,
@@ -223,7 +225,7 @@ async fn browse(
             page.dbs = dbs;
             page.db_start = db / 32 * 32;
             if let Some(link) = &mut page.link {
-                page.info = crate::keys::logical::metadata(link, &page.names).await;
+                page.info = crate::keys::logical::metadata(link, &page.names).await?;
                 page.hashes = page
                     .names
                     .iter()
@@ -252,7 +254,7 @@ impl Page {
             let (mut stream, _) = listener.accept().await?;
             crate::keys::respond(&mut stream, "SCAN 0 COUNT 50", "*2\r\n$1\r\n0\r\n*0\r\n").await
         });
-        let link = resume(&p, None, true, true).await?;
+        let link = resume(&p, None, None, true, true).await?;
         let Report::Directory(page) = scan(link, p, 0, String::new()).await? else {
             return Err("missing directory".into());
         };
@@ -278,6 +280,7 @@ impl Page {
             filter: String::new(),
             prefix: String::new(),
             cursor: 15,
+            temporary: None,
             link: None,
             since: Instant::now(),
             watched: false,
@@ -326,6 +329,7 @@ impl Page {
 async fn resume(
     p: &Profile,
     reuse: Option<Link>,
+    temporary: Option<super::wire::Temporary>,
     unwatch: bool,
     probe: bool,
 ) -> Result<Link, &'static str> {
@@ -334,16 +338,27 @@ async fn resume(
         if !unwatch && !probe {
             return Ok(link);
         }
-        let cmd = if unwatch { "UNWATCH" } else { "PING" };
-        let check = async { redis::cmd(cmd).query_async::<String>(&mut link.inner).await };
-        if matches!(
-            tokio::time::timeout(Duration::from_secs(2), check).await,
-            Ok(Ok(_))
-        ) {
-            return Ok(link);
+        let check = async {
+            if unwatch {
+                let reply = redis::cmd("UNWATCH")
+                    .query_async::<redis::Value>(&mut link.inner)
+                    .await
+                    .map_err(|e| super::wire::probe_error(&e))?;
+                if reply != redis::Value::Okay {
+                    return Err("Redis 响应异常。");
+                }
+                Ok(())
+            } else {
+                link.probe().await
+            }
+        };
+        match tokio::time::timeout(Duration::from_secs(2), check).await {
+            Ok(Ok(())) => return Ok(link),
+            Ok(Err(e)) if e != crate::adapter::UNREACHABLE => return Err(e),
+            _ => {}
         }
     }
-    super::wire::connect(p, &p.password()?).await
+    super::wire::reopen(p, temporary).await
 }
 impl Desktop {
     pub(crate) fn browse_keys(&mut self, ctx: &egui::Context, mut p: Profile, request: Request) {
@@ -391,6 +406,7 @@ impl Desktop {
         let mut probe = false;
         let mut secret = zeroize::Zeroizing::default();
         let mut reuse = None;
+        let mut temporary = None;
         if let Request::Open(name) = &request
             && let Some(n) = self.key_tabs.find(p.id, p.db_index(), name)
         {
@@ -452,6 +468,7 @@ impl Desktop {
             {
                 tree.park(slot, k);
             }
+            temporary = tree.temporary.clone();
             if tree.active() && tree.target.same_target(&p) {
                 probe = tree.since.elapsed() > Duration::from_secs(3);
                 reuse = tree.link.take().filter(|l| !l.closed());
@@ -476,9 +493,9 @@ impl Desktop {
         let handle = self.runtime.spawn(async move {
             let result = tokio::time::timeout(Duration::from_secs(10), async {
                 let link = if matches!(request, Request::Start) {
-                    super::wire::connect(&p, &secret).await?
+                    super::wire::desktop(&p, &secret).await?
                 } else {
-                    resume(&p, reuse, unwatch, probe).await?
+                    resume(&p, reuse, temporary, unwatch, probe).await?
                 };
                 drop(secret);
                 browse(link, p, request, cursor, prefix, dbs, remainder).await
@@ -492,6 +509,8 @@ impl Desktop {
         self.probe = Some(Probe { handle, reply });
     }
 }
+#[cfg(test)]
+mod reconnect;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,7 +554,7 @@ mod tests {
             );
         }
         let details =
-            crate::keys::logical::metadata(&mut link, &["big".into(), "fields".into()]).await;
+            crate::keys::logical::metadata(&mut link, &["big".into(), "fields".into()]).await?;
         assert_eq!(details[0].length, Some(128 * 1024 * 1024));
         assert_eq!(details[1].length, Some(100001));
         let mut other = p.clone();
@@ -752,7 +771,7 @@ mod tests {
             .await?;
             Ok::<_, std::io::Error>(())
         });
-        let link = resume(&p, None, true, true).await?;
+        let link = resume(&p, None, None, true, true).await?;
         let Report::Directory(page) = scan(link, p, 7, String::new()).await? else {
             return Err("directory".into());
         };

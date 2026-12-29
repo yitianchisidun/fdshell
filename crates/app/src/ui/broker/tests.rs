@@ -475,15 +475,8 @@ fn preview_mqtt() -> std::result::Result<(), Box<dyn std::error::Error>> {
     use wgpu::*;
     let root = std::path::PathBuf::from(std::env::var("FDSHELL_MQTT_PREVIEW")?);
     let rt = tokio::runtime::Runtime::new()?;
-    let adapter = rt.block_on(
-        Instance::new(&wgpu::InstanceDescriptor::from_env_or_default())
-            .request_adapter(&Default::default()),
-    )?;
-    let (device, queue) = rt.block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        memory_hints: crate::graphics::memory(&adapter),
-        required_limits: crate::graphics::limits(&adapter, wgpu::Limits::default()),
-        ..Default::default()
-    }))?;
+    let setup = rt.block_on(crate::graphics::capture_device())?;
+    let (adapter, device, queue) = (setup.adapter, setup.device, setup.queue);
     let bench = std::env::var_os("FDSHELL_GLASS_BENCH").is_some();
     if bench {
         println!("Adapter: {}", adapter.get_info().name);

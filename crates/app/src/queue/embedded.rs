@@ -79,3 +79,43 @@ fn image_range_is_the_exact_helper() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn simultaneous_first_use_never_replaces_the_verified_program() -> io::Result<()> {
+    use std::sync::Barrier;
+    let dir = std::env::temp_dir().join(format!(
+        "fdshell-helper-{:016x}",
+        getrandom::u64().map_err(|_| io::ErrorKind::Other)?
+    ));
+    let start = Barrier::new(8);
+    let dir = &dir;
+    let results = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    super::verified_in(dir, "fixture")
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|t| t.join().map_err(|_| io::Error::other("worker"))?)
+            .collect::<io::Result<Vec<_>>>()
+    })?;
+    let file = &results[0].0;
+    assert_eq!(std::fs::read_dir(dir)?.count(), 1);
+    assert!(results.iter().all(|(p, _)| p == file));
+    let other = dir.join("other.tmp");
+    std::fs::write(&other, b"unverified")?;
+    let file = file.clone();
+    drop(results);
+    assert!(super::publish_image(&other, &file).is_err());
+    std::fs::remove_file(other)?;
+    std::fs::write(&file, b"incomplete")?;
+    assert!(
+        matches!(super::verified_in(dir,"fixture"),Err(e) if e.kind()==io::ErrorKind::InvalidData)
+    );
+    std::fs::remove_file(file)?;
+    std::fs::remove_dir(dir)
+}

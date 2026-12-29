@@ -113,7 +113,10 @@ async fn pair(a: Engine, b: Engine) -> Result<()> {
  assert_eq!(bp.jobs[0].columns[0].key,1);
  plan.mapping=Some(bp);
  plan.mode=0;assert_eq!(run(&p,&plan).await,Err(CHANGED));plan.mode=2;
+ plan.meter=meter::Meter::start(&plan,plan.tables.len());
  assert_eq!(run(&p,&plan).await?,130);
+ let status=plan.meter.snapshot().ok_or(INVALID)?;
+ assert_eq!((status.step,status.total,status.rows),(2,2,130));
  assert!(matches!(inspect(&p,&plan,&mut src,&mut dst).await,Err(CONFLICT)));
  let job=&plan.mapping.as_ref().ok_or(INVALID)?.jobs[0];
  let read=format!("{} WHERE {}=9007199254740993", Job{table:dest,..job.clone()}.select(b)?,b.quote("id")?);

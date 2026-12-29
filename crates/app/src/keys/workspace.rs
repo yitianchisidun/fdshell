@@ -112,7 +112,7 @@ impl Desktop {
             && let Some(id) = self.selected
             // Retain a small number of live directory tabs even without a key
             // open. Drafts keep their own lease and are never displaced.
-            && (self.key_tabs.count(id) > 0 || (page.active() && self.key_tabs.directories.len() < 4))
+            && (self.key_tabs.count(id) > 0 || ((page.active() || page.temporary.is_some()) && self.key_tabs.directories.len() < 4))
         {
             self.key_tabs.directories.insert(id, page);
         }
@@ -178,6 +178,11 @@ impl Desktop {
         }
     }
     pub(crate) fn forget_keys(&mut self, id: u64) {
+        // The console tab may outlive the directory. Release the old server
+        // session without deleting its command history or unfinished input.
+        if let Some(console) = self.consoles.get_mut(&id) {
+            console.disconnect();
+        }
         if self.key_tabs.active.is_some_and(|slot| slot.0 == id) {
             self.key_tabs.active = None;
             self.report = None;
@@ -246,6 +251,7 @@ mod tests {
         w.parked.insert(
             slot,
             Box::new(Snapshot {
+                temporary: None,
                 key: name.into(),
                 target,
                 browsing: true,

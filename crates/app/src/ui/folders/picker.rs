@@ -166,7 +166,7 @@ impl Picker {
         if let Some(name) = &mut self.new_name {
             enter = check::folder_name(ui, name, std::mem::take(&mut self.focus));
             if !name.trim().is_empty() && self.change(book, p).is_none() {
-                ui.colored_label(theme::colors(ui).danger, l("请换一个目录名称"));
+                ui.colored_label(theme::colors(ui).failure, l("请换一个目录名称"));
             }
         }
         let change = self.change(book, p);

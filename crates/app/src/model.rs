@@ -374,11 +374,12 @@ impl Profile {
             Some(ProtectedPassword::seal(binding, pem)?);
         Ok(())
     }
-    pub(crate) fn saved_for_new_target(&self, original: &Self) -> bool {
-        self.password_binding() != original.password_binding() && self.has_password()
+    pub(crate) fn credential_target(&self) -> String {
+        // Include transport policy without changing historical vault bindings.
+        format!("{}/{}", self.tls, self.password_binding())
     }
     pub(crate) fn restore_credential(&mut self, original: &Self) {
-        if self.id == original.id {
+        if self.id == original.id && self.saved_password != original.saved_password {
             self.saved_password.clone_from(&original.saved_password);
         }
     }

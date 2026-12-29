@@ -470,7 +470,7 @@ fn calendar(ui: &mut Ui, value: &str, today: &str, space: f32) -> Option<String>
             day.to_string(),
             egui::FontId::proportional(13.),
             if selected || date == today {
-                palette.primary
+                palette.focus
             } else if index % 7 >= 5 {
                 palette.muted
             } else {

@@ -201,7 +201,12 @@ fn legacy_row(row: &Row<'_>) -> Result<(u64, Entry)> {
     ))
 }
 
-pub(crate) struct Store(Connection, sealed::Keys, i64);
+pub(crate) struct Store(
+    Connection,
+    sealed::Keys,
+    i64,
+    #[cfg(test)] pub(super) super::journal::timing::Samples,
+);
 
 fn schema(db: &Connection) -> Result<Vec<String>> {
     db.prepare("SELECT sql FROM sqlite_schema WHERE name!='sqlite_sequence' ORDER BY rowid")?
@@ -321,7 +326,13 @@ impl Store {
                 db.pragma_update(None, "wal_autocheckpoint", 512)?;
             }
         }
-        Ok(Self(db, keys, seq))
+        Ok(Self(
+            db,
+            keys,
+            seq,
+            #[cfg(test)]
+            Default::default(),
+        ))
     }
     #[cfg(test)]
     fn append(&mut self, e: &Entry) -> Result<()> {
@@ -331,13 +342,19 @@ impl Store {
         &mut self,
         entries: impl IntoIterator<Item = &'a Entry>,
     ) -> Result<()> {
+        #[cfg(test)]
+        let mut clock = std::time::Instant::now();
         let mut next = self.2;
         let tx = self.0.transaction()?;
         for e in entries {
             next = next.checked_add(1).ok_or(Error::InvalidQuery)?;
             self.1.insert(&tx, next, e)?;
         }
+        #[cfg(test)]
+        self.3.lap(&mut clock, "insert");
         tx.commit()?;
+        #[cfg(test)]
+        self.3.lap(&mut clock, "commit");
         self.2 = next;
         Ok(())
     }

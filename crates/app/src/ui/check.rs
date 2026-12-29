@@ -4,13 +4,16 @@ use egui::{Ui, vec2};
 use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
 
+mod destination;
 type Outcome = Result<u128, &'static str>;
 type Pending = crate::task::Task<(u128, Option<String>)>;
 #[derive(Default)]
 pub(crate) struct Check {
+    pub(super) destination: destination::Destination,
     pub(super) connection_page: usize,
     pub(super) confirm_full: bool,
     pending: Option<Pending>,
+    warm: Option<crate::catalog::dm::Warm>,
     dm_picker: Option<crate::files::picker::Selection>,
     dm_preview: Option<Zeroizing<String>>,
     pub(super) pem: Option<crate::task::Task<Option<Zeroizing<String>>>>,
@@ -29,7 +32,9 @@ impl Check {
     }
     pub(super) fn invalidate_input(&mut self) {
         let picker = self.dm_picker.take();
+        let destination = std::mem::take(&mut self.destination);
         self.reset_form();
+        self.destination = destination;
         self.dm_picker = picker;
     }
     pub(super) fn dm_tls(&mut self, ui: &mut Ui, p: &mut Profile) {
@@ -138,7 +143,7 @@ impl Check {
         ui.add_enabled_ui(enabled, |ui| {
             // Never bind a secret until the user has supplied a local keystore.
             let mut pass = Zeroizing::<String>::default();
-            let hint = if saved {
+            let hint = if saved || self.destination.store_hint() {
                 "••••••••"
             } else {
                 l("密码")
@@ -268,6 +273,12 @@ impl Check {
         if stop {
             super::inline_loading(ui);
         }
+        if !stop && p.driver == "dm" && (hit.hovered() || hit.has_focus()) && !hit.clicked() {
+            self.warm
+                .get_or_insert_with(|| crate::catalog::dm::Warm::start(runtime));
+        } else if !hit.clicked() {
+            self.warm = None;
+        }
         if !hit.clicked()
             || (self.fingerprint.is_some() && (hit.double_clicked() || hit.triple_clicked()))
         {
@@ -296,6 +307,7 @@ impl Check {
         let use_saved = remember && input.is_empty() && profile.has_password();
         let secret = Zeroizing::new(input.to_owned());
         let approved = self.fingerprint.take();
+        let warm = self.warm.take();
         let task = Pending::start(runtime, ui.ctx(), "测试中断，请重试。", async move {
             let start = std::time::Instant::now();
             let password = if use_saved {
@@ -304,7 +316,8 @@ impl Check {
                 secret
             };
             let key =
-                crate::adapter::test_connection(&profile, &password, approved.as_deref()).await?;
+                crate::adapter::test_connection(&profile, &password, approved.as_deref(), warm)
+                    .await?;
             Ok((start.elapsed().as_millis(), key))
         });
         self.pending = Some(task);

@@ -70,7 +70,6 @@ impl Edge {
     }
 }
 pub(crate) const MAX_INDEX: usize = u32::MAX as usize - 1;
-pub(crate) const OUT_OF_RANGE: &str = "该页没有数据，请检查页码或刷新。";
 impl Window {
     pub fn ordered(size: usize, order: Option<Order>) -> Self {
         Self {
@@ -90,6 +89,12 @@ impl Window {
         }
         if page.pk.is_empty() {
             return None;
+        }
+        if reverse && page.rows.is_empty() {
+            // No last key exists after a jump past EOF. Resume at the previous offset.
+            let mut w = Self::ordered(page.size, page.order.clone());
+            w.index = page.index.checked_sub(1)?;
+            return Some(w);
         }
         let row = if reverse {
             page.rows.first()
@@ -169,7 +174,7 @@ impl Window {
             Some(edges) => edges[usize::from(reverse)].clone(),
             None => Self::from_page(v, reverse),
         };
-        if let Some(mut near) = near {
+        if let Some(mut near) = near.filter(|w| w.edge.is_some()) {
             let skip = index.abs_diff(v.index).saturating_sub(1) * v.size;
             if skip == 0 {
                 return near;
@@ -453,13 +458,9 @@ impl Window {
         Ok(())
     }
     pub fn finish(&self, data: &mut Preview) -> Result<()> {
-        if self.edge.is_none() && self.index != 0 && data.rows.is_empty() {
-            return Err(OUT_OF_RANGE);
-        }
-        if self.edge.is_some() && data.rows.is_empty() {
-            return Err(FAIL);
-        }
-        if self.reverse() {
+        if data.rows.is_empty() {
+            data.more = false;
+        } else if self.reverse() {
             data.rows.reverse();
             data.nulls.reverse();
             data.more = self.seek.as_ref().is_none_or(|s| s.more);
@@ -469,7 +470,7 @@ impl Window {
 }
 
 #[test]
-fn page_turn_rejects_missing_rows_and_reverses_nulls_with_values() -> Result<()> {
+fn page_turn_accepts_eof_and_reverses_nulls_with_values() -> Result<()> {
     for (pg, dm, ty) in [
         (true, false, "int4"),
         (false, false, "int"),
@@ -487,7 +488,13 @@ fn page_turn_rejects_missing_rows_and_reverses_nulls_with_values() -> Result<()>
             page.rows.clear();
             page.nulls.clear();
             Window::first(100).finish(&mut page)?;
-            assert!(window.finish(&mut page).is_err());
+            window.finish(&mut page)?;
+            assert!(page.rows.is_empty() && !page.more);
+            if !reverse {
+                let back = Window::from_page(&page, true).ok_or(FAIL)?;
+                assert_eq!(back.index, 1);
+                assert!(back.edge.is_none());
+            }
             page.rows.extend_from_slice(&data.rows[..2]);
             page.nulls.extend_from_slice(&data.nulls[..2]);
             page.nulls[0][1] = true;

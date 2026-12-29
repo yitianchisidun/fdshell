@@ -407,6 +407,7 @@ fn multi_page_render_probe() -> Check {
     let (mut app, _) = setup(&ctx)?;
     crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
     theme::install(&ctx);
+    ctx.add_plugin(crate::graphics::FontSheet::default());
     let mut cap = crate::ui::test_frame::Capture::new(&app.runtime, &ctx)?;
     theme::glass::set_enabled(
         &ctx,
@@ -421,7 +422,17 @@ fn multi_page_render_probe() -> Check {
     app.shell.tabs.open(Tab::Audit);
     app.brokers
         .insert(p.id, crate::ui::broker::Workspace::sample_feed(500));
-    let ids = fill(&mut app, 256)?;
+    // Include connection tabs opened implicitly by focusing a query.
+    let total = if std::env::var("FDSHELL_BENCH_PROFILE").as_deref() == Ok("daily") {
+        15usize
+    } else {
+        260usize
+    };
+    let extra = total
+        .checked_sub(app.shell.tabs.opened.len())
+        .ok_or("fixture overflow")?;
+    let ids = fill(&mut app, extra)?;
+    assert_eq!(app.shell.tabs.opened.len(), total);
     mark("loaded");
     for run in 0..2 {
         let mut durations = Vec::new();
@@ -437,6 +448,7 @@ fn multi_page_render_probe() -> Check {
             assert_eq!(app.selected_tab(), Some(target));
             let out = ctx.run(
                 egui::RawInput {
+                    max_texture_side: (i == 0).then(|| cap.texture_limit()),
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         vec2(1152., 720.),

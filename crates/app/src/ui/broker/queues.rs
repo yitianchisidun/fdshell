@@ -7,6 +7,8 @@ mod panels;
 #[cfg(test)]
 mod publish_tests;
 mod replay;
+#[cfg(test)]
+mod scroll;
 mod watch;
 use crate::queue::{self, Item, Request};
 use tokio::sync::oneshot;
@@ -153,8 +155,10 @@ impl Workspace {
         }
     }
     pub(crate) fn live(&self) -> bool {
-        !self.monitors.is_empty()
-            || self.pending.is_some()
+        !self.monitors.is_empty() || self.has_work()
+    }
+    pub(crate) fn has_work(&self) -> bool {
+        self.pending.is_some()
             || self.confirm.is_some()
             || self.replay.is_some()
             || !self.drafts.is_empty()
@@ -661,7 +665,7 @@ impl Workspace {
                     );
             }
             ui.scope_builder(
-                egui::UiBuilder::new().max_rect(side.shrink2(vec2(9., 0.))),
+                egui::UiBuilder::new().max_rect(side.shrink2(vec2(f32::from(panes::SIDE_PAD), 0.))),
                 |ui| {
                     ui.set_clip_rect(side.intersect(ui.clip_rect()));
                     ui.add_enabled_ui(!busy, |ui| self.navigation(ui, p, rt));
@@ -684,7 +688,7 @@ impl Workspace {
         }
         if !narrow || !self.sidebar {
             ui.scope_builder(
-                egui::UiBuilder::new().max_rect(area.shrink2(vec2(10., 0.))),
+                egui::UiBuilder::new().max_rect(area.shrink2(vec2(f32::from(panes::FEED_PAD), 0.))),
                 |ui| {
                     ui.set_clip_rect(area.intersect(ui.clip_rect()));
                     self.console(ui, p, rt, busy || need_password);
@@ -728,7 +732,7 @@ impl Workspace {
                     details::target(ui, name, &value);
                 }
                 if r.op == "ack" {
-                    ui.colored_label(theme::colors(ui).danger, l("确认后将移除一条消息。"));
+                    ui.colored_label(theme::colors(ui).failure, l("确认后将移除一条消息。"));
                 }
                 if r.op == "requeue" {
                     ui.label(l("重新入队可能改变消息顺序和投递状态。"));
@@ -840,30 +844,34 @@ impl Workspace {
             _ if rabbit => "queues",
             _ => "hash",
         };
-        egui::ScrollArea::vertical()
-            .id_salt("queue-resources")
-            .show_rows(ui, 31., filtered.len(), |ui, range| {
-                for i in range {
-                    let v = filtered[i];
-                    let hit = styled_row(
-                        ui,
-                        symbol,
-                        resource_label(v, exchanges),
-                        match tabs[self.tab].1 {
-                            "groups" => v.name == self.group,
-                            "exchanges" => v.name == self.request.exchange,
-                            "bindings" | "brokers" => false,
-                            _ => v.name == self.request.target,
-                        },
-                        31.,
-                        RowStyle::Code,
-                        &v.info,
-                    );
-                    if hit.clicked() {
-                        chosen = Some(i);
+        theme::edge_scroll(ui, f32::from(panes::SIDE_PAD), |ui, width| {
+            egui::ScrollArea::vertical()
+                .id_salt("queue-resources")
+                .auto_shrink([false, true])
+                .show_rows(ui, 31., filtered.len(), |ui, range| {
+                    ui.set_width(width);
+                    for i in range {
+                        let v = filtered[i];
+                        let hit = styled_row(
+                            ui,
+                            symbol,
+                            resource_label(v, exchanges),
+                            match tabs[self.tab].1 {
+                                "groups" => v.name == self.group,
+                                "exchanges" => v.name == self.request.exchange,
+                                "bindings" | "brokers" => false,
+                                _ => v.name == self.request.target,
+                            },
+                            31.,
+                            RowStyle::Code,
+                            &v.info,
+                        );
+                        if hit.clicked() {
+                            chosen = Some(i);
+                        }
                     }
-                }
-            });
+                })
+        });
         if let Some(i) = chosen {
             let v = filtered[i];
             let name = v.name.clone();
@@ -1177,7 +1185,7 @@ impl Workspace {
                                 let valid = self.valid_payload();
                                 if self.request.payload.len() > PAYLOAD_BYTES {
                                     ui.colored_label(
-                                        theme::colors(ui).danger,
+                                        theme::colors(ui).failure,
                                         l("内容超过 1 MiB，无法应用。"),
                                     );
                                 }
@@ -1197,7 +1205,7 @@ impl Workspace {
                                         || self.request.tags.contains("||"));
                                 if bad_tag {
                                     ui.colored_label(
-                                        theme::colors(ui).danger,
+                                        theme::colors(ui).failure,
                                         l("发布仅支持单个标签"),
                                     );
                                 }
@@ -1240,7 +1248,7 @@ impl Workspace {
             });
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(log), |ui| {
-            ui.set_clip_rect(log.intersect(ui.clip_rect()));
+            ui.shrink_clip_rect(log.with_max_x(log.right() + f32::from(panes::FEED_PAD)));
             if blocked && self.pending.is_some() && self.history.rows.is_empty() {
                 loading_panel(ui, log, false);
             } else {

@@ -1,5 +1,5 @@
 //! Redis directory: split at most five levels, keep the exact name for reads and copy.
-use super::{Desktop, Profile, TreeLevel, Ui, branch, egui, localize as l, secondary, styled_row};
+use super::{Desktop, Profile, TreeLevel, Ui, egui, localize as l, secondary};
 use super::{MENU_WIDTH, menu_item};
 use crate::keys::directory::{Node, Page, Request};
 use crate::ui::theme::Caption as _;
@@ -64,6 +64,9 @@ pub(super) fn db_menu(
     request
 }
 
+mod key_label;
+pub(super) use key_label::key_label;
+
 fn display(name: &str) -> &str {
     if name.is_empty() { "∅" } else { name }
 }
@@ -76,17 +79,51 @@ fn key_row(
     style: super::RowStyle,
 ) -> bool {
     let pick = ui.id().with(name);
-    let hit = styled_row(
-        ui,
-        if hash { "hash" } else { "key" },
-        display(short),
-        selected || super::picked(ui, pick),
-        if name == short { 32. } else { 28. },
-        style,
-        "",
+    let selected = selected || super::picked(ui, pick);
+    let tree = matches!(style, super::RowStyle::TreeCode);
+    let (row, hit) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), if name == short { 32. } else { 28. }),
+        egui::Sense::click(),
     );
-    if name != short {
-        hit.clone().on_hover_text(name);
+    let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+    hit.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            name,
+        )
+    });
+    if ui.is_rect_visible(row) {
+        super::theme::surface(ui, row, &hit, None, selected, super::theme::RADIUS);
+        let (inset, gap) = if tree {
+            (super::TREE_ARROW, super::TREE_GAP)
+        } else {
+            (10., 10.)
+        };
+        let icon = egui::Rect::from_center_size(
+            row.left_center() + egui::vec2(inset + 8., 0.),
+            egui::vec2(16., 16.),
+        );
+        super::paint_glyph(ui, if hash { "hash" } else { "key" }, icon);
+        let bounds = row
+            .with_min_x(icon.right() + gap)
+            .with_max_x(row.right() - gap);
+        if bounds.width() > 0. {
+            let layer = key_label::depth(&name[..name.len() - short.len()]);
+            let (label, clipped) = key_label(ui, display(short), bounds.width(), 13., layer);
+            ui.painter_at(bounds).galley(
+                bounds.left_center() - egui::vec2(0., label.size().y / 2.),
+                label,
+                ui.visuals().text_color(),
+            );
+            if clipped || name != short {
+                hit.clone().on_hover_ui(|ui| {
+                    ui.set_max_width(420.);
+                    ui.add(egui::Label::new(egui::RichText::new(name).monospace()).wrap());
+                });
+            }
+        }
     }
     let mut open = false;
     hit.context_menu(|ui| {
@@ -147,13 +184,15 @@ impl Tree<'_> {
             let toggle = ui
                 .horizontal(|ui| {
                     depth.indent(ui);
-                    let hit = branch(
+                    let layer = key_label::depth(&prefix[..prefix.len() - 1]);
+                    let hit = super::navigation::branch_row(
                         ui,
                         "folder",
-                        display(short),
+                        (display(short), Some(key_label::segment_color(ui, layer))),
                         &count.to_string(),
                         expanded,
                         false,
+                        None,
                     )
                     .on_hover_text(prefix);
                     let mut toggle = super::navigation_click(&hit);

@@ -67,9 +67,9 @@ pub(crate) fn time_columns(ui: &mut Ui, values: &mut [u8; 3], expanded: bool) ->
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, hit.enabled(), &label)
                 });
                 let fg = if hit.hovered() {
-                    palette.primary
+                    palette.focus
                 } else {
-                    palette.muted.gamma_multiply(0.76)
+                    palette.muted
                 };
                 ui.painter().text(
                     r.center(),

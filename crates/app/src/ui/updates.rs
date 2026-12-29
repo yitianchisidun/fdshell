@@ -1,5 +1,9 @@
 //! Public GitHub Releases only. No profile, shell, private repository or MCP credentials.
+mod download;
 mod install;
+
+use download::Download;
+use std::sync::Arc;
 
 use super::{brand, localize as l, option, primary, secondary, theme::Caption as _};
 use crate::egui::{self, Context, Ui, vec2};
@@ -161,21 +165,19 @@ impl Release {
     }
 }
 
-async fn request(expected: Option<(String, String)>) -> Answer {
-    let (op, seconds) = if expected.is_some() {
-        ("download", 320)
-    } else {
-        ("check", 18)
+async fn request(download: Option<Arc<Download>>) -> Answer {
+    let fetch = async {
+        if let Some(job) = &download {
+            return job.fetch().await;
+        }
+        let body = serde_json::json!({"Driver":"release","Op":"check","Target":VERSION});
+        crate::queue::exchange(zeroize::Zeroizing::new(body.to_string().into_bytes())).await
     };
-    let (version, digest) = expected.unwrap_or_else(|| (VERSION.to_owned(), String::new()));
-    let body = serde_json::json!({"Driver":"release","Op":op,"Target":version,"Key":digest});
-    let reply = tokio::time::timeout(
-        Duration::from_secs(seconds),
-        crate::queue::exchange(zeroize::Zeroizing::new(body.to_string().into_bytes())),
-    )
-    .await
-    .map_err(|_| FAILED)?
-    .map_err(|_| FAILED)?;
+    let seconds = if download.is_some() { 320 } else { 18 };
+    let reply = tokio::time::timeout(Duration::from_secs(seconds), fetch)
+        .await
+        .map_err(|_| FAILED)?
+        .map_err(|_| FAILED)?;
     match reply.error.as_str() {
         "" => {}
         "unpublished" => return Err("仓库尚未公开或暂无正式版本"),
@@ -190,15 +192,13 @@ async fn request(expected: Option<(String, String)>) -> Answer {
         .and_then(|mut items| items.pop())
         .ok_or(FAILED)?;
     let release = Release::parse(item)?;
-    if op == "check" {
+    let Some(job) = download else {
         let Some(file) = release else { return Ok(None) };
         return tokio::task::spawn_blocking(move || file.verify(true))
             .await
             .map_err(|_| FAILED)?;
-    }
-    let file = release
-        .filter(|f| f.version == version && !digest.is_empty() && f.digest == digest)
-        .ok_or(MISMATCH)?;
+    };
+    let file = release.filter(|f| job.matches(f)).ok_or(MISMATCH)?;
     tokio::task::spawn_blocking(move || file.verify(false))
         .await
         .map_err(|_| MISMATCH)?
@@ -246,6 +246,7 @@ pub(crate) struct Updates {
     confirmation: Option<Gate>,
     due: Option<Instant>,
     pending: Option<oneshot::Receiver<Answer>>,
+    download: Option<Arc<Download>>,
     status: &'static str,
     available: Option<Release>,
     dismissed: String,
@@ -291,16 +292,13 @@ impl Updates {
             if r.digest.is_empty() || r.installer.is_some() {
                 return;
             }
-            Some((r.version.clone(), r.digest.clone()))
+            Some(Arc::new(Download::new(r)))
         } else {
             None
         };
         let (tx, rx) = oneshot::channel();
-        self.status = if download {
-            "正在下载并校验…"
-        } else {
-            "正在检查…"
-        };
+        self.download = expected.clone();
+        self.status = if download { "" } else { "正在检查…" };
         self.pending = Some(rx);
         self.due = Some(Instant::now() + INTERVAL);
         self.last_request = Some(Instant::now());
@@ -336,6 +334,7 @@ impl Updates {
                 Ok(r) => r,
             };
             self.pending = None;
+            self.download = None;
             if result.is_ok() {
                 self.checked = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -468,14 +467,18 @@ impl Updates {
                         &format!("{}  v{}", l("可用更新"), r.version),
                         15.,
                     ));
-                    if r.size > 0 {
-                        ui.caption(format!("{:.1} MiB", r.size as f64 / 1048576.));
-                    }
                     if secondary(ui, l("查看发布说明")) {
                         ui.ctx()
                             .open_url(egui::OpenUrl::new_tab(format!("{PAGE}/tag/{}", r.tag)));
                     }
+                    if r.size > 0 && self.download.is_none() {
+                        ui.caption(format!("{:.1} MiB", r.size as f64 / 1048576.));
+                    }
                 });
+            }
+            if let Some(job) = &self.download {
+                job.show(ui);
+                return;
             }
             if !self.status.is_empty() && self.status != "发现新版本" {
                 let text = l(self.status);
@@ -484,7 +487,7 @@ impl Updates {
                 } else if busy {
                     ui.caption(text);
                 } else {
-                    ui.colored_label(super::theme::colors(ui).danger, text);
+                    ui.colored_label(super::theme::colors(ui).failure, text);
                 }
             }
             if busy {

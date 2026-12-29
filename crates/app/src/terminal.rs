@@ -2,6 +2,7 @@
 mod close;
 mod container;
 pub(crate) mod location;
+pub(crate) mod trust;
 pub(crate) mod view;
 pub(crate) mod viewport;
 use crate::{Profile, adapter, egui};
@@ -84,6 +85,7 @@ pub(crate) struct Terminal {
     // Only the terminal owns this transient, DPAPI-sealed SFTP identity.
     files: tokio::sync::oneshot::Receiver<Profile>,
     identity: Option<Profile>,
+    trust: trust::Pending,
     pub reported: Option<Status>,
 }
 impl Drop for Terminal {
@@ -109,7 +111,7 @@ impl Terminal {
         p: Profile,
         secret: Zeroizing<String>,
     ) -> Self {
-        Self::start(runtime, ctx, p, secret, None)
+        Self::start(runtime, ctx, p, secret, None, None)
     }
     pub(crate) fn container(
         rt: &tokio::runtime::Runtime,
@@ -117,7 +119,7 @@ impl Terminal {
         p: Profile,
         cmd: crate::docker::Command,
     ) -> Self {
-        Self::start(rt, ctx, p, Zeroizing::default(), Some(cmd))
+        Self::start(rt, ctx, p, Zeroizing::default(), Some(cmd), None)
     }
     fn start(
         runtime: &tokio::runtime::Runtime,
@@ -125,6 +127,7 @@ impl Terminal {
         p: Profile,
         secret: Zeroizing<String>,
         container: Option<crate::docker::Command>,
+        approved: Option<String>,
     ) -> Self {
         let screen = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
             vt100::Parser::DEFAULT_ROWS,
@@ -141,6 +144,7 @@ impl Terminal {
         let (state, rx) = watch::channel(Status::Connecting);
         let (login, files) = tokio::sync::oneshot::channel();
         let container_session = container.is_some();
+        let (review, trust) = trust::Pending::new();
         let task = runtime.spawn(async move {
             if let Some(cmd) = container {
                 let result =
@@ -162,14 +166,24 @@ impl Terminal {
                 })
                 .await
                 .map_err(|_| FAILURE)??;
-                let result = adapter::interactive(&profile, &secret).await?;
+                let result = if let Some(key) = approved.as_deref() {
+                    adapter::trusted_terminal(&profile, &secret, key).await?
+                } else {
+                    adapter::interactive(&profile, &secret).await?
+                };
                 Ok((result, profile))
             }
             .await;
             let result = match prepared {
-                Ok(((cmd, _lease), profile)) => {
-                    let _ = login.send(profile);
-                    run(cmd, input, sizes, output, &state, &ctx, &wake).await
+                Ok(((cmd, lease), profile)) => {
+                    let _ = login.send(profile.clone());
+                    let result = run(cmd, input, sizes, output, &state, &ctx, &wake).await;
+                    drop(lease);
+                    if result == Err(UNTRUSTED) && *state.borrow() == Status::Connecting {
+                        trust::inspect(profile, review, approved.as_deref()).await
+                    } else {
+                        result
+                    }
                 }
                 Err(reason) => Err(reason),
             };
@@ -200,6 +214,7 @@ impl Terminal {
             hints: Default::default(),
             files,
             identity: None,
+            trust,
             reported: None,
         }
     }
@@ -570,9 +585,9 @@ async fn run(
 }
 
 fn diagnosis(msg: &str) -> &'static str {
-    if msg.contains("Host key verification failed")
-        || msg.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
-    {
+    if msg.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+        adapter::HOST_CHANGED
+    } else if msg.contains("Host key verification failed") {
         UNTRUSTED
     } else if msg.contains("Permission denied") {
         DENIED

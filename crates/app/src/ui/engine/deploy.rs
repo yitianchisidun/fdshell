@@ -373,7 +373,7 @@ impl Studio {
                             }
                             if plan.public {
                                 ui.colored_label(
-                                    theme::colors(ui).danger,
+                                    theme::colors(ui).failure,
                                     l("包含非回环端口，请核对网络暴露范围。"),
                                 );
                             }

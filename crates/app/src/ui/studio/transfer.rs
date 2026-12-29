@@ -102,16 +102,19 @@ impl Options {
 
 impl Dialog {
     pub(super) fn load_tables(&mut self, app: &Desktop, ctx: &Context) {
-        let from = self.p.clone();
+        let from = app.sql_session(&self.p);
         self.error = None;
         self.choices = Some(Task::start(
             &app.runtime,
             ctx,
             manage::UNKNOWN,
             async move {
-                tokio::time::timeout(Duration::from_secs(30), manage::transfer::list(&from))
-                    .await
-                    .map_err(|_| crate::catalog::TIMEOUT)?
+                tokio::time::timeout(
+                    crate::catalog::metadata_timeout(&from, 30),
+                    manage::transfer::list(&from),
+                )
+                .await
+                .map_err(|_| crate::catalog::TIMEOUT)?
             },
         ));
     }
@@ -340,7 +343,7 @@ impl Dialog {
             state.names.clear();
             state.database_filter.clear();
             self.error = None;
-            let scope = p.clone();
+            let scope = app.sql_session(&p);
             p.database.clear();
             plan.destination = Some(p);
             state.lookup = Some(Task::start(
@@ -349,7 +352,7 @@ impl Dialog {
                 manage::UNKNOWN,
                 async move {
                     tokio::time::timeout(
-                        Duration::from_secs(12),
+                        crate::catalog::metadata_timeout(&scope, 12),
                         crate::catalog::directory::matching_names(scope, String::new()),
                     )
                     .await
@@ -427,7 +430,7 @@ impl Dialog {
         if migration {
             if driver == "postgres" {
                 ui.horizontal(|ui| {
-                    ui.caption(l("目标架构"));
+                    ui.caption(l("目标模式"));
                     field(ui, &mut plan.schema, "public");
                 });
             }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -39,7 +40,12 @@ func TestReleaseMetadata(t *testing.T) {
 			}
 			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.data))}
 		})}
-		got := lookupRelease(request{Op: "check"}, client, t.TempDir())
+		got := lookupRelease(
+			request{Op: "check"},
+			client,
+			t.TempDir(),
+			nil,
+		)
 		if got.Error != tc.want {
 			t.Errorf("status %d want %s got %s", tc.status, tc.want, got.Error)
 		}
@@ -73,7 +79,12 @@ func TestReleaseDownload(t *testing.T) {
 			}
 			return &http.Response{StatusCode: 200, ContentLength: -1, Body: io.NopCloser(strings.NewReader(body))}
 		})}
-		got := lookupRelease(request{Op: "download", Target: tc.version, Key: digest}, client, dir)
+		got := lookupRelease(
+			request{Op: "download", Target: tc.version, Key: digest},
+			client,
+			dir,
+			nil,
+		)
 		if got.Error != tc.want || tc.want == "changed" && calls != 1 {
 			t.Errorf("want %s got %s", tc.want, got.Error)
 		}
@@ -127,7 +138,12 @@ func TestPublicReleaseTag(t *testing.T) {
 					Body:       http.NoBody,
 				}
 			})}
-			got := lookupRelease(request{Op: "check", Target: "1.2.3"}, client, t.TempDir())
+			got := lookupRelease(
+				request{Op: "check", Target: "1.2.3"},
+				client,
+				t.TempDir(),
+				nil,
+			)
 			if calls != 1 || got.Error != tc.want {
 				t.Fatalf("calls=%d error=%q", calls, got.Error)
 			}
@@ -186,14 +202,24 @@ func TestRateLimitedRelease(t *testing.T) {
 				return resp
 			})}
 			dir := t.TempDir()
-			update := lookupRelease(request{Op: "check", Target: "1.2.2"}, client, dir)
+			update := lookupRelease(
+				request{Op: "check", Target: "1.2.2"},
+				client,
+				dir,
+				nil,
+			)
 			if downloads != 0 || len(update.Items) != 1 || update.Items[0].Name != "1.2.3" {
 				t.Fatal("check must only read metadata")
 			}
 			if (update.Items[0].Key == "") != (tc.want == "changed") {
 				t.Fatal("incorrect verified download availability")
 			}
-			got := lookupRelease(request{Op: "download", Target: "1.2.3", Key: sum}, client, dir)
+			got := lookupRelease(
+				request{Op: "download", Target: "1.2.3", Key: sum},
+				client,
+				dir,
+				nil,
+			)
 			if got.Error != tc.want || (tc.want == "changed" && downloads != 0) {
 				t.Fatalf("error=%q downloads=%d", got.Error, downloads)
 			}
@@ -202,5 +228,66 @@ func TestRateLimitedRelease(t *testing.T) {
 				t.Fatal("bad installer output")
 			}
 		})
+	}
+}
+
+func TestReleaseProgress(t *testing.T) {
+	t.Parallel()
+	const data = "actual package bytes"
+	asset := releaseAsset{
+		Name:   "fdshell-1.2.3-x64.msi",
+		Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(data))),
+		Size:   int64(len(data)),
+	}
+	cases := []struct {
+		name    string
+		body    string
+		success bool
+	}{
+		{name: "full", body: data, success: true},
+		{name: "truncated", body: data[:10]},
+		{name: "oversize", body: data + "!"},
+		{name: "wrong digest", body: "X" + data[1:]},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			var report bytes.Buffer
+			input := io.MultiReader(strings.NewReader(tc.body[:4]), strings.NewReader(tc.body[4:]))
+			err := asset.save(dir, input, &report)
+			if (err == nil) != tc.success {
+				t.Fatalf("save returned %v", err)
+			}
+			if !strings.HasPrefix(report.String(), "4\n") {
+				t.Fatalf("missing first write: %q", report.String())
+			}
+			if tc.success && !strings.HasSuffix(report.String(), fmt.Sprintln(len(data))) {
+				t.Fatalf("missing final count: %q", report.String())
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.success && len(files) != 0 {
+				t.Fatal("failed download left files behind")
+			}
+		})
+	}
+}
+
+func TestReleaseProgressStopsWhenReaderCloses(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	reader, writer := io.Pipe()
+	reader.Close()
+	defer writer.Close()
+	a := releaseAsset{Size: 3, Name: "fdshell-1.2.3-x64.msi"}
+	if err := a.save(dir, strings.NewReader("abc"), writer); err != io.ErrClosedPipe {
+		t.Fatalf("save returned %v", err)
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 0 {
+		t.Fatal("expected empty cache", err)
 	}
 }

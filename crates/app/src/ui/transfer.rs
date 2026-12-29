@@ -14,27 +14,7 @@ fn fraction(bytes: u64, total: u64, done: usize, count: usize) -> f32 {
 }
 
 fn progress(ui: &mut Ui, value: f32, color: egui::Color32, active: bool) {
-    let width = ui.available_width();
-    let (track, _) = ui.allocate_exact_size(egui::vec2(width, 4.), egui::Sense::hover());
-    ui.painter().rect_filled(
-        track,
-        2.,
-        ui.visuals().widgets.noninteractive.bg_stroke.color,
-    );
-    let fill = egui::Rect::from_min_size(track.min, egui::vec2((width * value).max(3.), 4.));
-    ui.painter().rect_filled(fill, 2., color);
-    if active && let Some(t) = super::theme::phase(ui, track) {
-        let w = (fill.width() * 0.28).min(40.);
-        let pulse = egui::Rect::from_min_size(
-            fill.min + egui::vec2((fill.width() + w) * t - w, 0.),
-            egui::vec2(w, 4.),
-        );
-        ui.painter().rect_filled(
-            pulse.intersect(fill),
-            2.,
-            egui::Color32::from_white_alpha(120),
-        );
-    }
+    super::progress_track(ui, Some(value), color, active);
 }
 impl Desktop {
     pub(super) fn upload_menu(&mut self, ui: &mut Ui) {
@@ -73,7 +53,7 @@ impl Desktop {
         let state = if failed {
             ui.visuals().error_fg_color
         } else if canceled {
-            super::theme::colors(ui).caution
+            super::theme::colors(ui).warn
         } else {
             super::success(ui)
         };
@@ -572,7 +552,7 @@ pub(super) fn status(ui: &mut Ui, state: &mut Transfer, history: &mut History, c
         }
         Transfer::Finished { result, .. } => match result {
             Ok(()) if history.rows.front().is_some_and(|r| r.tick.skipped > 0) => {
-                (l("有跳过项").into(), theme::colors(ui).caution, false)
+                (l("有跳过项").into(), theme::colors(ui).warn, false)
             }
             Ok(()) => (
                 l(if state.downloading() {
@@ -584,7 +564,7 @@ pub(super) fn status(ui: &mut Ui, state: &mut Transfer, history: &mut History, c
                 green,
                 false,
             ),
-            Err("已取消") => (l("已取消").into(), theme::colors(ui).caution, false),
+            Err("已取消") => (l("已取消").into(), theme::colors(ui).warn, false),
             Err(_) => (l("失败").into(), error, false),
         },
         Transfer::Idle => (l("文件传输").into(), muted, false),

@@ -289,7 +289,7 @@ impl ErrorNotice {
         };
         ui.ctx()
             .request_repaint_after(until.saturating_duration_since(now));
-        ui.colored_label(theme::colors(ui).danger, l(error));
+        ui.colored_label(theme::colors(ui).failure, l(error));
         if icon_button(ui, "dismiss", l("关闭"), vec2(26., 26.)).clicked() {
             self.0 = None;
             *error = "";

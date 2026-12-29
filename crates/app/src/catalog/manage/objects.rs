@@ -80,7 +80,7 @@ impl Object {
             || self.schema.starts_with("pg_")
             || self.schema == "information_schema"
         {
-            return Err("该架构受保护。");
+            return Err("该模式受保护。");
         }
         Ok(())
     }

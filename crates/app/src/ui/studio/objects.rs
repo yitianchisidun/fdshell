@@ -275,7 +275,7 @@ impl Desktop {
                 } else {
                     return;
                 }
-                let (target, schema) = (p.clone(), s.clone());
+                let (target, schema) = (self.sql_session(&p), s.clone());
                 self.studio.objects.lists.insert(
                     key,
                     (
@@ -294,7 +294,8 @@ impl Desktop {
                 return;
             }
             Command::Copy(o) => {
-                self.studio.objects.copy = Some(read_task(&self.runtime, ctx, p, o));
+                self.studio.objects.copy =
+                    Some(read_task(&self.runtime, ctx, self.sql_session(&p), o));
                 return;
             }
             Command::New(t) | Command::Duplicate(t) => (t, true, false),
@@ -336,7 +337,8 @@ impl Desktop {
         let Ok(k) = self.queries.insert(doc) else {
             return;
         };
-        let read = (!new || duplicate).then(|| read_task(&self.runtime, ctx, p.clone(), o.clone()));
+        let read = (!new || duplicate)
+            .then(|| read_task(&self.runtime, ctx, self.sql_session(&p), o.clone()));
         let mut editor = Editor::new(p, o, read, delete);
         editor.show_rows = data;
         if duplicate {

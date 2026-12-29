@@ -36,13 +36,14 @@ impl Source {
     fn load(&mut self, app: &Desktop, ctx: &Context, p: Profile) {
         self.reset();
         self.selected = Some(p.clone());
+        let p = app.sql_session(&p);
         self.lookup = Some(Task::start(
             &app.runtime,
             ctx,
             manage::UNKNOWN,
             async move {
                 tokio::time::timeout(
-                    Duration::from_secs(12),
+                    crate::catalog::metadata_timeout(&p, 12),
                     crate::catalog::directory::matching_names(p, String::new()),
                 )
                 .await

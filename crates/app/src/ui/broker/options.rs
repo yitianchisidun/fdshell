@@ -188,11 +188,11 @@ impl Composer {
                             field(ui, l("关联数据"), &mut self.correlation, "Base64");
                             if !self.response.is_empty() && !mqtt::topic(&self.response, false) {
                                 ui.colored_label(
-                                    theme::colors(ui).danger,
+                                    theme::colors(ui).failure,
                                     l("发布主题不能含通配符"),
                                 );
                             } else if STANDARD.decode(self.correlation.trim()).is_err() {
-                                ui.colored_label(theme::colors(ui).danger, l("格式无效"));
+                                ui.colored_label(theme::colors(ui).failure, l("格式无效"));
                             }
                         }
                         _ => {

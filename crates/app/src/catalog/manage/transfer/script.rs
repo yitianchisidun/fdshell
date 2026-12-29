@@ -534,6 +534,7 @@ async fn statement(
     input: &mut BufReader<tokio::fs::File>,
     driver: &str,
     s: &mut Vec<u8>,
+    progress: &mut meter::Reader<'_>,
 ) -> Result<bool> {
     s.clear();
     let mut quote = None;
@@ -547,6 +548,7 @@ async fn statement(
         if n == 0 {
             return Ok(start != 0);
         }
+        progress.advance(n);
         if s.len() > SIZE as usize {
             return Err(LARGE);
         }
@@ -665,6 +667,7 @@ async fn preflight(
     link: &mut Link,
     p: &Profile,
     plan: &Plan,
+    progress: &mut meter::Reader<'_>,
 ) -> Result<()> {
     use tokio::io::AsyncSeekExt;
     let mut known = BTreeMap::<String, Vec<Field>>::new();
@@ -673,7 +676,7 @@ async fn preflight(
     let mut identity = Identity::default();
     let mut line = Vec::new();
     let mut budget = 0;
-    while statement(input, &p.driver, &mut line).await? {
+    while statement(input, &p.driver, &mut line, progress).await? {
         let s = std::str::from_utf8(&line).map_err(|_| FORMAT)?;
         let mut tok = Tokens::new(s.trim().trim_end_matches(';'), &p.driver);
         while !tok.rest.trim().is_empty() {
@@ -766,13 +769,17 @@ async fn preflight(
 }
 pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Path) -> Result<u64> {
     let file = tokio::fs::File::open(path).await.map_err(|_| FILE)?;
-    if !file.metadata().await.map_err(|_| FILE)?.is_file() {
+    let meta = file.metadata().await.map_err(|_| FILE)?;
+    if !meta.is_file() {
         return Err(FILE);
     }
     let mut input = BufReader::with_capacity(128 * 1024, file);
     let pg = matches!(link, Link::Pg(_));
-    if !pg && plan.with_ddl {
-        preflight(&mut input, link, p, plan).await?;
+    let check = !pg && plan.with_ddl;
+    let mut progress = meter::Reader::new(&plan.meter, meta.len(), check);
+    if check {
+        preflight(&mut input, link, p, plan, &mut progress).await?;
+        plan.meter.phase("导入数据");
     }
     let mut current: Option<(Table, Vec<Field>)> = None;
     let mut batch = Batch::default();
@@ -787,7 +794,7 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
     let mut identity = Identity::default();
     let mut line = Vec::new();
     let mut budget = 0;
-    while statement(&mut input, &p.driver, &mut line).await? {
+    while statement(&mut input, &p.driver, &mut line, &mut progress).await? {
         let s = std::str::from_utf8(&line).map_err(|_| FORMAT)?;
         let mut tok = Tokens::new(s.trim().trim_end_matches(';'), &p.driver);
         while !tok.rest.trim().is_empty() {
@@ -834,6 +841,10 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
                 }
                 let t = tok.table(p, plan)?;
                 let schema = ddl::parse(&mut tok)?;
+                plan.meter.focus(&t);
+                if !pg {
+                    plan.meter.non_atomic();
+                }
                 ddl::create(link, &t, &schema, pg).await?;
                 created.insert((t.schema, t.name));
                 structures += 1;
@@ -845,13 +856,16 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
             identity.check(Some(&t))?;
             if current.as_ref().is_none_or(|(old, _)| old != &t) {
                 if let Some((old, cols)) = &current {
-                    total += batch.flush(link, old, cols).await?;
+                    let n = batch.flush(link, old, cols).await?;
+                    plan.meter.rows(n);
+                    total += n;
                     advance_sequences(link, old).await?;
                 }
                 if !pending {
                     exec(link, "START TRANSACTION".into()).await?;
                     pending = true;
                 }
+                plan.meter.focus(&t);
                 check_table(link, &t).await?;
                 current = Some((t.clone(), columns(link, &t, pg, false).await?));
             }
@@ -860,7 +874,9 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
             loop {
                 let row = next_row(&mut tok, &names)?;
                 cooperate(&mut budget).await;
-                total += batch.push(link, &t, cols, row).await?;
+                let n = batch.push(link, &t, cols, row).await?;
+                plan.meter.rows(n);
+                total += n;
                 if !tok.eat(",") {
                     break;
                 }
@@ -872,13 +888,16 @@ pub(super) async fn import(link: &mut Link, p: &Profile, plan: &Plan, path: &Pat
     }
     identity.check(None)?;
     if let Some((t, cols)) = &current {
-        total += batch.flush(link, t, cols).await?;
+        let n = batch.flush(link, t, cols).await?;
+        plan.meter.rows(n);
+        total += n;
         advance_sequences(link, t).await?;
     }
     if total == 0 && structures == 0 {
         return Err("文件没有可导入的数据。");
     }
     if pending {
+        plan.meter.phase("提交中");
         exec(link, "COMMIT".into()).await.map_err(|_| UNKNOWN)?;
     }
     Ok(total)

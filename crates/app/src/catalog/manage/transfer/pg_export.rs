@@ -92,6 +92,7 @@ pub(super) async fn export(
     width: usize,
     encoder: &mut Encoder<'_>,
     writer: &mut tokio::io::BufWriter<tokio::fs::File>,
+    meter: &super::meter::Meter,
 ) -> Result<u64> {
     let sql = format!("COPY ({projection}) TO STDOUT (FORMAT BINARY)");
     let mut stream = c.copy_out_raw(&sql).await.map_err(failure)?;
@@ -123,6 +124,7 @@ pub(super) async fn export(
         })?;
         writer.write_all(line).await.map_err(|_| FILE)?;
         count += 1;
+        meter.streamed(count);
         if count % 512 == 0 {
             tokio::task::yield_now().await;
         }

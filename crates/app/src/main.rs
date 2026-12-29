@@ -95,8 +95,8 @@ struct Desktop {
 /// Only built-in system font names are read. Borrow their bytes for the
 /// lifetime of this process so ab_glyph can parse FontRef instead of
 /// cloning an entire TTC for each egui font collection and DPI change.
-fn desktop_fonts() -> egui::FontDefinitions {
-    type Face = (&'static str, &'static [u8]);
+type Face = (&'static str, &'static [u8]);
+fn system_faces() -> &'static [Face] {
     static SYSTEM: std::sync::LazyLock<Vec<Face>> = std::sync::LazyLock::new(|| {
         #[cfg(windows)]
         let dir = winsafe::GetSystemDirectory()
@@ -144,8 +144,15 @@ fn desktop_fonts() -> egui::FontDefinitions {
         }
         files
     });
+    SYSTEM.as_slice()
+}
+fn mono_available(font: model::MonoFont) -> bool {
+    font.file().is_none() || system_faces().iter().any(|(key, _)| *key == font.name())
+}
+
+fn desktop_fonts() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    for (key, bytes) in SYSTEM.iter() {
+    for (key, bytes) in system_faces() {
         fonts
             .font_data
             .insert((*key).into(), egui::FontData::from_static(bytes).into());
@@ -175,6 +182,14 @@ fn desktop_fonts() -> egui::FontDefinitions {
 }
 fn apply_mono(ctx: &egui::Context, mut fonts: egui::FontDefinitions, font: model::MonoFont) {
     select_mono(&mut fonts, font);
+    // Do not parse unused fonts or compare the contents of every CJK file
+    // when switching monospace. A different active font changes the font
+    // map itself, before egui reaches the large shared fallback entries.
+    for other in model::MonoFont::ALL {
+        if other != font && other.file().is_some() {
+            fonts.font_data.remove(other.name());
+        }
+    }
     ctx.set_fonts(fonts);
 }
 fn select_mono(fonts: &mut egui::FontDefinitions, font: model::MonoFont) {
@@ -395,18 +410,20 @@ impl Desktop {
         let secret = if tcp {
             Zeroizing::default()
         } else if self.secret.is_empty() {
-            match p.password() {
+            // Explicit input always wins. Never pass the temporary login to
+            // another profile, another endpoint or a background MCP request.
+            let password = if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
+                self.sql_session(&p).password()
+            } else {
+                p.password()
+            };
+            match password {
                 Ok(secret) => secret,
                 Err(e) => {
                     self.notice = e.into();
                     return;
                 }
             }
-        } else if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") && p.database.is_empty()
-        {
-            // The bounded picker uses a short-lived metadata connection. Keep
-            // this one-time password only in the current profile until selection.
-            self.secret.clone()
         } else {
             std::mem::take(&mut self.secret)
         };
@@ -414,6 +431,13 @@ impl Desktop {
         let ctx = ctx.clone();
         let key = self.redis_key.clone();
         let cursor = self.check.access.cursor.clone();
+        let handoff = if !tcp && p.driver == "dm" && !p.database.is_empty() {
+            self.db_lists
+                .get_mut(&p.id)
+                .and_then(|page| page.handoff.take())
+        } else {
+            None
+        };
         self.expiry_dialog = None;
         let handle = self.runtime.spawn(async move {
             let output = if !tcp
@@ -421,6 +445,10 @@ impl Desktop {
                 && p.database.is_empty()
             {
                 adapter::list_databases(&p, &secret, cursor).await
+            } else if handoff.is_some() {
+                adapter::open_using(&p, &secret, false, handoff)
+                    .await
+                    .map(Report::Catalog)
             } else {
                 adapter::run(&p, &secret, tcp, key).await
             };
@@ -687,7 +715,7 @@ impl Desktop {
                         }
                         Ok(r) => self.report = Some(r),
                         Err(e) => {
-                            if self.directory.is_some() || e == catalog::paging::OUT_OF_RANGE {
+                            if self.directory.is_some() {
                                 ui::feedback::post(ctx, ui::feedback::Tone::Failure, e);
                             }
                             self.notice = e.into();
@@ -741,7 +769,12 @@ fn main() -> eframe::Result {
     let layout = ui::layout::Layout::load();
     let normal = Arc::new(std::sync::OnceLock::new());
     let restore = normal.clone();
-    let wgpu_options = graphics::configuration();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .map_err(|e| eframe::Error::AppCreation(e.into()))?;
+    let wgpu_options = runtime.block_on(graphics::configuration());
     let options = eframe::NativeOptions {
         wgpu_options,
         renderer: eframe::Renderer::Wgpu,
@@ -764,16 +797,13 @@ fn main() -> eframe::Result {
         "fdshell",
         options,
         Box::new(move |cc| {
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .worker_threads(2)
-                .build()?;
             let startup = match preload {
                 Ok(worker) => worker.join().map_err(|_| "desktop initialization failed")?,
                 Err(_) => Startup::load(),
             };
             cc.egui_ctx.add_plugin(graphics::FontSheet::default());
             if let Some(state) = &cc.wgpu_render_state {
+                graphics::install_reuse(&cc.egui_ctx, state);
                 ui::theme::glass::install(
                     &cc.egui_ctx,
                     &state.device,
@@ -810,6 +840,31 @@ mod font_tests {
         }
         first.families.clear();
         assert!(!second.families.is_empty());
+    }
+
+    #[test]
+    fn switching_mono_only_loads_the_requested_face() {
+        let ctx = egui::Context::default();
+        for face in model::MonoFont::ALL.into_iter().chain([MonoFont::Hack]) {
+            let fonts = desktop_fonts();
+            let available = fonts.font_data.contains_key(face.name());
+            apply_mono(&ctx, fonts, face);
+            let _ = ctx.run(Default::default(), |ctx| {
+                ctx.fonts(|f| {
+                    let fonts = f.definitions();
+                    for other in model::MonoFont::ALL {
+                        let loaded = fonts.font_data.contains_key(other.name());
+                        assert_eq!(
+                            loaded,
+                            other.file().is_none() || (available && face == other)
+                        );
+                    }
+                    if available {
+                        assert_eq!(fonts.families[&egui::FontFamily::Monospace][0], face.name());
+                    }
+                });
+            });
+        }
     }
 
     #[test]

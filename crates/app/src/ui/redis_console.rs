@@ -46,6 +46,16 @@ impl Desktop {
             c.history = None;
             c.db = db;
         }
+        if !c.connected()
+            && !c.busy()
+            && c.temporary.is_none()
+            && let Some(page) = self
+                .directory
+                .as_ref()
+                .filter(|page| page.target.redis_scope(p))
+        {
+            c.temporary = page.temporary.clone();
+        }
         c.title = format!("{} · {}", l("控制台"), p.name);
         c.focus = true;
         c.menu_open = false;
@@ -109,7 +119,10 @@ impl Desktop {
                                 },
                             );
                         });
-                        if !c.busy() && !c.connected() && (!p.has_password() || c.error.is_some()) {
+                        if !c.busy()
+                            && !c.connected()
+                            && ((!p.has_password() && c.temporary.is_none()) || c.error.is_some())
+                        {
                             ui.horizontal_wrapped(|ui| {
                                 ui.scope(|ui| {
                                     ui.set_width(ui.available_width().min(242.));

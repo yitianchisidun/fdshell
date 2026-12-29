@@ -88,7 +88,32 @@ func (r githubRelease) windows() releaseAsset {
 
 var errDigest = errors.New("release digest mismatch")
 
-func (asset releaseAsset) save(dir string, src io.Reader) error {
+// Only opted-in downloads prefix the final JSON object with byte counts.
+// Count chunks after both the file and hash accepted them. Slow links still
+// report their first chunk, and fast links send at most ten updates per second.
+type downloadMeter struct {
+	out     io.Writer
+	size    int64
+	written int64
+	next    time.Time
+}
+
+func (m *downloadMeter) Write(data []byte) (int, error) {
+	m.written += int64(len(data))
+	if m.written > m.size {
+		return 0, errDigest
+	}
+	now := time.Now()
+	if m.written == m.size || !now.Before(m.next) {
+		if _, err := fmt.Fprintln(m.out, m.written); err != nil {
+			return 0, err
+		}
+		m.next = now.Add(100 * time.Millisecond)
+	}
+	return len(data), nil
+}
+
+func (asset releaseAsset) save(dir string, src io.Reader, progress io.Writer) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
@@ -98,7 +123,12 @@ func (asset releaseAsset) save(dir string, src io.Reader) error {
 	}
 	defer os.Remove(file.Name())
 	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(file, h), io.LimitReader(src, asset.Size+1))
+	sink := io.MultiWriter(file, h)
+	if progress != nil {
+		meter := &downloadMeter{out: progress, size: asset.Size}
+		sink = io.MultiWriter(file, h, meter)
+	}
+	n, copyErr := io.Copy(sink, io.LimitReader(src, asset.Size+1))
 	err = file.Close()
 	if copyErr != nil {
 		return copyErr
@@ -112,7 +142,7 @@ func (asset releaseAsset) save(dir string, src io.Reader) error {
 	return os.Rename(file.Name(), filepath.Join(dir, asset.Name))
 }
 
-func publicRelease(q request) result {
+func publicRelease(q request, progress io.Writer) result {
 	transport := &http.Transport{
 		Proxy:           http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
@@ -123,10 +153,15 @@ func publicRelease(q request) result {
 	if err != nil {
 		return result{Error: "local"}
 	}
-	return lookupRelease(q, client, filepath.Join(dir, "fdshell", "updates"))
+	return lookupRelease(
+		q,
+		client,
+		filepath.Join(dir, "fdshell", "updates"),
+		progress,
+	)
 }
 
-func lookupRelease(q request, client *http.Client, dir string) result {
+func lookupRelease(q request, client *http.Client, dir string, progress io.Writer) result {
 	if q.Op != "check" && q.Op != "download" {
 		return result{Error: "input"}
 	}
@@ -166,7 +201,7 @@ func lookupRelease(q request, client *http.Client, dir string) result {
 		if file.ContentLength >= 0 && file.ContentLength != asset.Size {
 			return result{Error: "digest"}
 		}
-		if err = asset.save(dir, file.Body); err != nil {
+		if err = asset.save(dir, file.Body, progress); err != nil {
 			if errors.Is(err, errDigest) {
 				return result{Error: "digest"}
 			}

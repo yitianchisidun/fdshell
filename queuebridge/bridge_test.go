@@ -27,7 +27,7 @@ func TestDeniedWithoutNetwork(t *testing.T) {
 			}
 		}
 	}
-	r := execute(strings.NewReader("{\"op\":\"probe\",\"password\":\"sentinel\",\"unknown\":1}"))
+	r := execute(strings.NewReader("{\"op\":\"probe\",\"password\":\"sentinel\",\"unknown\":1}"), nil)
 	if r.Error != "input" {
 		t.Fatal(r.Error)
 	}

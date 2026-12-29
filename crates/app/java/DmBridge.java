@@ -59,7 +59,10 @@ public final class DmBridge {
                     int n = ps.executeUpdate();
                     out.writeInt(0); out.writeInt(Math.max(n,0)); return;
                 }
-                try (ResultSet rs = ps.executeQuery()) {
+                // A rejected query has no result frame yet. Report the SQL error and
+                // keep the link usable. After streaming starts a partial frame is fatal.
+                ResultSet result = ps.executeQuery();
+                try (ResultSet rs = result) {
                     ResultSetMetaData md = rs.getMetaData();
                     int n = md.getColumnCount();
                     if (op == 5) {
@@ -87,7 +90,31 @@ public final class DmBridge {
         }
         out.writeInt(0);
     }
+    // Only small protocol codes cross the pipe. JDBC messages can include
+    // connection parameters. Do not parse localized messages or print them.
+    static int loginStatus(Exception error) {
+        int fallback = 1;
+        Throwable cause = error;
+        for (int i = 0; cause != null && i < 12; i++, cause = cause.getCause()) {
+            if (cause instanceof javax.net.ssl.SSLException ||
+                cause instanceof java.security.cert.CertificateException) return 3;
+            if (cause instanceof java.net.ConnectException ||
+                cause instanceof java.net.NoRouteToHostException ||
+                cause instanceof java.net.UnknownHostException) return 2;
+            if (cause instanceof java.net.SocketTimeoutException ||
+                cause instanceof SQLTimeoutException) return 5;
+            if (cause instanceof java.net.SocketException) fallback = 6;
+            if (cause instanceof SQLException sql) {
+                String state = sql.getSQLState();
+                if ("28000".equals(state) || "28P01".equals(state) ||
+                    sql.getErrorCode() == -2501) return 4;
+                if ("08S01".equals(state)) fallback = 6;
+            }
+        }
+        return fallback;
+    }
     public static void main(String[] args) {
+        boolean connecting = true;
         System.setOut(new PrintStream(OutputStream.nullOutputStream()));
         try {
             Class.forName("dm.jdbc.driver.DmDriver");
@@ -100,13 +127,15 @@ public final class DmBridge {
             if (host!=null) {
                 var store=java.nio.file.Path.of(read());
                 String password=read();
-                DmTls.install(host,store,password);
+                try { DmTls.install(host,store,password); }
+                catch (Exception e) { out.writeInt(3); out.flush(); return; }
                 auth.setProperty("sslFilesPath",store.getParent().toString());
                 auth.setProperty("sslKeystorePass",password);
                 auth.setProperty("sslProtocol","TLSv1.2");
             }
             try (Connection db = DriverManager.getConnection(url,auth)) {
                 if (host!=null) DmTls.requireVerified();
+                connecting = false;
                 out.writeInt(0); out.flush();
                 while (true) {
                     int op = in.read();
@@ -116,6 +145,12 @@ public final class DmBridge {
                     out.flush();
                 }
             }
-        } catch (Exception ignored) { System.exit(1); }
+        } catch (Exception e) {
+            if (connecting) {
+                try { out.writeInt(loginStatus(e)); out.flush(); }
+                catch (IOException ignored) {}
+            }
+            System.exit(1);
+        }
     }
 }

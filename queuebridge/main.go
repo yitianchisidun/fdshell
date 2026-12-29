@@ -130,7 +130,7 @@ func run(ctx context.Context, q request) ([]item, error) {
 	}
 	return nil, invalid
 }
-func execute(in io.Reader) (out result) {
+func execute(in io.Reader, progress io.Writer) (out result) {
 	defer func() {
 		if recover() != nil {
 			out = result{Error: "protocol"}
@@ -146,7 +146,11 @@ func execute(in io.Reader) (out result) {
 		return dmRuntime(q)
 	}
 	if q.Driver == "release" {
-		return publicRelease(q)
+		if q.Op != "download-progress" {
+			return publicRelease(q, nil)
+		}
+		q.Op = "download"
+		return publicRelease(q, progress)
 	}
 	if q.Driver == "public-compose" {
 		return publicFile(q)
@@ -228,7 +232,7 @@ func main() {
 		}
 		return
 	}
-	data, err := json.Marshal(execute(os.Stdin))
+	data, err := json.Marshal(execute(os.Stdin, out))
 	if err != nil || len(data) > 8<<20 {
 		data = []byte("{\"Error\":\"size\"}")
 	}

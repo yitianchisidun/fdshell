@@ -146,6 +146,11 @@ pub(super) fn install(path: &Path, data: &[u8]) -> Result<()> {
     if matches() {
         return Ok(());
     }
+    static FIRST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _first = FIRST.lock().unwrap_or_else(|e| e.into_inner());
+    if matches() {
+        return Ok(());
+    }
     let tmp = path.with_extension(format!("{}.tmp", getrandom::u64().map_err(|_| JVM)?));
     let mut file = std::fs::File::create_new(&tmp).map_err(|_| DRIVER)?;
     let written = file.write_all(data);

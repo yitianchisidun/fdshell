@@ -667,8 +667,8 @@ impl Library {
                 ui.visuals().widgets.noninteractive.bg_stroke,
             );
         }
-        pane(ui, rail.shrink(8.), |ui| {
-            ScrollArea::vertical().id_salt("modules").show(ui, |ui| {
+        pane(ui, rail.shrink(1.), |ui| {
+            theme::panel_scroll(ui, "modules", 8, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
                 let slide = theme::Slide::new(ui, ui.id().with("reference-drivers"));
                 let modules = [
@@ -741,80 +741,88 @@ impl Library {
             return;
         }
         let page = page_at(self.selected, self.results.len());
-        pane(ui, list.shrink(8.), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.;
-            let mut scroll = ScrollArea::vertical()
-                .id_salt("matches")
-                .auto_shrink([false, false]);
-            if reset || (self.reveal && !self.visible.contains(&self.selected)) {
-                let top = ((self.selected - page.start) as f32 * ROW_HEIGHT
-                    - ui.available_height() * 0.5)
-                    .max(0.);
-                scroll = scroll.vertical_scroll_offset(top);
-            }
-            self.reveal = false;
-            let output = scroll.show_rows(ui, ROW_HEIGHT, page.len(), |ui, range| {
-                for offset in range {
-                    let i = page.start + offset;
-                    let entry = self.results[i];
-                    let (id, name) = entry.summary(notes);
-                    let icon = if matches!(entry, Entry::Personal(_)) {
-                        "book"
-                    } else {
-                        id
-                    };
-                    let scope = if self.driver.is_empty() || matches!(self.driver, "sql" | "queues")
-                    {
-                        driver_name(id)
-                    } else {
-                        ""
-                    };
-                    let suffix = match (self.uses(entry), scope) {
-                        (0, _) => Cow::Borrowed(scope),
-                        (_, "") => Cow::Borrowed("★"),
-                        _ => Cow::Owned(format!("★ {scope}")),
-                    };
-                    if crate::ui::styled_row(
-                        ui,
-                        icon,
-                        name,
-                        self.selected == i,
-                        ROW_HEIGHT,
-                        if matches!(entry, Entry::Builtin(_)) {
-                            crate::ui::RowStyle::Code
-                        } else {
-                            crate::ui::RowStyle::Label
-                        },
-                        &suffix,
-                    )
-                    .on_hover_ui(|ui| {
-                        ui.label(format!("{} · {}", name, driver_name(id)));
-                        if let Entry::Builtin(c) = entry {
-                            ui.caption(c.description);
-                        }
-                    })
-                    .clicked()
-                    {
-                        self.selected = i;
-                        self.focus = true;
-                    }
+        pane(ui, list.shrink(1.), |ui| {
+            // Keep the virtual row stride independent of the floating thumb.
+            let mut body = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(8.)));
+            theme::edge_scroll(&mut body, 8., |ui, width| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                let mut scroll = ScrollArea::vertical()
+                    .id_salt("matches")
+                    .scroll_bar_rect(list.shrink(1.))
+                    .auto_shrink([false, false]);
+                if reset || (self.reveal && !self.visible.contains(&self.selected)) {
+                    let top = ((self.selected - page.start) as f32 * ROW_HEIGHT
+                        - ui.available_height() * 0.5)
+                        .max(0.);
+                    scroll = scroll.vertical_scroll_offset(top);
                 }
+                self.reveal = false;
+                let output = scroll.show_rows(ui, ROW_HEIGHT, page.len(), |ui, range| {
+                    ui.set_width(width);
+                    for offset in range {
+                        let i = page.start + offset;
+                        let entry = self.results[i];
+                        let (id, name) = entry.summary(notes);
+                        let icon = if matches!(entry, Entry::Personal(_)) {
+                            "book"
+                        } else {
+                            id
+                        };
+                        let scope =
+                            if self.driver.is_empty() || matches!(self.driver, "sql" | "queues") {
+                                driver_name(id)
+                            } else {
+                                ""
+                            };
+                        let suffix = match (self.uses(entry), scope) {
+                            (0, _) => Cow::Borrowed(scope),
+                            (_, "") => Cow::Borrowed("★"),
+                            _ => Cow::Owned(format!("★ {scope}")),
+                        };
+                        if crate::ui::styled_row(
+                            ui,
+                            icon,
+                            name,
+                            self.selected == i,
+                            ROW_HEIGHT,
+                            if matches!(entry, Entry::Builtin(_)) {
+                                crate::ui::RowStyle::Code
+                            } else {
+                                crate::ui::RowStyle::Label
+                            },
+                            &suffix,
+                        )
+                        .on_hover_ui(|ui| {
+                            ui.label(format!("{} · {}", name, driver_name(id)));
+                            if let Entry::Builtin(c) = entry {
+                                ui.caption(c.description);
+                            }
+                        })
+                        .clicked()
+                        {
+                            self.selected = i;
+                            self.focus = true;
+                        }
+                    }
+                });
+                let first = (output.state.offset.y / ROW_HEIGHT).ceil() as usize;
+                let end = ((output.state.offset.y + output.inner_rect.height()) / ROW_HEIGHT)
+                    .floor() as usize;
+                self.visible = (page.start + first)..(page.start + end.min(page.len()));
+                output
             });
-            let first = (output.state.offset.y / ROW_HEIGHT).ceil() as usize;
-            let end = ((output.state.offset.y + output.inner_rect.height()) / ROW_HEIGHT).floor()
-                as usize;
-            self.visible = (page.start + first)..(page.start + end.min(page.len()));
         });
         let entry = self.results[self.selected];
         let (driver, name) = entry.summary(notes);
         let code = entry.code(notes);
         let mut copied_text = code;
-        pane(ui, detail.shrink2(vec2(18., 18.)), |ui| {
-            let mut detail_scroll = ScrollArea::vertical().id_salt(("detail", self.selected));
+        pane(ui, detail.shrink(1.), |ui| {
+            let id = ("detail", self.selected);
             if reset {
-                detail_scroll = detail_scroll.vertical_scroll_offset(0.);
+                egui::scroll_area::State::default()
+                    .store(ui.ctx(), ui.make_persistent_id(egui::Id::new(id)));
             }
-            detail_scroll.show(ui, |ui| {
+            theme::panel_scroll(ui, id, 18, |ui| {
                 ui.label(crate::ui::bold(name, 15.));
                 if let Entry::Builtin(c) = entry {
                     let hint = if zh {
@@ -1149,6 +1157,9 @@ impl Editor {
         updated
     }
 }
+
+#[cfg(test)]
+mod layout;
 
 #[cfg(test)]
 mod tests {

@@ -1,4 +1,5 @@
 //! Shared table and query result surface. Only visible rows create widgets.
+use super::theme::Caption as _;
 use super::{
     cells::{caption, line},
     egui, localize as l, theme,
@@ -82,12 +83,12 @@ impl Frozen {
             limit,
         }
     }
-    fn menu(self, ui: &mut Ui, col: usize, count: usize) {
+    fn menu(self, ui: &mut Ui, col: usize, count: usize, menu: super::MenuWidth) {
         ui.separator();
         if col + 1 < count && self.requested != col + 1 {
             let hit = ui
                 .add_enabled_ui(col < self.limit, |ui| {
-                    theme::option(ui, false, l("固定到此列"))
+                    menu.item(ui, "pin-column", l("固定到此列"))
                 })
                 .inner
                 .on_disabled_hover_text(l("请为右侧列保留足够空间"));
@@ -96,7 +97,7 @@ impl Frozen {
                 ui.close();
             }
         }
-        if self.requested > 0 && theme::option(ui, false, l("取消固定列")).clicked() {
+        if self.requested > 0 && menu.item(ui, "unpin-column", l("取消固定列")).clicked() {
             ui.data_mut(|d| d.remove::<usize>(self.key));
             ui.close();
         }
@@ -111,26 +112,29 @@ fn header_actions(
     ansi_quotes: bool,
     frozen: Frozen,
 ) -> Option<Option<bool>> {
-    let (name, ty) = &v.columns[j];
+    let name = &v.columns[j].0;
     let mut sort = None;
     hit.context_menu(|ui| {
-        if super::menu_item(ui, "copy-path", l("复制字段名")).clicked() {
+        let sql = l("复制全部列名 · SQL");
+        let json = l("复制全部列名 · JSON");
+        let menu = super::MenuWidth::fit(ui, &[sql, json, l("固定到此列"), l("恢复默认排序")]);
+        if menu.item(ui, "copy-path", l("复制字段名")).clicked() {
             ui.ctx().copy_text(name.clone());
             ui.close();
         }
         if v.columns.len() > 1 {
-            if super::menu_item(ui, "copy-ddl", l("复制全部列名 · SQL")).clicked() {
+            if menu.item(ui, "copy-ddl", sql).clicked() {
                 ui.ctx().copy_text(column_list(v, ansi_quotes));
                 ui.close();
             }
-            if super::menu_item(ui, "copy", l("复制全部列名 · JSON")).clicked() {
+            if menu.item(ui, "copy", json).clicked() {
                 let names: Vec<_> = v.columns.iter().map(|(name, _)| name).collect();
                 ui.ctx().copy_text(serde_json::json!(names).to_string());
                 ui.close();
             }
         }
         if frozen.requested > 0 || j + 1 < v.columns.len() {
-            frozen.menu(ui, j, v.columns.len());
+            frozen.menu(ui, j, v.columns.len(), menu);
         }
         if sortable {
             ui.separator();
@@ -139,87 +143,85 @@ fn header_actions(
                 (Some(true), "降序"),
                 (None, "恢复默认排序"),
             ] {
-                let active = v
-                    .order
-                    .as_ref()
-                    .filter(|order| order.column == j)
-                    .map(|order| order.descending);
-                if crate::ui::theme::option(ui, active == value, l(label)).clicked() {
+                let selected = match &v.order {
+                    Some(order) => order.column == j && value == Some(order.descending),
+                    None => value.is_none(),
+                };
+                if theme::option(ui, selected, l(label)).clicked() {
                     sort = Some(value);
                     ui.close();
                 }
             }
         }
     });
-    if !hit.hovered() || hit.dragged() || hit.context_menu_opened() {
+    if !hit.hovered()
+        || hit.dragged()
+        || hit.context_menu_opened()
+        || (!clipped && v.info.get(j).is_none_or(Option::is_none) && key_kind(v, j).is_none())
+    {
         return sort;
     }
     hit.clone().on_hover_ui(|ui| {
-        let palette = theme::colors(ui);
-        ui.set_max_width(316.);
-        ui.spacing_mut().item_spacing = vec2(7., 5.);
-        if clipped {
-            ui.add(egui::Label::new(super::bold(name, 14.)).wrap());
-        }
-        let accent = if matches!(key_kind(v, j), Some(KeyKind::Primary)) {
-            palette.warn
-        } else {
-            palette.blue
-        };
-        let info = v.info.get(j).and_then(Option::as_ref);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new(info.map_or(ty.as_str(), |i| &i.declaration))
+        super::cells::detail_tip(ui, 324., |ui| column_tip(ui, v, j));
+    });
+    sort
+}
+
+fn column_tip(ui: &mut Ui, v: &Preview, j: usize) {
+    let (name, ty) = &v.columns[j];
+    let info = v.info.get(j).and_then(Option::as_ref);
+    let palette = theme::colors(ui);
+    let declaration = info
+        .map(|i| i.declaration.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(ty);
+    ui.add(egui::Label::new(super::bold(name, 14.)).wrap());
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().interact_size.y = 18.;
+        ui.spacing_mut().item_spacing.x = 8.;
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(declaration)
                     .monospace()
+                    .size(13.)
                     .color(palette.blue),
-            );
-            if info.is_some_and(|i| i.utc) {
-                ui.monospace("UTC");
-            }
-            if let Some(kind) = key_kind(v, j) {
-                let label = match kind {
-                    KeyKind::Primary => "主键",
-                    KeyKind::Unique => "唯一键",
-                    KeyKind::Composite => "联合唯一键",
-                    KeyKind::Index => "索引",
-                };
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(5, 1))
-                    .corner_radius(4.)
-                    .fill(accent.gamma_multiply(0.12))
-                    .show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(l(label))
-                                .strong()
-                                .size(12.)
-                                .color(accent),
-                        );
-                    });
-            }
-            if let Some(i) = info {
-                ui.weak(if i.nullable { "NULL" } else { "NOT NULL" });
-            }
-        });
+            )
+            .wrap(),
+        );
+        if info.is_some_and(|i| i.utc) {
+            ui.caption("UTC");
+        }
+        if let Some(kind) = key_kind(v, j) {
+            let label = match kind {
+                KeyKind::Primary => "主键",
+                KeyKind::Unique => "唯一键",
+                KeyKind::Composite => "联合唯一键",
+                KeyKind::Index => "索引",
+            };
+            ui.caption(l(label));
+        }
         if let Some(i) = info {
-            if !i.comment.is_empty() {
-                ui.add(egui::Label::new(&i.comment).wrap());
-            }
+            ui.caption(if i.nullable { "NULL" } else { "NOT NULL" });
             if i.automatic {
-                ui.weak(l("自动生成"));
-            } else if let Some(value) = &i.default {
-                ui.horizontal_wrapped(|ui| {
-                    ui.weak(l("默认值"));
-                    let value = if value.is_empty() {
-                        "''"
-                    } else {
-                        value.as_str()
-                    };
-                    ui.add(egui::Label::new(egui::RichText::new(value).monospace()).wrap());
-                });
+                ui.caption(l("自动生成"));
             }
         }
     });
-    sort
+    if let Some(i) = info {
+        if !i.automatic
+            && let Some(value) = &i.default
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.caption(l("默认值"));
+                let value = if value.is_empty() { "''" } else { value };
+                ui.add(egui::Label::new(egui::RichText::new(value).monospace().size(13.)).wrap());
+            });
+        }
+        if !i.comment.is_empty() {
+            ui.separator();
+            ui.add(egui::Label::new(&i.comment).wrap());
+        }
+    }
 }
 // The chooser also has a metadata scope. Its hits never represent row offsets.
 const COLUMN_NAMES: Option<usize> = Some(usize::MAX);
@@ -960,14 +962,14 @@ pub(super) fn draw(
                             }
                             let visible =
                                 area.with_max_y(cell.top() + 24.).intersect(ui.clip_rect());
-                            let clipped = visible.width() < 24.
+                            let name_clipped = visible.width() < 24.
                                 || super::cells::cell(ui, visible, name, true, p.heading, false);
                             let meta = v.info.get(j).and_then(Option::as_ref);
                             let ty = meta
                                 .map(|m| m.declaration.as_str())
                                 .filter(|t| !t.is_empty())
                                 .unwrap_or(&v.columns[j].1);
-                            super::cells::column_detail(
+                            let detail_clipped = super::cells::column_detail(
                                 ui,
                                 area.with_min_y(cell.top() + 21.)
                                     .with_max_y(cell.bottom() - 2.),
@@ -978,7 +980,7 @@ pub(super) fn draw(
                                 &h,
                                 v,
                                 j,
-                                clipped,
+                                name_clipped || detail_clipped,
                                 sortable,
                                 grid.ansi_quotes,
                                 frozen,
@@ -1147,6 +1149,8 @@ pub(super) fn draw(
         .inner_rect
 }
 
+#[cfg(test)]
+mod header_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

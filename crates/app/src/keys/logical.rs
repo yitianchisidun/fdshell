@@ -71,24 +71,48 @@ impl Databases {
         }
     }
 }
+const FAILED: &str = "无法确认 Redis 当前库，请重新连接。";
+
+// Hosted Redis can disable the optional discovery commands. Authentication,
+// transport errors and server state (e.g. LOADING) must still reach the user.
+fn optional<T: Default>(value: redis::RedisResult<T>) -> Result<T, &'static str> {
+    match value {
+        Ok(data) => Ok(data),
+        Err(e)
+            if e.code() == Some("NOPERM")
+                || (e.code() == Some("ERR")
+                    && e.detail().is_some_and(|s| s.starts_with("unknown command"))) =>
+        {
+            Ok(T::default())
+        }
+        Err(e) if matches!(e.code(), Some("NOAUTH" | "WRONGPASS")) => Err(super::wire::AUTH),
+        Err(_) => Err(FAILED),
+    }
+}
 pub(super) async fn discover(link: &mut Link, db: u32) -> Result<Databases, &'static str> {
-    let configured = redis::cmd("CONFIG")
-        .arg("GET")
-        .arg("databases")
-        .query_async::<Vec<String>>(&mut link.inner)
-        .await
-        .ok()
-        .and_then(|v| v.get(1)?.parse().ok());
-    let info = redis::cmd("INFO")
-        .arg("keyspace")
-        .query_async::<String>(&mut link.inner)
-        .await
-        .unwrap_or_default();
-    let cluster = redis::cmd("INFO")
-        .arg("cluster")
-        .query_async::<String>(&mut link.inner)
-        .await
-        .is_ok_and(|v| v.lines().any(|l| l == "cluster_enabled:1"));
+    let configured = optional(
+        redis::cmd("CONFIG")
+            .arg("GET")
+            .arg("databases")
+            .query_async::<Vec<String>>(&mut link.inner)
+            .await,
+    )?
+    .get(1)
+    .and_then(|s| s.parse().ok());
+    let info = optional(
+        redis::cmd("INFO")
+            .arg("keyspace")
+            .query_async::<String>(&mut link.inner)
+            .await,
+    )?;
+    let cluster = optional(
+        redis::cmd("INFO")
+            .arg("cluster")
+            .query_async::<String>(&mut link.inner)
+            .await,
+    )?
+    .lines()
+    .any(|l| l == "cluster_enabled:1");
     link.begin_batch();
     let mut dbs = Databases::from_info(configured, &info, cluster, db);
     if configured.is_none() && !cluster {
@@ -105,7 +129,6 @@ pub(super) async fn discover_selectable(
     dbs: &mut Databases,
 ) -> Result<(), &'static str> {
     use redis::Value;
-    const FAILED: &str = "无法确认 Redis 当前库，请重新连接。";
     let mut pipe = redis::pipe();
     // One round trip for the usual 16 databases, including the first out-of-range
     // index. A failed SELECT leaves the previous DB active: discard its DBSIZE.
@@ -125,6 +148,15 @@ pub(super) async fn discover_selectable(
     if replies.len() != (BOUNDARY + 1) * 2 + 1 {
         return Err(FAILED);
     }
+    for reply in &replies {
+        if let Value::ServerError(error) = reply {
+            match error.code() {
+                "NOAUTH" | "WRONGPASS" => return Err(super::wire::AUTH),
+                "ERR" | "NOPERM" => {}
+                _ => return Err(FAILED),
+            }
+        }
+    }
     let mut selected = false;
     for (i, pair) in replies.as_chunks::<2>().0.iter().enumerate() {
         if pair[0] != Value::Okay {
@@ -140,6 +172,12 @@ pub(super) async fn discover_selectable(
         }
     }
     if !selected {
+        // No SELECT succeeded. The connection remains in its original DB.
+        if let Value::Int(n) = replies[1]
+            && n >= 0
+        {
+            dbs.counts.insert(original, n as u64);
+        }
         return Ok(());
     }
     if replies.last() != Some(&Value::Okay) {
@@ -183,30 +221,63 @@ pub(crate) struct Info {
     pub ttl: Option<i64>,
     pub length: Option<i64>,
 }
-pub(crate) async fn metadata(link: &mut Link, names: &[String]) -> Vec<Info> {
+// Preserve positional replies for optional per-key fields only. Connection
+// failures and session-wide errors must still invalidate the request.
+pub(super) async fn optional_columns(
+    link: &mut Link,
+    pipe: &mut redis::Pipeline,
+    expected: usize,
+) -> Result<Vec<redis::Value>, &'static str> {
+    let replies = pipe
+        .ignore_errors()
+        .query_async::<Vec<redis::Value>>(&mut link.inner)
+        .await
+        .map_err(|_| super::READ)?;
+    if replies.len() != expected {
+        return Err(super::READ);
+    }
+    for reply in &replies {
+        if let redis::Value::ServerError(error) = reply {
+            match error.code() {
+                "NOPERM" | "WRONGTYPE" => {}
+                "ERR"
+                    if error
+                        .details()
+                        .is_some_and(|s| s.starts_with("unknown command")) => {}
+                "NOAUTH" | "WRONGPASS" => return Err(super::wire::AUTH),
+                _ => return Err(super::READ),
+            }
+        }
+    }
+    Ok(replies)
+}
+pub(crate) async fn metadata(link: &mut Link, names: &[String]) -> Result<Vec<Info>, &'static str> {
     if names.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
     link.begin_batch();
-    let mut types = redis::pipe();
-    let mut lifetimes = redis::pipe();
+    // A single restricted or expired key can fail between SCAN and the
+    // metadata queries. Preserve reply positions and keep unaffected cells.
+    let mut meta = redis::pipe();
     for name in names {
-        types.cmd("TYPE").arg(name);
-        lifetimes.cmd("TTL").arg(name);
+        meta.cmd("TYPE").arg(name).cmd("TTL").arg(name);
     }
-    let mut a = link.inner.clone();
-    let mut b = link.inner.clone();
-    let (kinds, ttl) = tokio::join!(
-        types.query_async::<Vec<String>>(&mut a),
-        lifetimes.query_async::<Vec<i64>>(&mut b)
-    );
-    let kinds = kinds.unwrap_or_default();
-    let ttl = ttl.unwrap_or_default();
+    let mut replies = optional_columns(link, &mut meta, names.len() * 2)
+        .await?
+        .into_iter();
     let mut info = Vec::with_capacity(names.len());
     let mut sizes = redis::pipe();
     let mut indices = vec![];
     for (i, name) in names.iter().enumerate() {
-        let kind = kinds.get(i).cloned().unwrap_or_default();
+        let kind = match replies.next() {
+            Some(redis::Value::SimpleString(v)) => v,
+            Some(redis::Value::BulkString(v)) => String::from_utf8(v).unwrap_or_default(),
+            _ => String::new(),
+        };
+        let ttl = match replies.next() {
+            Some(redis::Value::Int(n)) => Some(n),
+            _ => None,
+        };
         let cmd = match kind.as_str() {
             "string" => "STRLEN",
             "hash" => "HLEN",
@@ -222,22 +293,82 @@ pub(crate) async fn metadata(link: &mut Link, names: &[String]) -> Vec<Info> {
         }
         info.push(Info {
             kind,
-            ttl: ttl.get(i).copied(),
+            ttl,
             length: None,
         });
     }
-    if !indices.is_empty()
-        && let Ok(values) = sizes.query_async::<Vec<i64>>(&mut link.inner).await
-    {
+    if !indices.is_empty() {
+        let values = optional_columns(link, &mut sizes, indices.len()).await?;
         for (i, n) in indices.into_iter().zip(values) {
-            info[i].length = Some(n);
+            if let redis::Value::Int(length) = n
+                && length >= 0
+            {
+                info[i].length = Some(length);
+            }
         }
     }
-    info
+    Ok(info)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn metadata_preserves_positions_on_permission_and_type_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let mut p = crate::Profile::new("redis");
+        p.host = "127.0.0.1".into();
+        p.port = listener.local_addr()?.port();
+        p.tls = false;
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            crate::keys::respond(&mut socket,"TYPE a;TTL a;TYPE b;TTL b;TYPE c;TTL c;TYPE d;TTL d",
+                "+string\r\n:-1\r\n-NOPERM denied\r\n-NOPERM denied\r\n+hash\r\n:123\r\n+list\r\n:456\r\n").await?;
+            crate::keys::respond(
+                &mut socket,
+                "STRLEN a;HLEN c;LLEN d",
+                ":22\r\n-WRONGTYPE changed\r\n:77\r\n",
+            )
+            .await?;
+            crate::keys::respond(
+                &mut socket,
+                "TYPE a;TTL a",
+                "-NOAUTH required\r\n-NOAUTH required\r\n",
+            )
+            .await?;
+            crate::keys::respond(
+                &mut socket,
+                "TYPE a;TTL a",
+                "-LOADING running\r\n-LOADING running\r\n",
+            )
+            .await
+        });
+        let mut link = crate::keys::wire::connect(&p, "").await?;
+        let result = metadata(&mut link, &["a".into(), "b".into(), "c".into(), "d".into()]).await?;
+        assert!(matches!(
+            metadata(&mut link, &["a".into()]).await,
+            Err(crate::keys::wire::AUTH)
+        ));
+        assert!(matches!(
+            metadata(&mut link, &["a".into()]).await,
+            Err(crate::keys::READ)
+        ));
+        peer.await??;
+        assert_eq!(
+            result
+                .iter()
+                .map(|r| (r.kind.as_str(), r.ttl, r.length))
+                .collect::<Vec<_>>(),
+            [
+                ("string", Some(-1), Some(22)),
+                ("", None, None),
+                ("hash", Some(123), None),
+                ("list", Some(456), Some(77))
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn sparse_keyspaces_and_cluster() {
         let v = Databases::from_info(

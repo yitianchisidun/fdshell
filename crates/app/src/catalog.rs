@@ -30,6 +30,15 @@ async fn alive(link: &mut Link) -> bool {
 }
 const UNSUPPORTED: &str = "只预览普通表，视图和特殊字段不会自动求值。";
 pub(crate) const LIMIT: usize = 100;
+
+pub(crate) fn temporary_login(p: &Profile, secret: &str) -> Result<Option<Box<Profile>>> {
+    if secret.is_empty() || p.password().is_ok_and(|s| s.as_str() == secret) {
+        return Ok(None);
+    }
+    let mut session = p.clone();
+    session.set_password(secret)?;
+    Ok(Some(Box::new(session)))
+}
 pub(crate) const FIELDS: usize = 4096;
 const CELL_BUDGET: usize = 48_000;
 pub(crate) fn page_sizes(columns: usize) -> [usize; 3] {
@@ -49,6 +58,8 @@ mod counts;
 pub(crate) mod directory;
 pub(crate) mod edit;
 pub(crate) mod paging;
+#[cfg(test)]
+mod session;
 use paging::Window;
 type Result<T> = std::result::Result<T, &'static str>;
 pub(crate) mod dm;
@@ -74,7 +85,7 @@ impl Lease {
             }
         }
         let secret = self.profile.password()?;
-        crate::adapter::sql_link(&self.profile, &secret).await
+        crate::adapter::resume_catalog(&self.profile, &secret).await
     }
 }
 type Meta = (String, String, String, String);
@@ -354,7 +365,7 @@ pub(crate) struct Estimate {
 fn metadata(rows: Vec<TableMeta>, pg: bool, reverse: bool, index: usize) -> Result<List> {
     let mut list = Vec::with_capacity(rows.len().min(LIMIT));
     let mut stats = Vec::with_capacity(list.capacity());
-    let more = rows.len() > LIMIT;
+    let more = rows.len() > LIMIT || reverse && !rows.is_empty();
     for (schema, name, comment, kind, rows, bytes, fields, primary) in rows.into_iter().take(LIMIT)
     {
         ident(&schema, pg)?;
@@ -396,7 +407,7 @@ fn metadata(rows: Vec<TableMeta>, pg: bool, reverse: bool, index: usize) -> Resu
         tables: list,
         stats,
         index,
-        more: if reverse { true } else { more },
+        more,
     })
 }
 #[derive(Clone)]
@@ -633,6 +644,8 @@ pub(crate) struct Browser {
     pub ms: u128,
     list_ms: u128,
     target: Profile,
+    // A one-time login belongs to this browser, never to the saved book or MCP.
+    login: Option<Box<Profile>>,
     link: Option<Link>,
     pending: Option<Pending>,
     stamp: Instant,
@@ -671,11 +684,35 @@ impl Browser {
             ms,
             list_ms: ms,
             target: p.clone(),
+            login: None,
             link,
             pending: None,
             stamp: Instant::now(),
         }
     }
+    pub(crate) fn temporary(&self) -> Option<&Profile> {
+        self.login.as_deref()
+    }
+
+    pub(crate) fn authenticated(&self) -> &Profile {
+        self.temporary().unwrap_or(&self.target)
+    }
+
+    /// Carry only a connection-scoped, sealed login across database switches.
+    /// The saved target must stay unchanged for tab identity and write guards.
+    pub(crate) fn resume_login(&mut self, login: &Profile) {
+        if login.has_password() && login.credential_target() == self.target.credential_target() {
+            let mut scoped = self.target.clone();
+            scoped.restore_credential(login);
+            self.login = (!self.target.same_target(&scoped)).then(|| Box::new(scoped));
+        }
+    }
+
+    pub(crate) fn retain_login(&mut self, secret: &str) -> Result<()> {
+        self.login = temporary_login(&self.target, secret)?;
+        Ok(())
+    }
+
     pub fn target(&self) -> &Profile {
         &self.target
     }
@@ -895,8 +932,13 @@ impl Browser {
         ctx: &egui::Context,
     ) -> crate::task::Task<DdlCopy> {
         let deadline = metadata_timeout(&p, 15);
+        let browser = browser.filter(|b| b.target.same_target(&p));
+        let p = browser
+            .as_deref()
+            .map(|b| b.authenticated().clone())
+            .unwrap_or(p);
         let loan = browser
-            .filter(|b| b.target.same_target(&p) && b.available() && b.active())
+            .filter(|b| b.available() && b.active())
             .map(|b| (b.created, b.stamp, b.lease(false)));
         crate::task::Task::start(rt, ctx, CLOSED, async move {
             tokio::time::timeout(deadline, async move {
@@ -921,7 +963,7 @@ impl Browser {
     fn lease(&mut self, write: bool) -> Lease {
         Lease {
             link: self.link.take(),
-            profile: self.target.clone(),
+            profile: self.authenticated().clone(),
             probe: write || self.stamp.elapsed() > Duration::from_secs(3),
         }
     }
@@ -1086,9 +1128,11 @@ impl Browser {
             }
             _ => {
                 let (index, anchor, reverse) = match req {
-                    Request::Prev if self.page.index > 0 && self.current == term => {
-                        (self.page.index - 1, self.page.tables.first(), true)
-                    }
+                    Request::Prev if self.page.index > 0 && self.current == term => (
+                        self.page.index - 1,
+                        self.page.tables.first(),
+                        !self.page.tables.is_empty(),
+                    ),
                     Request::Next if self.page.more && self.current == term => {
                         (self.page.index + 1, self.page.tables.last(), false)
                     }
@@ -1143,8 +1187,10 @@ impl Browser {
                 let again = lease.link.is_some().then(|| lease.profile.clone());
                 let mut link = lease.acquire().await?;
                 let mut out = task.clone().read(&mut link).await;
-                // Only bounded read plans can be retried here.
-                if out.is_err()
+                // Retry generated catalog reads only on a lost transport.
+                // Never replay an editor request or a server-side rejection.
+                if matches!(out, Err(CLOSED | dm::IO))
+                    && !matches!(task, Task::Query(_))
                     && let Some(profile) = again
                     && !alive(&mut link).await
                 {
@@ -1259,12 +1305,16 @@ impl Browser {
                         // A tab closed during a refresh must never be resurrected.
                         if refreshing.is_none_or(|id| self.table(id).is_some()) {
                             let end = (data.index * data.size + data.rows.len()) as u64;
-                            let last = !data.more;
+                            let beyond = data.index > 0 && data.rows.is_empty();
+                            let last = !data.more && !beyond;
                             self.display(*data);
                             if let Some(slot) = self.slot() {
                                 if last {
                                     self.totals.end(slot, end);
-                                } else if self.total().is_some_and(|n| n <= end) {
+                                } else if self
+                                    .total()
+                                    .is_some_and(|n| if beyond { n > end } else { n <= end })
+                                {
                                     self.totals.remove(&slot);
                                 }
                             }
@@ -1517,9 +1567,6 @@ impl Link {
             .await
             .map_err(|e| catalog_error(&e))?,
         };
-        if index > 0 && rows.is_empty() {
-            return Err(if skip > 0 { paging::OUT_OF_RANGE } else { READ });
-        }
         metadata(rows, pg, reverse, index)
     }
 }
@@ -1628,7 +1675,7 @@ fn read_error(error: &sqlx::Error) -> &'static str {
     match error {
         sqlx::Error::Io(_) | sqlx::Error::Protocol(_) | sqlx::Error::Tls(_) => CLOSED,
         sqlx::Error::Database(db) => match db.code().as_deref() {
-            Some("08003" | "08006" | "57P01" | "57P02" | "08S01") => CLOSED,
+            Some("08003" | "08006" | "57P01" | "57P02" | "57P05" | "08S01") => CLOSED,
             Some("42702") => "字段不明确，请添加表名或别名。",
             Some("42803") => "请检查聚合函数与分组字段。",
             Some("42883") => "当前字段类型不支持此运算。",
@@ -2016,10 +2063,11 @@ pub(crate) async fn verify_paging(p: &Profile) -> Result<()> {
     let desc = link.preview(table.clone(), w.clone(), None).await?;
     assert_eq!(desc.rows[0][0], "1");
     w.index = 2;
-    assert!(matches!(
-        link.preview(table, w, None).await,
-        Err(paging::OUT_OF_RANGE)
-    ));
+    let empty = link.preview(table.clone(), w, None).await?;
+    assert!(empty.rows.is_empty() && !empty.more && empty.index == 2);
+    assert_eq!(empty.columns, desc.columns);
+    let prev = Window::from_page(&empty, true).ok_or(FAIL)?;
+    assert_eq!(link.preview(table, prev, None).await?.rows, desc.rows);
     Ok(())
 }
 
@@ -2562,7 +2610,8 @@ mod tests {
             assert!(next.sql(&mut sql, &mut page, &[], pg).is_err());
             next.sql(&mut sql, &mut page, &["id".into()], pg)?;
             assert!(!sql.contains("922337") && sql.contains(if pg { "$1" } else { "?" }));
-            assert!(next.finish(&mut page).is_err());
+            next.finish(&mut page)?;
+            assert!(page.rows.is_empty() && !page.more);
             page.rows.push(vec!["9223372036854775807".into()]);
             let prev = Window::from_page(&page, true).ok_or(FAIL)?;
             let (mut sql, mut before) = make()?;

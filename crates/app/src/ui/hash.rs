@@ -17,40 +17,16 @@ pub(super) fn heading(
     p: &Profile,
     k: &Snapshot,
 ) -> (bool, bool, egui::Response, egui::Response) {
-    let (blue, _, red) = tones(ui);
+    let (blue, _, _) = tones(ui);
     let (mut copy, mut back) = (false, false);
     let split = ui.available_width() < 540.;
     let name = |ui: &mut Ui, copy: &mut bool| {
         super::glyph(ui, if k.kind == "hash" { "hash" } else { "key" }, 17.);
-        let mut label = egui::text::LayoutJob::default();
-        for part in k.key.split_inclusive(':') {
-            let (text, ns) = part.strip_suffix(':').map_or((part, false), |s| (s, true));
-            label.append(
-                text,
-                0.,
-                egui::TextFormat::simple(
-                    FontId::monospace(15.),
-                    if ns { blue } else { ui.visuals().text_color() },
-                ),
-            );
-            if ns {
-                label.append(
-                    ":",
-                    0.,
-                    egui::TextFormat::simple(FontId::monospace(15.), red),
-                );
-            }
-        }
         let budget = if split { 42. } else { 395. };
         let max = (ui.available_width() - budget).max(40.);
-        let galley = egui::WidgetText::from(label).into_galley(
-            ui,
-            Some(egui::TextWrapMode::Truncate),
-            max,
-            egui::TextStyle::Body,
-        );
+        let (galley, clipped) = super::directory::key_label(ui, &k.key, max, 15., 0);
         let (rect, hit) = ui.allocate_exact_size(vec2(galley.size().x, 28.), Sense::hover());
-        if galley.elided {
+        if clipped {
             hit.on_hover_text(&k.key);
         }
         ui.painter_at(rect).galley(
@@ -244,7 +220,10 @@ fn line(
     painter.text(
         egui::pos2(right, y),
         Align2::RIGHT_CENTER,
-        row.map_or_else(|| l("字节数").to_owned(), |f| f.bytes.to_string()),
+        row.map_or_else(
+            || l("字节数").to_owned(),
+            |f| f.bytes.map_or_else(|| "—".to_owned(), |n| n.to_string()),
+        ),
         FontId::proportional(12.),
         if head { ink } else { muted },
     );
@@ -562,7 +541,7 @@ pub(super) fn show(
                 },
                 k.key,
                 row.name,
-                row.bytes,
+                row.bytes.map_or_else(|| "—".to_owned(), |n| n.to_string()),
                 d.text.len(),
                 l("保留原到期时间")
             ),

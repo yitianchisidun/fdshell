@@ -150,7 +150,11 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
                     rect.min.x = row.center().x + 2.;
                 }
                 let colors = theme::colors(ui);
-                let color = if local { colors.danger } else { colors.success };
+                let color = if local {
+                    colors.failure
+                } else {
+                    colors.success
+                };
                 if changed {
                     ui.painter().rect_filled(
                         rect,

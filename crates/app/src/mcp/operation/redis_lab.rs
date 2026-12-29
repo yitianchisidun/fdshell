@@ -259,8 +259,19 @@ async fn exercise(p: Profile, secret: &str, rt: &tokio::runtime::Runtime) -> Tes
         lab.call(get, json!({"key":key}), false).await?,
         "after-canary"
     );
+    let scan = json!({"prefix":key,"cursor":"0"});
+    let page: Value = serde_json::from_str(&lab.call("fdshell_redis_scan", scan, false).await?)?;
+    assert_eq!(page["db"], 4);
+    assert_eq!(page["rows"].as_array().ok_or("rows")?.len(), 1);
+    let read = json!({"key":key,"position":"0"});
+    let detail: Value = serde_json::from_str(&lab.call("fdshell_redis_read", read, false).await?)?;
+    assert_eq!(detail["value"], "after-canary");
     let after_reads = count(redis::cmd("INFO").arg("stats").query_async(c).await?)?;
     assert_eq!(before_reads, after_reads);
+    eprintln!(
+        "Redis DB4 warm PING, GET, SCAN, READ, new connections: {}",
+        after_reads - before_reads
+    );
     if env::var_os("FDSHELL_REDIS_8").is_some() {
         typed_keys(&mut lab, c, &key).await?;
     }
@@ -276,6 +287,7 @@ async fn exercise(p: Profile, secret: &str, rt: &tokio::runtime::Runtime) -> Tes
                 json!({"key":key}),
             ),
         ] {
+            lab.db.timing.begin();
             let mut samples = [Vec::new(), Vec::new()];
             for _ in 0..48 {
                 cmd.clone_into(&mut console.text);
@@ -293,14 +305,18 @@ async fn exercise(p: Profile, secret: &str, rt: &tokio::runtime::Runtime) -> Tes
                 assert_eq!(lab.call(name, input.clone(), false).await?, expected);
                 samples[1].push(t.elapsed());
             }
+            lab.db.timing.finish(name);
             for (source, mut values) in ["desktop submit/poll", "MCP with audit"]
                 .into_iter()
                 .zip(samples)
             {
                 values.sort_unstable();
                 eprintln!(
-                    "Redis TLS {name} {source} median {:?} p95 {:?} max {:?}",
-                    values[23], values[45], values[47]
+                    "Redis {} {name} {source} median {:?} p95 {:?} max {:?}",
+                    if p.tls { "TLS" } else { "TCP" },
+                    values[23],
+                    values[45],
+                    values[47]
                 );
             }
         }
@@ -501,13 +517,13 @@ async fn concurrent_reads(parent: &Lab, key: &str) -> TestResult<()> {
             .1)
     };
     let start_count = total()?;
+    parent.db.timing.begin();
     let mut tasks = tokio::task::JoinSet::new();
     let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(16));
     for mut client in clients {
         let args = json!({"key":key});
         let shared = barrier.clone();
-        let ca = wire::LOOPBACK_CA.with(Clone::clone);
-        tasks.spawn(wire::LOOPBACK_CA.scope(ca, async move {
+        let read = async move {
             let mut times = Vec::new();
             shared.wait().await;
             for _ in 0..24 {
@@ -520,7 +536,12 @@ async fn concurrent_reads(parent: &Lab, key: &str) -> TestResult<()> {
                 assert_eq!(answer, "after-canary");
             }
             Ok::<_, String>(times)
-        }));
+        };
+        if let Ok(ca) = wire::LOOPBACK_CA.try_with(Clone::clone) {
+            tasks.spawn(wire::LOOPBACK_CA.scope(ca, read));
+        } else {
+            tasks.spawn(read);
+        }
     }
     let mut times = Vec::new();
     while let Some(done) = tasks.join_next().await {
@@ -528,6 +549,7 @@ async fn concurrent_reads(parent: &Lab, key: &str) -> TestResult<()> {
     }
     times.sort_unstable();
     assert_eq!(times.len(), 384);
+    parent.db.timing.finish("parallel");
     assert_eq!(total()? - start_count, 768);
     eprintln!(
         "Redis GET 16 x 24, 768 durable events, median {:?} p95 {:?} max {:?}",

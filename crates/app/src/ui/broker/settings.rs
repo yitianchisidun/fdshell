@@ -70,7 +70,7 @@ fn presets(ui: &mut Ui, s: &mut mqtt::Settings) {
                             ui.painter().rect_stroke(
                                 input.rect,
                                 6.,
-                                egui::Stroke::new(1_f32, theme::colors(ui).danger),
+                                egui::Stroke::new(1_f32, theme::colors(ui).failure),
                                 egui::StrokeKind::Inside,
                             );
                             input.on_hover_text(l("过滤器无效"));
@@ -93,7 +93,7 @@ fn presets(ui: &mut Ui, s: &mut mqtt::Settings) {
         .lines()
         .any(|f| !f.is_empty() && !mqtt::topic(f, true))
     {
-        ui.colored_label(theme::colors(ui).danger, l("过滤器无效"));
+        ui.colored_label(theme::colors(ui).failure, l("过滤器无效"));
     } else {
         ui.caption(l("仅保存过滤器，连接后可按需订阅"));
     }

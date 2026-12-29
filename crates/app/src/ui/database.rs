@@ -522,7 +522,7 @@ fn toolbar(
                     .width(ui.available_width().clamp(78., 185.) - 24.)
                     .truncate()
                     .selected_text(if b.tree.schema.is_empty() {
-                        l("全部架构")
+                        l("全部模式")
                     } else {
                         &b.tree.schema
                     })
@@ -534,7 +534,7 @@ fn toolbar(
                                 ui,
                                 b.tree.schema == name,
                                 if name.is_empty() {
-                                    l("全部架构")
+                                    l("全部模式")
                                 } else {
                                     name
                                 },
@@ -749,17 +749,24 @@ impl Desktop {
                 if let Some(v) = &b.preview {
                     let mut size = v.size;
                     let start = v.index * v.size;
-                    let summary = format!(
-                        "{}–{}",
-                        start + usize::from(!v.rows.is_empty()),
-                        start + v.rows.len()
-                    );
+                    let summary = if v.rows.is_empty() {
+                        "0".to_owned()
+                    } else {
+                        format!(
+                            "{}–{}",
+                            start + usize::from(!v.rows.is_empty()),
+                            start + v.rows.len()
+                        )
+                    };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if turn(ui, false, active && v.more && !v.pk.is_empty()) {
                             request = Some(Request::Turn(false));
                         }
-                        let total =
-                            Total::rows(v.index, v.size, v.more, b.total(), b.estimate(&v.table));
+                        let total = if v.index > 0 && v.rows.is_empty() {
+                            Total::Unknown
+                        } else {
+                            Total::rows(v.index, v.size, v.more, b.total(), b.estimate(&v.table))
+                        };
                         if v.pk.is_empty() && v.more {
                             let label = total.label(v.index);
                             if b.total().is_none() && !b.counting() {
@@ -847,7 +854,11 @@ impl Desktop {
                                     jump(
                                         ui,
                                         b.page.index,
-                                        Total::remote(b.page.index, b.page.more),
+                                        Total::remote_page(
+                                            b.page.index,
+                                            b.page.more,
+                                            b.page.tables.is_empty(),
+                                        ),
                                         false,
                                     )
                                     .page
@@ -907,8 +918,13 @@ pub(super) fn directory(
                     action = next.map(Browse::Page);
                 }
                 if reverse
-                    && let Some(index) =
-                        jump(ui, page.index, Total::remote(page.index, page.more), false).page
+                    && let Some(index) = jump(
+                        ui,
+                        page.index,
+                        Total::remote_page(page.index, page.more, page.rows.is_empty()),
+                        false,
+                    )
+                    .page
                 {
                     action = Some(Browse::Page(crate::catalog::directory::Cursor::jump(index)));
                 }
@@ -1067,6 +1083,8 @@ mod tests {
         let p = Profile::new("mysql");
         let b = fixture();
         let mut page = crate::catalog::directory::Page {
+            handoff: None,
+            login: None,
             rows: (0..200)
                 .map(|i| {
                     (

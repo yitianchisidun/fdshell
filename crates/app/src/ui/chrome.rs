@@ -153,7 +153,7 @@ pub(super) fn file_title(ctx: &egui::Context, title: &str, dirty: bool, hint: Op
                 name.to_owned(),
                 font.clone(),
                 if dirty {
-                    colors.caution
+                    colors.warn
                 } else {
                     ui.visuals().text_color()
                 },

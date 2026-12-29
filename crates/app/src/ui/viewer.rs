@@ -703,7 +703,7 @@ fn highlight(line: &str, lang: &str, dark: bool, ink: Color32) -> LayoutJob {
                 let palette = super::theme::palette(dark);
                 match word {
                     "ERROR" | "FATAL" | "PANIC" => palette.failure,
-                    "WARNING" | "WARN" => palette.caution,
+                    "WARNING" | "WARN" => palette.warn,
                     "INFO" => palette.success,
                     _ => comment,
                 }

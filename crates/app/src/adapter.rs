@@ -172,13 +172,14 @@ pub(crate) async fn test_connection(
     p: &Profile,
     secret: &str,
     approved: Option<&str>,
+    warm: Option<crate::catalog::dm::Warm>,
 ) -> Result<Option<String>, &'static str> {
     if !p.valid() {
         return Err("目标无效，请编辑连接。");
     }
     timeout(connection_budget(p), async {
         let valid = match p.driver.as_str() {
-            "dm" => crate::catalog::dm::Session::open(p, secret)
+            "dm" => crate::catalog::dm::Session::connect(p, secret, warm)
                 .await?
                 .ping()
                 .await
@@ -202,13 +203,8 @@ pub(crate) async fn test_connection(
                 )
             }
             "redis" => {
-                if !p.user.is_empty() && secret.is_empty() {
-                    return Err(AUTH);
-                }
-                return match request(p, secret, false, String::new()).await? {
-                    Report::Pong(_) => Ok(None),
-                    _ => Err(AUTH),
-                };
+                crate::keys::wire::connect(p, secret).await?.probe().await?;
+                return Ok(None);
             }
             "docker" => return crate::docker::probe(p, secret).await.map(|_| None),
             _ if p.queue() => return crate::queue::probe(p, secret).await.map(|_| None),
@@ -234,9 +230,94 @@ pub(crate) async fn sql_link(
         _ => Err("请选择支持的数据库。"),
     }
 }
+async fn catalog_login(p: &Profile, secret: &str) -> Result<crate::catalog::Link, &'static str> {
+    establish_catalog(p, secret, connection_budget(p)).await
+}
+
+// Reopening an idle catalog lives inside an existing operation deadline.
+// Leave room for a second handshake without increasing that deadline.
+pub(crate) async fn resume_catalog(
+    p: &Profile,
+    secret: &str,
+) -> Result<crate::catalog::Link, &'static str> {
+    let first = if matches!(p.driver.as_str(), "postgres" | "mysql") {
+        Duration::from_secs(5)
+    } else {
+        connection_budget(p)
+    };
+    establish_catalog(p, secret, first).await
+}
+
+// Only connection establishment is retried. No command, write or failed login
+// is replayed, and both attempts use exactly the configured transport.
+async fn establish_catalog(
+    p: &Profile,
+    secret: &str,
+    budget: Duration,
+) -> Result<crate::catalog::Link, &'static str> {
+    match timeout(budget, sql_link(p, secret)).await {
+        Ok(result) => result,
+        Err(_) if matches!(p.driver.as_str(), "postgres" | "mysql") => {
+            timeout(Duration::from_secs(5), sql_link(p, secret))
+                .await
+                .map_err(|_| LOGIN_TIMEOUT)?
+        }
+        Err(_) => Err(LOGIN_TIMEOUT),
+    }
+}
+
+const LOGIN_TIMEOUT: &str = "建立连接或登录超时，请检查网络和数据库连接数。";
+const LIST_TIMEOUT: &str = "已连接，读取数据库列表超时，请重试。";
+const TABLE_TIMEOUT: &str = "已连接，读取表清单超时，请重试。";
+
+pub(crate) async fn open_catalog(
+    p: &Profile,
+    secret: &str,
+    editor: bool,
+) -> Result<Box<crate::catalog::Browser>, &'static str> {
+    open_using(p, secret, editor, None).await
+}
+
+pub(crate) async fn open_using(
+    p: &Profile,
+    secret: &str,
+    editor: bool,
+    handoff: Option<crate::catalog::directory::Handoff>,
+) -> Result<Box<crate::catalog::Browser>, &'static str> {
+    if !p.valid() || p.database.is_empty() {
+        return Err(DATABASE);
+    }
+    let start = Instant::now();
+    let link = if let Some(handoff) = handoff
+        && let Some(link) = handoff.resume(p, secret).await?
+    {
+        link
+    } else {
+        catalog_login(p, secret).await?
+    };
+    let mut b = timeout(Duration::from_secs(20), async {
+        if editor {
+            crate::catalog::Browser::for_editor(link, p, start).await
+        } else {
+            crate::catalog::Browser::new(link, p, start).await
+        }
+    })
+    .await
+    .map_err(|_| TABLE_TIMEOUT)??;
+    b.retain_login(secret)?;
+    Ok(b)
+}
+
 pub(crate) async fn run(p: &Profile, secret: &str, tcp: bool, key: String) -> Answer {
     if !p.valid() {
         return Err("目标无效，请编辑连接。");
+    }
+    if !tcp && matches!(p.driver.as_str(), "postgres" | "mysql" | "dm") {
+        return if p.database.is_empty() {
+            list_databases(p, secret, Default::default()).await
+        } else {
+            open_catalog(p, secret, false).await.map(Report::Catalog)
+        };
     }
     timeout(
         if tcp {
@@ -257,15 +338,13 @@ pub(crate) async fn list_databases(
     if !p.valid() || !p.database.is_empty() {
         return Err("目标无效，请编辑连接。");
     }
-    timeout(connection_budget(p), async {
-        let link = match p.driver.as_str() {
-            "postgres" | "mysql" | "dm" => sql_link(p, secret).await?,
-            _ => return Err("请选择支持的数据库。"),
-        };
-        Ok(Report::Databases(cursor.fetch(link).await?))
-    })
-    .await
-    .map_err(|_| TIMEOUT)?
+    let mut link = catalog_login(p, secret).await?;
+    let mut page = timeout(Duration::from_secs(15), cursor.fetch_on(&mut link))
+        .await
+        .map_err(|_| LIST_TIMEOUT)??;
+    page.login = crate::catalog::temporary_login(p, secret)?;
+    page.offer(p, link);
+    Ok(Report::Databases(page))
 }
 async fn request(p: &Profile, secret: &str, tcp: bool, key: String) -> Answer {
     let start = Instant::now();
@@ -276,16 +355,13 @@ async fn request(p: &Profile, secret: &str, tcp: bool, key: String) -> Answer {
         drop(stream);
         return Ok(Report::Tcp(start.elapsed().as_millis()));
     }
-    let link = match p.driver.as_str() {
-        "postgres" | "mysql" | "dm" if p.database.is_empty() => {
-            return list_databases(p, secret, Default::default()).await;
-        }
-        "postgres" | "mysql" | "dm" => sql_link(p, secret).await?,
+    match p.driver.as_str() {
         "redis" => {
-            let mut c = crate::keys::wire::connect(p, secret).await?;
             if !key.is_empty() {
+                let c = crate::keys::wire::desktop(p, secret).await?;
                 return crate::keys::read(c, p, key).await;
             }
+            let mut c = crate::keys::wire::connect(p, secret).await?;
             let reply = redis::cmd("PING")
                 .query_async::<String>(&mut c.inner)
                 .await
@@ -293,13 +369,10 @@ async fn request(p: &Profile, secret: &str, tcp: bool, key: String) -> Answer {
             if reply != "PONG" {
                 return Err("Redis 响应异常。");
             }
-            return Ok(Report::Pong(start.elapsed().as_millis()));
+            Ok(Report::Pong(start.elapsed().as_millis()))
         }
-        _ => return Err("请选择支持的数据库。"),
-    };
-    Ok(Report::Catalog(
-        crate::catalog::Browser::new(link, p, start).await?,
-    ))
+        _ => Err("请选择支持的数据库。"),
+    }
 }
 
 fn supports_askpass(version: &str) -> bool {
@@ -323,7 +396,9 @@ enum Mode {
     Sftp,
     Probe,
     Confirm,
+    InspectHost,
     Terminal,
+    TrustedTerminal,
     Files,
     Processes,
     Approved,
@@ -334,6 +409,30 @@ pub(crate) async fn interactive(
     password: &str,
 ) -> Result<(Command, Option<crate::askpass::Lease>), &'static str> {
     ssh_command(p, password, Mode::Terminal).await
+}
+
+pub(crate) const HOST_CHANGED: &str = "SSH 主机指纹已变更，已阻止连接。请联系管理员核实。";
+
+/// Inspect only the client's host check after a strict terminal refusal.
+/// This path has no password, identity agent or remote shell.
+pub(crate) async fn inspect_host(p: &Profile) -> Result<String, &'static str> {
+    let (cmd, _) = ssh_command(p, "", Mode::InspectHost).await?;
+    timeout(Duration::from_secs(12), read_probe(p, cmd, ""))
+        .await
+        .map_err(|_| SSH_TEST)??
+        .ok_or(SSH_TEST)
+}
+
+pub(crate) async fn trusted_terminal(
+    p: &Profile,
+    password: &str,
+    fingerprint: &str,
+) -> Result<(Command, Option<crate::askpass::Lease>), &'static str> {
+    let (mut cmd, lease) = ssh_command(p, password, Mode::TrustedTerminal).await?;
+    crate::askpass::approve_host(&mut cmd, fingerprint)?;
+    #[cfg(test)]
+    crate::terminal::trust::lab::askpass(&mut cmd);
+    Ok((cmd, lease))
 }
 
 pub(crate) async fn file_channel(
@@ -396,7 +495,9 @@ async fn ssh_command(
     if p.driver != "ssh" || !p.valid() {
         return Err("请检查 SSH 用户名与主机。");
     }
-    let probe = matches!(mode, Mode::Probe | Mode::Confirm);
+    let probe = matches!(mode, Mode::Probe | Mode::Confirm | Mode::InspectHost);
+    let confirm = matches!(mode, Mode::Confirm | Mode::TrustedTerminal);
+    let pty = matches!(mode, Mode::Terminal | Mode::TrustedTerminal);
     let sftp = mode == Mode::Sftp;
     let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or("无法定位系统目录。")?)
         .join("System32")
@@ -408,14 +509,15 @@ async fn ssh_command(
         ssh.clone()
     });
     #[cfg(test)]
-    ssh_vm::secure(&mut command, p)?;
+    {
+        ssh_vm::secure(&mut command, p)?;
+        crate::terminal::trust::lab::isolate(&mut command, p)?;
+    }
     command.creation_flags(0x10).args([
         "-F",
         "NUL",
         "-o",
-        if mode == Mode::Confirm
-            || (matches!(mode, Mode::Sftp | Mode::Console) && password.is_empty())
-        {
+        if confirm || (matches!(mode, Mode::Sftp | Mode::Console) && password.is_empty()) {
             "StrictHostKeyChecking=ask"
         } else {
             "StrictHostKeyChecking=yes"
@@ -472,10 +574,7 @@ async fn ssh_command(
     } else {
         p.host.clone()
     };
-    let embedded = matches!(
-        mode,
-        Mode::Terminal | Mode::Files | Mode::Processes | Mode::Approved
-    );
+    let embedded = pty || matches!(mode, Mode::Files | Mode::Processes | Mode::Approved);
     if embedded {
         command
             .creation_flags(0x0800_0000)
@@ -484,7 +583,7 @@ async fn ssh_command(
             .stderr(Stdio::null())
             .env("TERM", "xterm-256color")
             .args([
-                if mode == Mode::Terminal { "-tt" } else { "-T" },
+                if pty { "-tt" } else { "-T" },
                 "-e",
                 "none",
                 "-o",
@@ -518,7 +617,7 @@ async fn ssh_command(
                 "-o",
                 "LogLevel=QUIET",
                 "-o",
-                "LogVerbose=*:ssh_userauth2():*,*:verify_host_key():*,*:check_host_key():*",
+                "LogVerbose=*:ssh_userauth2():*,*:verify_host_key():*,*:check_host_key():*,*:warn_changed_key():*",
                 "-o",
                 "PermitLocalCommand=no",
                 "-o",
@@ -528,19 +627,26 @@ async fn ssh_command(
     if mode == Mode::Files {
         command.arg("-s");
     }
+    if mode == Mode::InspectHost {
+        command.args(["-o", "PubkeyAuthentication=no", "-o", "IdentityAgent=none"]);
+    }
     if (probe || embedded) && password.is_empty() {
         command
             .env_remove("SSH_ASKPASS")
             .env("SSH_ASKPASS_REQUIRE", "never")
             .args([
                 "-o",
-                if mode == Mode::Confirm {
+                if confirm {
                     "BatchMode=no"
                 } else {
                     "BatchMode=yes"
                 },
                 "-o",
-                "PreferredAuthentications=publickey",
+                if mode == Mode::InspectHost {
+                    "PreferredAuthentications=none"
+                } else {
+                    "PreferredAuthentications=publickey"
+                },
                 "-o",
                 "PasswordAuthentication=no",
                 "-o",
@@ -666,10 +772,12 @@ async fn read_probe(
         if let Some(hash) = fingerprint(line) {
             key = Some(hash.to_owned());
         }
+        if (line.contains(":check_host_key():") || line.contains(":warn_changed_key():"))
+            && line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+        {
+            return Err(HOST_CHANGED);
+        }
         if line.contains(":check_host_key():") {
-            if line.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-                return Err("SSH 主机指纹已变更，已阻止连接。请联系管理员核实。");
-            }
             unknown |= line.contains(": No ")
                 && line.contains(" host key is known for ")
                 && line.ends_with(" and you have requested strict checking.");
@@ -763,6 +871,44 @@ mod tests {
         assert_eq!(args.last(), Some(&"demo@localhost"));
         Ok(())
     }
+    #[tokio::test]
+    async fn ssh_trust_is_limited_to_one_terminal() -> Result<(), &'static str> {
+        let mut p = Profile::new("ssh");
+        p.host = "localhost".into();
+        p.user = "fixture".into();
+        p.name = "local".into();
+        let (inspect, lease) = ssh_command(&p, "", Mode::InspectHost).await?;
+        assert!(lease.is_none());
+        for arg in [
+            "-N",
+            "-T",
+            "StrictHostKeyChecking=yes",
+            "PreferredAuthentications=none",
+            "PubkeyAuthentication=no",
+            "PasswordAuthentication=no",
+            "IdentityAgent=none",
+        ] {
+            assert!(inspect.get_args().any(|a| a == arg));
+        }
+        assert!(trusted_terminal(&p, "", "yes").await.is_err());
+        let key = format!("SHA256:{}", "x".repeat(43));
+        let (review, _) = trusted_terminal(&p, "", &key).await?;
+        assert!(review.get_args().any(|a| a == "StrictHostKeyChecking=ask"));
+        assert!(review.get_envs().any(|(_, v)| v == Some(key.as_ref())));
+        for mode in [
+            Mode::Terminal,
+            Mode::Files,
+            Mode::Approved,
+            Mode::Processes,
+            Mode::Probe,
+        ] {
+            let (cmd, _) = ssh_command(&p, "", mode).await?;
+            assert!(cmd.get_args().any(|arg| arg == "StrictHostKeyChecking=yes"));
+            assert!(!cmd.get_envs().any(|(_, v)| v == Some(key.as_ref())));
+        }
+        Ok(())
+    }
+
     #[test]
     fn host_key_must_be_from_targeted_openssh_diagnostic() {
         let key = format!("SHA256:{}", "x".repeat(43));
@@ -831,8 +977,8 @@ mod tests {
                 run(&p, "", false, String::new()).await,
                 Ok(Report::Pong(_))
             ));
-            assert!(test_connection(&p, "", None).await.is_ok());
-            assert!(test_connection(&p, "", None).await.is_err());
+            assert!(test_connection(&p, "", None, None).await.is_ok());
+            assert!(test_connection(&p, "", None, None).await.is_err());
             server.await??;
             Ok(())
         })

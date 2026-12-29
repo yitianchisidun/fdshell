@@ -287,6 +287,8 @@ impl Request {
         session: &consent::Session,
         ctx: &eframe::egui::Context,
     ) -> Option<Vec<u8>> {
+        #[cfg(test)]
+        let mut clock = std::time::Instant::now();
         let mut envelope: Value = serde_json::from_slice(&reply).ok()?;
         let mut revision = access.0.subscribe();
         let catalog = revision.borrow_and_update().clone();
@@ -326,6 +328,7 @@ impl Request {
                 Err(e) => plan = Err(e),
             }
         }
+        let mut finished = None;
         let (action, result) = match plan {
             Err(reason) => ("拒绝调用", Err(reason)),
             Ok(Plan::Directory(p)) => {
@@ -340,16 +343,27 @@ impl Request {
             Ok(Plan::Info(value)) => ("工具调用", Ok(value.to_string())),
             Ok(Plan::Execute(tool, p, line)) => {
                 let grant = permit.as_mut()?;
+                // Sanitize the input exactly once. Persist the start before
+                // dispatch, and keep the matching end record until the tool
+                // completes or this future is dropped.
+                let start = self.event(target, "按配置执行", true);
                 let mut guard = Canceled {
                     db,
-                    entry: Some(self.event(target, "取消执行", false)),
+                    entry: Some(Entry {
+                        client: start.client.clone(),
+                        detail: start.detail.clone(),
+                        action: "取消执行",
+                        ok: false,
+                        ..start
+                    }),
                 };
-                if !db
-                    .persist([self.event(target, "按配置执行", true)].into())
-                    .await
-                {
+                #[cfg(test)]
+                db.timing.lap(&mut clock, "authorization");
+                if !db.persist([start].into()).await {
                     return Some(vec![]);
                 }
+                #[cfg(test)]
+                db.timing.lap(&mut clock, "start-write");
                 // A cold DM runtime may need a download. Keep that wait
                 // cancellable without extending the execution budget of any tool.
                 let ready = if p.driver == "dm" {
@@ -403,16 +417,26 @@ impl Request {
                         }
                     }
                 };
-                guard.entry = None;
+                finished = guard.entry.take();
                 outcome
             }
         };
-        if !db
-            .persist([self.event(target, action, result.is_ok())].into())
-            .await
-        {
+        let end = match finished {
+            Some(event) => Entry {
+                at: SystemTime::now(),
+                action,
+                ok: result.is_ok(),
+                ..event
+            },
+            None => self.event(target, action, result.is_ok()),
+        };
+        #[cfg(test)]
+        db.timing.lap(&mut clock, "tool");
+        if !db.persist([end].into()).await {
             return Some(vec![]);
         }
+        #[cfg(test)]
+        db.timing.lap(&mut clock, "end-write");
         let result = if permit.as_ref().is_some_and(|g| !g.valid()) {
             Err(consent::ENDED)
         } else if revision.has_changed().unwrap_or(true) {
@@ -432,7 +456,8 @@ struct Canceled<'a> {
 }
 impl Drop for Canceled<'_> {
     fn drop(&mut self) {
-        if let Some(entry) = self.entry.take() {
+        if let Some(mut entry) = self.entry.take() {
+            entry.at = SystemTime::now();
             self.db.submit([entry].into());
         }
     }

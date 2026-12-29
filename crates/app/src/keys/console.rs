@@ -239,6 +239,7 @@ pub(crate) struct Console {
     denied: bool,
     pub text: Zeroizing<String>,
     pub password: Zeroizing<String>,
+    pub(crate) temporary: Option<super::wire::Temporary>,
     pub lines: VecDeque<Line>,
     pub error: Option<&'static str>,
     pub help: bool,
@@ -276,9 +277,17 @@ impl Console {
         self.choice = None;
         self.focus = true;
     }
-    pub fn cancel(&mut self) {
-        self.pending = None;
+    pub(super) fn disconnect(&mut self) {
+        if let Some(mut pending) = self.pending.take()
+            && self.text.is_empty()
+        {
+            self.text = std::mem::take(&mut pending.command);
+        }
         self.live = None;
+        self.temporary = None;
+    }
+    pub fn cancel(&mut self) {
+        self.disconnect();
         self.password = Zeroizing::default();
     }
     pub fn submit(&mut self, p: &Profile, ctx: &egui::Context, rt: &tokio::runtime::Runtime) {
@@ -327,18 +336,16 @@ impl Console {
             return;
         }
         self.expire(ctx);
-        let password = if self.live.is_none() && self.password.is_empty() {
-            match p.password() {
-                Ok(v) => v,
-                Err(e) => {
-                    self.error = Some(e);
-                    return;
-                }
-            }
-        } else {
-            std::mem::take(&mut self.password)
-        };
-        let reuse = self.live.take();
+        if self.temporary.as_ref().is_some_and(|s| !s.matches(p)) {
+            self.live = None;
+            self.temporary = None;
+        }
+        let password = std::mem::take(&mut self.password);
+        let temporary = self.temporary.clone();
+        let reuse = self
+            .live
+            .take()
+            .filter(|(link, _)| !link.closed() && password.is_empty());
         let profile = p.clone();
         let (tx, reply) = oneshot::channel();
         let ctx = ctx.clone();
@@ -349,8 +356,10 @@ impl Console {
                 let mut link = if let Some((link, _)) = reuse {
                     link.begin_batch();
                     link
+                } else if password.is_empty() {
+                    super::wire::reopen(&profile, temporary).await?
                 } else {
-                    super::wire::connect(&profile, &password).await?
+                    super::wire::desktop(&profile, &password).await?
                 };
                 drop(password);
                 let text = query.run(&mut link).await?;
@@ -408,6 +417,7 @@ impl Console {
         let ok = result.is_ok();
         match result {
             Ok((link, reply)) => {
+                self.temporary = link.temporary.clone();
                 self.live = Some((link, Instant::now()));
                 ctx.request_repaint_after(LEASE);
                 self.push(Line {
