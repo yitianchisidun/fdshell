@@ -478,7 +478,7 @@ impl eframe::App for Desktop {
             .exact_height(44.)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let reserved = 138. + 24.;
+                    let reserved = 138. + 56.;
                     let width = (ui.available_width() - reserved).max(0.);
                     ui.allocate_ui_with_layout(
                         vec2(width, 44.),

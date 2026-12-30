@@ -20,6 +20,7 @@ const EXECUTION_TIMEOUT: &str =
     "EXECUTION_TIMEOUT: remote outcome unknown. Check state before retrying.";
 pub(super) const LIST: &str = "fdshell_connections";
 const PAGE: usize = 16;
+mod coverage;
 
 pub(crate) fn discoverable(p: &crate::Profile) -> bool {
     p.mcp_access && p.valid() && TOOLS.iter().any(|t| t.eligible(p))
@@ -638,13 +639,14 @@ impl Request {
         if succeeded
             && let Ok(text) = &result
             && (matches!(&self.action, Action::List(_))
-                || matches!(&self.action,Action::Run(t,_) if matches!(t.name, "fdshell_sql_query"|"fdshell_sql_catalog"|"fdshell_sftp_log")))
+                || matches!(&self.action,Action::Run(t,_) if matches!(t.name, "fdshell_sql_query"|"fdshell_sql_catalog"|"fdshell_sftp_log"|"fdshell_sftp_list"|"fdshell_sftp_read"|"fdshell_redis_scan"|"fdshell_redis_read"|"fdshell_mqtt_subscribe"|"fdshell_mqtt_shared")))
             && text.len() < 6000
             && text.starts_with('{')
             && let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(text)
         {
             envelope["result"]["structuredContent"] = value;
         }
+        coverage::add(&mut envelope, &self, result.as_deref().map_err(|&e| e));
         envelope["result"]["isError"] = json!(result.is_err() || !succeeded);
         envelope["result"]["content"][0]["text"] =
             Value::String(result.unwrap_or_else(String::from));

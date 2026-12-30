@@ -65,7 +65,7 @@ fn form_lines_never_displace_following_controls() {
     }
 }
 
-pub(crate) fn modal(ctx: &egui::Context, key: &str) -> egui::Modal {
+pub(crate) fn modal(ctx: &egui::Context, key: &str) -> theme::Dialog {
     theme::dialog(ctx, egui::Id::new(key))
 }
 pub(crate) fn bold(text: &str, size: f32) -> RichText {

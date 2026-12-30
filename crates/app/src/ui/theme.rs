@@ -1,5 +1,7 @@
 //! Shared appearance for the main window, native viewports and overlays.
 mod clock;
+mod dialog;
+pub(crate) use dialog::{Dialog, dialog_heading, dialog_label};
 pub(crate) mod color_well;
 pub(crate) mod reading;
 pub(crate) use clock::time_columns;
@@ -768,47 +770,31 @@ pub(super) fn find_panel(ui: &Ui) -> egui::Frame {
         spread: 0,
     })
 }
-pub fn popup_frame(style: &egui::Style) -> egui::Frame {
-    egui::Frame::popup(style)
+pub(crate) fn dialog(ctx: &Context, id: egui::Id) -> Dialog {
+    Dialog {
+        id,
+        frame: egui::Frame::window(&ctx.style()),
+    }
 }
 
-pub fn dialog(ctx: &Context, id: egui::Id) -> egui::Modal {
-    let style = ctx.style();
-    // A centered frame can straddle two physical pixels when a scroll area
-    // rounds its edges. Keep the previous origin on that axis for subpixel
-    // corrections. Real resizes and content changes still recenter the frame.
-    let mut offset = egui::Vec2::ZERO;
-    if let Some(area) = egui::AreaState::load(ctx, id) {
-        let delta = area.rect().center() - ctx.content_rect().center();
-        for axis in 0..2 {
-            if delta[axis].abs() * ctx.pixels_per_point() < 1. {
-                offset[axis] = delta[axis];
-            }
-        }
-    }
-    egui::Modal::new(id)
-        .frame(egui::Frame::window(&style))
-        .area(
-            egui::Modal::default_area(id)
-                .anchor(egui::Align2::CENTER_CENTER, offset)
-                .fade_in(style.animation_time > 0.),
-        )
-        .backdrop_color(Color32::from_black_alpha(if style.visuals.dark_mode {
-            96
-        } else {
-            43
-        }))
+pub(crate) fn panel_dialog(ctx: &Context, name: &str) -> Dialog {
+    let mut panel = dialog(ctx, egui::Id::new(name));
+    panel.frame = panel.frame.inner_margin(0);
+    panel
+}
+
+fn modal_surface(id: egui::Id, frame: egui::Frame) -> egui::Modal {
+    egui::Modal::new(id).frame(frame)
+}
+
+pub fn popup_frame(style: &egui::Style) -> egui::Frame {
+    egui::Frame::popup(style)
 }
 
 /// Editing a draft needs an explicit exit. Escape belongs to the topmost
 /// popup first. A stray click on the backdrop must not throw away input.
 pub fn cancel_edit<T>(response: &egui::ModalResponse<T>) -> bool {
     !response.backdrop_response.clicked() && response.should_close()
-}
-
-/// Panes supply their own toolbar and body insets.
-pub fn panel_dialog(ctx: &Context, name: &str) -> egui::Modal {
-    dialog(ctx, egui::Id::new(name)).frame(egui::Frame::window(&ctx.style()).inner_margin(0))
 }
 
 /// Supporting text, not a disabled control.

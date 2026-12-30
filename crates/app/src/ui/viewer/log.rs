@@ -23,6 +23,10 @@ pub(super) fn navigation(
     if !live || v.find.open {
         state.stop();
     }
+    if !live {
+        state.search.reset();
+        state.search.open = false;
+    }
     let size = v.source.size;
     let wide = ui.available_width() >= 620.;
     let strip = bar(ui).show(ui, |ui| {
@@ -60,8 +64,16 @@ pub(super) fn navigation(
             }
             if ui
                 .add_enabled_ui(live && (!state.busy() || state.following), |ui| {
-                    ui::theme::option(ui, state.following, l("跟随"))
-                        .on_hover_text(l("持续读取日志末尾，向上滚动时暂停"))
+                    ui::theme::option(
+                        ui,
+                        state.following,
+                        l(if state.search.open {
+                            "回到最新"
+                        } else {
+                            "跟随"
+                        }),
+                    )
+                    .on_hover_text(l("持续读取日志末尾，向上滚动时暂停"))
                 })
                 .inner
                 .clicked()
@@ -70,6 +82,8 @@ pub(super) fn navigation(
                     state.stop();
                 } else {
                     v.find.open = false;
+                    state.search.reset();
+                    state.search.open = false;
                     state.following = true;
                     state.scroll = Some(true);
                     seek = Some(Seek::Tail);
@@ -80,6 +94,18 @@ pub(super) fn navigation(
                 state.stop();
                 v.find.open = true;
                 v.find.focus = true;
+            }
+            if ui
+                .add_enabled_ui(live, |ui| ui::secondary(ui, l("全文件查找")))
+                .inner
+            {
+                state.stop();
+                state.search.open = !state.search.open;
+                if !state.search.open {
+                    state.search.reset();
+                } else if state.search.query.is_empty() {
+                    state.search.query = v.find.query.clone();
+                }
             }
             if state.busy() && !state.following {
                 ui::inline_loading(ui);
@@ -134,6 +160,114 @@ pub(super) fn navigation(
         strip.response.rect.bottom(),
         ui.visuals().widgets.noninteractive.bg_stroke,
     );
+    if state.search.open {
+        let search = &mut state.search;
+        if let Some(result) = search.job.as_mut().and_then(crate::task::Task::poll) {
+            search.job = None;
+            if result.is_err() {
+                search.reset();
+            }
+            search.error = result.err();
+        }
+        let mut jump = None;
+        let mut start = None;
+        let before = search.selected.unwrap_or(state.start);
+        ui.horizontal_wrapped(|ui| {
+            let r = ui
+                .allocate_ui(
+                    egui::vec2((ui.available_width() - 185.).clamp(100., 380.), 28.),
+                    |ui| ui::search_box(ui, &mut search.query, l("全文件查找"), "", 28.),
+                )
+                .inner;
+            if r.changed() {
+                search.reset();
+            }
+            if search.job.is_some() {
+                ui::inline_loading(ui);
+                if ui::secondary(ui, l("停止")) {
+                    search.job = None;
+                }
+            } else if ui::primary(ui, l("从末尾查找"))
+                || r.lost_focus()
+                    && ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter)
+                            && !i.events.iter().any(|ev| matches!(ev, egui::Event::Ime(_)))
+                    })
+            {
+                start = Some((size, false));
+            }
+            if search.job.is_none() && before > 0 && ui::secondary(ui, l("查找上一处")) {
+                start = Some((before, true));
+            }
+            if ui::secondary(ui, l("关闭")) {
+                start = None;
+                search.reset();
+                search.open = false;
+            }
+        });
+        if let Some(e) = search.error {
+            ui.colored_label(ui.visuals().error_fg_color, l(e));
+        }
+        if let Some(until) = search.until
+            && let Ok(r) = search.results.try_lock()
+        {
+            if search.previous && search.job.is_none() && !r.hits.is_empty() {
+                jump = Some(r.hits[0].0);
+                search.previous = false;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.caption(format!(
+                    "{} · {}–{} B · {}",
+                    v.source.entry.name,
+                    r.start,
+                    until,
+                    if r.hits.is_empty() {
+                        l("已查范围内未找到").to_owned()
+                    } else {
+                        r.hits.len().to_string()
+                    }
+                ));
+                if search.job.is_none() && r.start > 0 && ui::secondary(ui, l("继续向前查找"))
+                {
+                    start = Some((r.start, false));
+                }
+            });
+            egui::ScrollArea::vertical()
+                .max_height(114.)
+                .id_salt("log-hits")
+                .show_rows(ui, 22., r.hits.len(), |ui, range| {
+                    for i in range {
+                        let (hit, line, context) = &r.hits[i];
+                        let at = hit.at;
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{at}   {line}")).monospace(),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text(context)
+                            .clicked()
+                        {
+                            jump = Some(*hit);
+                        }
+                    }
+                });
+        }
+        if let Some((end, previous)) = start {
+            state.stop();
+            state
+                .search
+                .start(rt, ui.ctx(), p, &v.source, end, previous);
+        }
+        if let Some(hit) = jump.filter(|_| !state.busy()) {
+            state.stop();
+            v.find.open = false;
+            state.search.selected = Some(hit.at);
+            seek = Some(Seek::Hit(hit));
+        }
+    }
     if state.due(ui.ctx()) {
         seek = Some(Seek::Tail);
     }

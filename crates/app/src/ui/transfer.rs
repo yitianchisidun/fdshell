@@ -1,6 +1,9 @@
 //! Compact session-local transfer feedback. Only a conflict interrupts the workflow.
 use super::{Desktop, localize as l, secondary, ssh::file_size};
-use crate::files::send::{History, Transfer};
+use crate::files::{
+    receive::resume::Phase,
+    send::{History, Transfer},
+};
 use crate::ui::theme::Caption as _;
 use eframe::egui::{self, Ui};
 
@@ -19,6 +22,7 @@ fn progress(ui: &mut Ui, value: f32, color: egui::Color32, active: bool) {
 impl Desktop {
     pub(super) fn upload_menu(&mut self, ui: &mut Ui) {
         let mut active = 0usize;
+        let mut paused = 0usize;
         let mut sum = 0.;
         let mut failed = false;
         let mut canceled = false;
@@ -29,8 +33,12 @@ impl Desktop {
                     total,
                     count,
                     progress,
+                    control,
                     ..
                 } => {
+                    if control.as_ref().is_some_and(|c| c.state() == Phase::Paused) {
+                        paused += 1;
+                    }
                     let tick = *progress.borrow();
                     let (total, count) = tick.plan.unwrap_or((*total, *count));
                     sum += fraction(tick.bytes, total, tick.done, count);
@@ -57,7 +65,13 @@ impl Desktop {
         } else {
             super::success(ui)
         };
-        let (color, value, caption) = if active > 0 {
+        let (color, value, caption) = if active > 0 && active == paused {
+            (
+                super::theme::colors(ui).warn,
+                sum / active as f32,
+                format!("{} · {}", l("传输任务"), l("已暂停")),
+            )
+        } else if active > 0 {
             let value = sum / active as f32;
             (
                 super::success(ui),
@@ -68,7 +82,7 @@ impl Desktop {
             (state, 1., format!("{}  {}", l("传输任务"), ids.len()))
         };
         let button = super::remote::Rail::Transfer.button(ui, &caption);
-        marker(ui, &button, color, active > 0);
+        marker(ui, &button, color, active > paused);
         if active > 0 {
             ui.colored_label(
                 color,
@@ -175,7 +189,7 @@ pub(super) fn conflict(ctx: &egui::Context, p: &crate::Profile, state: &mut Tran
     let result = super::modal(ctx, "upload_conflict").show(ctx, |ui| {
         ui.set_width(380_f32.min((ctx.content_rect().width() - 60.).max(200.)));
         ui.spacing_mut().item_spacing = egui::vec2(8., 10.);
-        ui.label(super::bold(l("文件已存在"), 17.));
+        crate::ui::theme::dialog_label(ui, super::bold(l("文件已存在"), 17.));
         super::remote::target(ui, p, &c.path);
         if c.safe {
             crate::ui::theme::checkbox(ui, &mut c.apply, l("全部应用"));
@@ -328,31 +342,36 @@ fn panel(ui: &mut Ui, state: &mut Transfer) -> bool {
             count,
             tasks,
             progress: ticks,
+            control,
             ..
         } => {
             let tick = *ticks.borrow();
             let (total, count) = tick.plan.unwrap_or((*total, *count));
-            let green = super::success(ui);
+            let phase = control.as_ref().map_or(Phase::Running, |c| c.state());
+            let active = phase == Phase::Running;
+            let green = if active {
+                super::success(ui)
+            } else {
+                super::theme::colors(ui).warn
+            };
             let value = fraction(tick.bytes, total, tick.done, count);
+            let status = match phase {
+                Phase::Pausing => "正在暂停",
+                Phase::Paused => "已暂停",
+                Phase::Checking | Phase::Reading(_) => "校验中",
+                Phase::Running if tick.started.is_none() => "排队中",
+                Phase::Running if download => "下载中",
+                Phase::Running => "上传中",
+            };
             ui.colored_label(
                 green,
-                format!(
-                    "{} · {:.0}%",
-                    l(if tick.started.is_some() && download {
-                        "下载中"
-                    } else if tick.started.is_some() {
-                        "上传中"
-                    } else {
-                        "排队中"
-                    }),
-                    (value * 100.).floor()
-                ),
+                format!("{} · {:.0}%", l(status), (value * 100.).floor().min(99.)),
             );
-            let count = tasks.try_lock().map_or(0, |rows| rows.len());
+            let rows = tasks.try_lock().map_or(0, |rows| rows.len());
             egui::ScrollArea::vertical()
                 .id_salt("active_files")
                 .max_height(list_heights(ui.ctx().content_rect().height(), true).0)
-                .show_rows(ui, 62., count, |ui, range| {
+                .show_rows(ui, 62., rows, |ui, range| {
                     // Never hold the worker lock while laying out or painting rows.
                     let visible = tasks
                         .try_lock()
@@ -369,7 +388,7 @@ fn panel(ui: &mut Ui, state: &mut Transfer) -> bool {
                             None if row.tick.started.is_none() => {
                                 ("排队中", ui.visuals().weak_text_color())
                             }
-                            None if download => ("下载中", green),
+                            None if download => (status, green),
                             None => ("上传中", green),
                         };
                         let size = row.tick.plan.map_or(row.total, |plan| plan.0);
@@ -392,18 +411,50 @@ fn panel(ui: &mut Ui, state: &mut Transfer) -> bool {
                         );
                     }
                 });
-            progress(ui, value, green, tick.started.is_some());
-            let speed = tick.started.map_or(0, |v| {
-                (tick.bytes as f64 / v.elapsed().as_secs_f64().max(0.01)) as u64
-            });
-            ui.small(format!(
-                "{}/{} · {} / {} · {}/s",
+            progress(ui, value, green, tick.started.is_some() && active);
+            let mut detail = format!(
+                "{}/{} · {} / {}",
                 tick.done,
                 count,
                 file_size(tick.bytes),
-                file_size(total),
-                file_size(speed)
-            ));
+                file_size(total)
+            );
+            if let Some(started) = tick.started.filter(|_| active) {
+                let speed = (tick.bytes.saturating_sub(tick.resumed_at) as f64
+                    / started.elapsed().as_secs_f64().max(0.01)) as u64;
+                detail.push_str(&format!(" · {}/s", file_size(speed)));
+            }
+            ui.small(detail);
+            if let Some(c) = control {
+                ui.horizontal_wrapped(|ui| {
+                    match phase {
+                        Phase::Paused => {
+                            ui.caption(l("下载暂停或连接中断，临时文件已保留。"));
+                            if secondary(ui, l("校验并继续")) {
+                                c.resume();
+                            }
+                        }
+                        Phase::Reading(verified) => {
+                            ui.caption(l("服务器不支持摘要，正在回读并校验已下载部分。"));
+                            ui.caption(format!(
+                                "{} / {}",
+                                file_size(verified),
+                                file_size(tick.bytes)
+                            ));
+                        }
+                        Phase::Checking => {
+                            ui.caption(l("正在校验续传文件"));
+                        }
+                        _ => {}
+                    }
+                    if matches!(phase, Phase::Running | Phase::Reading(_))
+                        && tick.started.is_some()
+                        && secondary(ui, l("暂停下载"))
+                    {
+                        c.pause();
+                    }
+                });
+            }
             if secondary(
                 ui,
                 l(if download {

@@ -10,6 +10,7 @@ mod hub;
 mod lab;
 mod library;
 mod metrics;
+mod timeline;
 use crate::{
     docker::{Command, decode, run},
     locale::localize as l,
@@ -82,6 +83,7 @@ pub(crate) struct Workspace {
     counts: Option<[usize; 5]>,
     metrics: metrics::Series,
     logs: diagnostics::Logs,
+    timeline: Option<Box<timeline::View>>,
     command_output: bool,
     windows: Option<bool>,
     show_json: bool,
@@ -301,6 +303,7 @@ impl Workspace {
         let pending = self.pending.is_some();
         let locked = self.live();
         let before = self.tab;
+        self.timeline(ui, p, rt);
         ui.spacing_mut().item_spacing = vec2(6., 4.);
         Frame::NONE
             .inner_margin(Margin::symmetric(10, 6))
@@ -344,6 +347,10 @@ impl Workspace {
                                 self.pending = None;
                                 self.next = None;
                                 ui.ctx().request_repaint();
+                            }
+                            if self.tab == 0 && secondary(ui, l("日志时间线")) {
+                                self.timeline = Some(Box::default());
+                                self.follow = false;
                             }
                             if self.tab == 0
                                 && action(ui, l("应用"), Role::SubtleIcon("workspace")).clicked()

@@ -304,7 +304,7 @@ impl Desktop {
         let (mut edit, mut closed, mut retry) = (false, false, false);
         let response = modal(ctx, "connection-result").show(ctx, |ui| {
             ui.set_width(420.);
-            ui.heading(l("连接失败"));
+            crate::ui::theme::dialog_heading(ui, l("连接失败"));
             ui.add_space(6.);
             ui.label(format!("{} · {}", p.name, p.target()));
             if intent == Intent::ListDatabases {

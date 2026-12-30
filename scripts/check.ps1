@@ -22,7 +22,7 @@ if ($SignTool -or $CertificateThumbprint -or $TimestampUrl) {
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $allowed = @{
-        'fdshell-app'       = @('processkit', 'fdshell-catalog', 'fdshell-contracts', 'fdshell-session', 'eframe', 'wgpu', 'sys-locale', 'arboard', 'winsafe', 'image', 'aes-gcm', 'argon2', 'rfd', 'serde', 'serde_json', 'windows-dpapi', 'zeroize', 'tokio', 'sqlx', 'redis', 'rumqttc', 'rustls-native-certs', 'rustls', 'base64', 'tokio-native-tls', 'vt100', 'rusqlite', 'getrandom', 'hmac', 'sha2', 'url', 'futures-util', 'quick-xml')
+        'fdshell-app'       = @('processkit', 'fdshell-catalog', 'fdshell-contracts', 'fdshell-session', 'eframe', 'wgpu', 'sys-locale', 'arboard', 'winsafe', 'image', 'aes-gcm', 'argon2', 'rfd', 'serde', 'serde_json', 'memchr', 'windows-dpapi', 'zeroize', 'tokio', 'sqlx', 'redis', 'rumqttc', 'rustls-native-certs', 'rustls', 'base64', 'tokio-native-tls', 'vt100', 'rusqlite', 'getrandom', 'hmac', 'sha2', 'url', 'futures-util', 'quick-xml')
         'fdshell-catalog'   = @('fdshell-contracts')
         'fdshell-session'   = @('fdshell-contracts')
         'fdshell-contracts' = @()

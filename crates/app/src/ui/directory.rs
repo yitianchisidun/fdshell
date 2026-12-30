@@ -5,6 +5,7 @@ use crate::keys::directory::{Node, Page, Request};
 use crate::ui::theme::Caption as _;
 use std::collections::BTreeSet;
 
+mod memory;
 #[derive(Clone, Copy)]
 pub(super) enum DbSite {
     Catalog,
@@ -419,6 +420,12 @@ impl Desktop {
             if let Some(r) = db_menu(&hit, db, DbSite::Keys, active) {
                 request = Some(r);
             }
+            if secondary(ui, l("内存采样")) && active {
+                page.analysis.open = true;
+                if page.analysis.result.is_none() {
+                    page.analysis.prefix = page.filter.clone();
+                }
+            }
             let width = (ui.available_width() - 108.).clamp(100., 360.);
             ui.allocate_ui(egui::vec2(width, 28.), |ui| {
                 let search = super::search_box(
@@ -449,6 +456,7 @@ impl Desktop {
                 }
             });
         });
+        memory::show(ui, page, &self.runtime);
         if busy {
             super::progress_line(
                 ui,

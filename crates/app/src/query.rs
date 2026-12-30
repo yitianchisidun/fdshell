@@ -265,6 +265,8 @@ impl Results {
     }
 }
 pub(crate) mod exchange;
+pub(crate) mod recovery;
+pub(crate) mod waits;
 /// Paging replays the last approved read plan only, never editor text or a write.
 pub(crate) struct ReadPages {
     pub original: read::Plan,
@@ -272,6 +274,7 @@ pub(crate) struct ReadPages {
     pub loading: Option<(usize, usize)>,
 }
 pub(crate) struct Draft {
+    pub session: recovery::Session,
     pub pages: Option<Box<ReadPages>>,
     pub exchange: Option<exchange::Job>,
     pub switching: Option<crate::task::Task<Box<crate::catalog::Browser>>>,
@@ -324,6 +327,12 @@ impl Draft {
 
     // Switching is explicit and never edits SQL or rebinds a saved document in place.
     pub fn retarget(&mut self, p: &Profile) {
+        self.session.stale = false;
+        self.session.fetched = None;
+        self.session.rows = None;
+        self.session.waits = None;
+        self.session.inspect = false;
+        self.session.edited();
         if !self.doc.matches(p) {
             self.doc.binding = binding(p);
             self.doc.id = 0;
@@ -355,6 +364,7 @@ impl Draft {
     }
     // Output belongs to the executed SQL, never to the live editor buffer.
     pub fn edited(&mut self) {
+        self.session.edited();
         self.notice = None;
         self.risk = None;
         self.refresh();
@@ -376,6 +386,7 @@ impl Draft {
 }
 #[derive(Default)]
 pub(crate) struct Workspace {
+    pub recovery: recovery::Recovery,
     // Keep the most recent pair ready for back-and-forth comparisons.
     recent: [Option<u64>; 2],
     pub open: BTreeMap<u64, Draft>,
@@ -419,6 +430,7 @@ impl Workspace {
         self.serial = self.serial.checked_add(1).ok_or(FULL)?;
         let id = self.serial;
         let mut d = Draft {
+            session: Default::default(),
             pages: None,
             exchange: None,
             switching: None,
@@ -523,10 +535,15 @@ mod tests {
         let d = w.open.get_mut(&1).ok_or(INVALID)?;
         d.error = Some(BLOCK);
         d.statement = "previous".into();
+        d.session.recovery_id = Some(8);
+        d.session.stale = true;
+        d.session.fetched = Some(std::time::Instant::now());
         p.database = "two".into();
         d.retarget(&p);
         assert!(d.doc.matches(&p) && d.dirty() && d.doc.id == 0 && d.doc.text == doc.text);
         assert!(d.error.is_none() && d.statement.is_empty());
+        assert!(!d.session.stale && d.session.fetched.is_none());
+        assert!(d.session.due.is_some());
         assert!(w.open[&2].doc == doc && !w.open[&2].dirty());
         Ok(())
     }

@@ -435,18 +435,21 @@ impl Library {
                 ui.set_max_height((ctx.content_rect().height() - 76.).clamp(212., 430.));
                 ui.spacing_mut().item_spacing = vec2(10., 8.);
                 ui.horizontal(|ui| {
-                    ui.label(crate::ui::bold(
-                        &format!(
-                            "{} · {}",
-                            localize("我的笔记"),
-                            localize(if editor.index.is_some() {
-                                "编辑"
-                            } else {
-                                "新增"
-                            })
+                    crate::ui::theme::dialog_label(
+                        ui,
+                        crate::ui::bold(
+                            &format!(
+                                "{} · {}",
+                                localize("我的笔记"),
+                                localize(if editor.index.is_some() {
+                                    "编辑"
+                                } else {
+                                    "新增"
+                                })
+                            ),
+                            17.,
                         ),
-                        17.,
-                    ));
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         close =
                             crate::ui::icon_button(ui, "dismiss", localize("关闭"), vec2(30., 30.))
@@ -493,7 +496,7 @@ impl Library {
                     let title = tr(zh, "速查库", "Reference");
                     ui.horizontal(|ui| {
                         ui.set_height(30.);
-                        ui.label(crate::ui::bold(title, 16.));
+                        crate::ui::theme::dialog_label(ui, crate::ui::bold(title, 16.));
                         if !compact {
                             self.tabs(ui, zh);
                         }

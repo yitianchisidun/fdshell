@@ -63,6 +63,7 @@ pub(crate) struct Terminal {
     idle: Idle,
     visible: Arc<AtomicBool>,
     pub view: view::View,
+    pub paste_target: String,
     // View is cleared on tab switches and when leaving a search snapshot.
     pub zoom: view::Zoom,
     pub screen: Arc<Mutex<vt100::Parser<location::Location>>>,
@@ -135,6 +136,11 @@ impl Terminal {
             500,
             location::Location::new(&p.host),
         )));
+        let paste_target = if let Some(cmd) = &container {
+            format!("{} · {}", p.name, cmd.target)
+        } else {
+            format!("{}@{}", p.user, p.target())
+        };
         let password_attempted = p.has_password() || !secret.is_empty();
         let output = screen.clone();
         let visible = Arc::new(AtomicBool::new(true));
@@ -192,6 +198,7 @@ impl Terminal {
         });
         Self {
             view: Default::default(),
+            paste_target,
             zoom: Default::default(),
             follow: Default::default(),
             screen,
@@ -292,6 +299,17 @@ impl Terminal {
             *current = (rows, cols);
             true
         });
+    }
+    pub(crate) fn send_paste(&self, bytes: Vec<u8>) -> bool {
+        if bytes.len() <= INPUT_LIMIT {
+            return self.send(bytes);
+        }
+        let bytes = Zeroizing::new(bytes);
+        self.status() == Status::Interactive
+            && bytes.len() <= 65536 + 12
+            && bytes.starts_with(b"\x1b[200~")
+            && bytes.ends_with(b"\x1b[201~")
+            && self.input.try_send(bytes).is_ok()
     }
     pub fn send(&self, bytes: Vec<u8>) -> bool {
         let bytes = Zeroizing::new(bytes);

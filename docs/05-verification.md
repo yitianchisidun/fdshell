@@ -2,6 +2,24 @@
 
 `scripts/check.ps1` 检查依赖边界，执行 Go 校验与测试、资源一致性检查、控件清单、命令与语言校验、Rust 格式化、静态检查、工作区测试和发布构建。默认测试不自动访问外部业务服务。
 
+## 0.1.86 工作区排障与恢复
+
+测试使用合成数据、回环地址和一次性客体。用户入口见[任务清单](16-troubleshooting.md#功能入口与当前边界)。
+
+- 用 `reviewed_paste` 检查取消、编辑、终端模式、尾部换行、控制符和分包。运行 `scripts/test_ssh_vm.py` 的 Vim 与 Python 两种隔离环境，核对方向键、点击定位与复制。测试环境仅在本机开放 SSH。
+- `ssh_vm_log_windows` 使用带中文和 ANSI 的合成稀疏日志。在约 2.8 GiB 文件末尾 32 KiB 内布置 200 个匹配项，同时用 8 字节的文件做对照。检查命中位置、轮转、截断、字节替换与链接拒绝。该对照未覆盖全文件无命中或真实 VPN。
+- `ssh_vm_real` 检查 1,048,583 字节的单文件，损坏前缀被拒绝。无摘要扩展的服务读取 1,048,576 字节校验，续写 7 字节。该场景不节约前缀网络流量。未在支持远端摘要的真实服务器验证节流效果。
+- `scripts/test_mqtt.py` 启动独立 Mosquitto。MQTT 3.1.1、5.0、WebSocket、TLS、MCP 回执与桌面历史共 5 个用例通过。另用本地消息检查冻结、重复字段、JSON 指针、大整数、Kafka 二进制键与重名头、RocketMQ 和 RabbitMQ 路由。三种队列的新关联功能未连接真实集群测试。
+- 分别在临时 PostgreSQL 16.2 和 MySQL 8.4.8 运行 `waits_scoped_loopback`。核对阻塞前、阻塞中、释放后计数 0 → 1 → 0，以及授权、跨库和不同登录隔离。PostgreSQL 表锁能定位到 public.visits，事务 ID 等待未推测对象。MySQL 使用系统时区转换后，在 UTC、UTC+8、UTC−7 和 SYSTEM 会话对同一等待样本得到相同秒数。达梦仅核对视图及合成筛选，未在 DM8 上重现真实等待。验证加密草稿重新打开、绑定目标变化、篡改和移除，未模拟系统掉电。
+- 在本地 Redis 8.4.7 TLS 1.3 环境运行 `scripts/test_redis_mcp.py`，按前缀命中 1 个键，原到期时间未改变。未在大规模生产集群压测。
+- Rust 测试覆盖 Docker 时间戳相同、缺失、上下文隔离和筛选。运行 Go 的 `TestTimelineLogOptions` 检查 API 参数。对本机双向 TLS Docker 测试虚拟机指定 `FDSHELL_TIMELINE_PORT`，运行 `timeline_isolates_an_unavailable_source`，验证来源失效时仍能查看另一个容器的带时间戳日志。
+
+## 窗口移动和终端定位
+
+- 运行 `logo_drag`、`fast_caption_drag` 和 `dialog_drag`，核对主窗口、文件窗口、常规弹窗和设置页。检查标题拖动、边界、关闭按钮和重新打开后的初始位置。
+- 运行 `prompt_click`，覆盖普通及应用光标模式、中文、自动换行、链接和快速点击后立即输入。拖选、密码提示、已执行的行和鼠标接管模式不应产生方向键。
+- 运行 `scripts/test_ssh_vm.py --editor-packages DIR`，在隔离 SSH 会话中粘贴路径，依次按 Ctrl+A、右、左、Ctrl+E，单击中间字符，再按 Ctrl+A 并点回同一位置，插入文本。对超过终端宽度的输入，点击上一行并插入文本。核对远端实际回显、光标位置和后缀，再清空输入，全程不提交这行内容。
+
 ## 0.1.85 SSH 指纹核对与文件行号
 
 - 用 `scripts/test_ssh_trust.py` 在回环地址模拟换钥。分别用 Ed25519、ECDSA 和 RSA 各核对 22 次握手，覆盖同地址新建连接、取消、重试、核对后再次换钥、绑定后重连。取消后保留新输入的密码，每组中仅最后一次通过核对的测试可以提交该密码，系统记录保持不变。没有可信指纹时应停止。

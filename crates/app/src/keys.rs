@@ -10,6 +10,7 @@ pub(crate) mod directory;
 pub(crate) mod hash;
 pub(crate) mod logical;
 pub(crate) mod members;
+pub(crate) mod sample;
 pub(crate) mod string;
 pub(crate) mod wire;
 pub(crate) mod workspace;

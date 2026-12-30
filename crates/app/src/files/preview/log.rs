@@ -7,6 +7,7 @@ use crate::files::{Node, receive, send};
 use std::time::{Duration, Instant};
 use tokio::{sync::oneshot, task::JoinHandle};
 
+mod search;
 const BLOCK: u64 = 32 * 1024;
 const INTERVAL: Duration = Duration::from_secs(1);
 const ROTATING: &str = "日志正在轮转，等待新文件。";
@@ -70,6 +71,7 @@ pub(crate) enum Seek {
     Head,
     Before(u64),
     After(u64),
+    Hit(search::Hit),
     Tail,
 }
 
@@ -77,6 +79,10 @@ impl Seek {
     fn range(self, size: u64) -> std::ops::Range<u64> {
         match self {
             Self::Head => 0..BLOCK.min(size),
+            Self::Hit(hit) => {
+                let start = hit.at.saturating_sub(BLOCK / 3).min(size);
+                start..start.saturating_add(BLOCK).min(size)
+            }
             Self::Before(end) if end <= size => end.saturating_sub(BLOCK)..end,
             Self::After(start) if start < size => start..size.min(start.saturating_add(BLOCK)),
             _ => size.saturating_sub(BLOCK)..size,
@@ -89,6 +95,7 @@ struct Slice {
     start: u64,
     end: u64,
     page: Page,
+    anchor: Option<u64>,
     changed: bool,
     cleaned: bool,
 }
@@ -114,6 +121,11 @@ async fn read(
     let Some(raw) = window(c, s, |size| seek.range(size), skip_unchanged).await? else {
         return Ok(None);
     };
+    let anchor = match seek {
+        Seek::Hit(hit) if search::unchanged(&raw.entry, &s.entry) => Some(hit.anchor(&raw)?),
+        Seek::Hit(_) => return Err(CHANGED),
+        _ => None,
+    };
     let wanted = (raw.range.end - raw.range.start) as usize;
     let (text, cleaned) = text(&raw.bytes, wanted, raw.range.start > 0);
     Ok(Some(Slice {
@@ -122,6 +134,7 @@ async fn read(
         start: raw.range.start,
         end: raw.range.end,
         page: Page::new(text),
+        anchor,
         cleaned,
     }))
 }
@@ -171,7 +184,10 @@ pub(in crate::files) async fn window(
         return Err(CHANGED);
     }
     let range = select(size);
-    if range.start > range.end || range.end > size || range.end - range.start > BLOCK {
+    if range.start > range.end
+        || range.end > size
+        || range.end - range.start > receive::READ_WINDOW - 3
+    {
         return Err(READ);
     }
     let wanted = (range.end - range.start) as usize;
@@ -203,7 +219,7 @@ pub(in crate::files) async fn window(
         if after.size.is_some_and(|n| n < size) {
             return Err(ROTATING);
         }
-        if !compatible(&after, &entry) {
+        if !compatible(&after, &entry) || !search::unchanged(&after, &entry) {
             return Err(CHANGED);
         }
     }
@@ -270,6 +286,7 @@ impl Drop for Pending {
 
 #[derive(Default)]
 pub(crate) struct Log {
+    pub search: search::Search,
     pub start: u64,
     pub end: u64,
     pub following: bool,
@@ -390,6 +407,9 @@ impl Preview {
                 state.stop();
                 let reason = if reason == ROTATING { CHANGED } else { reason };
                 state.error = Some(reason);
+                if reason == CHANGED {
+                    state.search.reset();
+                }
                 if self.result.is_none() {
                     self.result = Some(Err(reason));
                 }
@@ -408,6 +428,16 @@ impl Preview {
         self.source.size = slice.entry.size.unwrap_or_default();
         self.source.entry = slice.entry;
         state.changed = slice.changed || state.waiting > 0;
+        if state.changed {
+            state.search.reset();
+        }
+        if let Some(anchor) = slice.anchor {
+            self.find.open = true;
+            self.find.query = state.search.query.clone();
+            self.find.anchor = anchor;
+        } else {
+            self.find.anchor = 0;
+        }
         state.waiting = 0;
         state.cleaned = slice.cleaned;
         if !state.following

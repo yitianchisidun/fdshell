@@ -1024,9 +1024,7 @@ impl Picker {
                     }),
                 });
         }
-        let mut modal = super::dialog(ctx, id)
-            .frame(frame)
-            .backdrop_color(Color32::TRANSPARENT);
+        let mut modal = super::modal_surface(id, frame).backdrop_color(Color32::TRANSPARENT);
         if let Some(r) = self.anchor {
             let x = if r.left() - screen.left() > size.x + 10. {
                 r.left() - size.x - 10.

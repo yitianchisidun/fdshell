@@ -410,7 +410,7 @@ impl Record {
             .find(|(key, value)| key == field && !value.is_empty())?;
         Some((label, value.as_str().into()))
     }
-    pub(super) fn menu(&self, ui: &mut Ui, driver: &str) -> bool {
+    pub(super) fn copy_menu(&self, ui: &mut Ui, driver: &str) {
         let body = !self.msg.body.is_empty();
         if body && menu_item(ui, "copy", self.copy_label()).clicked() {
             self.copy_body(ui);
@@ -426,16 +426,11 @@ impl Record {
             }
             ui.separator();
         }
-        let remove = menu_item(ui, "trash", l("删除本地记录")).clicked();
-        if remove {
-            ui.close();
-        }
-        remove
     }
     pub(super) fn stamp(&self) -> String {
         crate::ui::local_time::format(self.time, false, true)
     }
-    fn label(&self) -> &'static str {
+    pub(super) fn label(&self) -> &'static str {
         l(if self.out { "发送" } else { "接收" })
     }
     fn badge(&self, ui: &Ui, rect: Rect) {

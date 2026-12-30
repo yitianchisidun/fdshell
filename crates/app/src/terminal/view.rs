@@ -90,6 +90,10 @@ pub(crate) struct View {
     pub hide_vi_numbers: bool,
     // Hit testing follows the last painted gutter, not an incoming repaint.
     pub text_inset: f32,
+    // Absolute prompt row and original grid width for the current input only.
+    pub input_origin: Option<(usize, u16)>,
+    pub paste: Option<Zeroizing<String>>,
+    pub paste_error: Option<&'static str>,
     pub return_live: bool,
     pub tools: bool,
     pub focused: bool,

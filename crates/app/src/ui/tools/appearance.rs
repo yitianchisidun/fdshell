@@ -57,7 +57,7 @@ impl Draft {
                         reading::crop_size(reading::target(ctx, crop.app_wallpaper), available);
                     ui.set_width(size.x.max(310.).min((available.x - 64.).max(1.)));
                     ui.spacing_mut().item_spacing.y = 8.;
-                    ui.heading(l("裁切壁纸"));
+                    crate::ui::theme::dialog_heading(ui, l("裁切壁纸"));
                     ui.caption(l("拖动图片调整位置，滚轮或滑块缩放。"));
                     ui.vertical_centered(|ui| reading::crop_editor(ui, crop, size));
                     color_well::zoom(ui, &mut crop.zoom);

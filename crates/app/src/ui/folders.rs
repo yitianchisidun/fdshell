@@ -601,11 +601,14 @@ impl Desktop {
                     name,
                     focus,
                 } => {
-                    ui.heading(l(if old.is_some() {
-                        "重命名"
-                    } else {
-                        "新建目录"
-                    }));
+                    crate::ui::theme::dialog_heading(
+                        ui,
+                        l(if old.is_some() {
+                            "重命名"
+                        } else {
+                            "新建目录"
+                        }),
+                    );
                     if !parent.is_empty() {
                         ui.weak(parent.replace('/', "  ›  "));
                     }

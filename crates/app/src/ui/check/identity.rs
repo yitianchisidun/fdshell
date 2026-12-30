@@ -142,7 +142,7 @@ impl Panel {
             }
         }
         ui.spacing_mut().item_spacing.y = 7.;
-        ui.heading(l("核对主机指纹"));
+        crate::ui::theme::dialog_heading(ui, l("核对主机指纹"));
         ui.label(format!("{}@{}", p.user, p.target()));
         ui.separator();
         let height = (ui.available_height() - 54.).max(80.);

@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "fdshell-app"
-version = "0.1.85"
+version = "0.1.86"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -1030,6 +1030,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "image",
+ "memchr",
  "processkit",
  "quick-xml",
  "redis",
@@ -1055,18 +1056,18 @@ dependencies = [
 
 [[package]]
 name = "fdshell-catalog"
-version = "0.1.85"
+version = "0.1.86"
 dependencies = [
  "fdshell-contracts",
 ]
 
 [[package]]
 name = "fdshell-contracts"
-version = "0.1.85"
+version = "0.1.86"
 
 [[package]]
 name = "fdshell-session"
-version = "0.1.85"
+version = "0.1.86"
 dependencies = [
  "fdshell-contracts",
 ]

@@ -126,11 +126,11 @@ impl Dialog {
                         },
                         20.,
                     );
-                    ui.heading(l(title));
+                    crate::ui::theme::dialog_heading(ui, l(title));
                     switching = self.migration_source(ui, app, busy);
                 });
             } else {
-                ui.heading(l(title));
+                crate::ui::theme::dialog_heading(ui, l(title));
             }
             if switching {
                 self.source_form(ui, app);

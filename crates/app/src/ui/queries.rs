@@ -1,4 +1,5 @@
 //! SQL editor and saved-query navigation. Execution is opt-in and bounded.
+mod session;
 use super::{Desktop, Profile, egui, localize as l, menu_item, primary, secondary, tabs::Tab};
 use crate::ui::theme::Caption as _;
 use crate::{
@@ -92,6 +93,9 @@ impl Desktop {
         w.open.retain(|&key, d| {
             if d.doc.owner != owner {
                 return true;
+            }
+            if let Some(id) = d.session.recovery_id {
+                w.recovery.discard(id);
             }
             self.studio.structures.remove(&key);
             self.studio.objects.editors.remove(&key);
@@ -279,6 +283,11 @@ impl Desktop {
     }
     pub(crate) fn poll_queries(&mut self, ctx: &egui::Context) {
         let w = &mut self.queries;
+        if let Some(v) = self.vault.clone()
+            && let Err(e) = w.recovery.tick(&mut w.open, v, &self.runtime, ctx)
+        {
+            self.notice = e.into();
+        }
         w.alternate.retain(|key, _| w.open.contains_key(key));
         w.pending_tasks.retain(|&key| {
             let Some(d) = w.open.get_mut(&key) else {
@@ -300,9 +309,27 @@ impl Desktop {
             }
             if let Some(result) = d.switching.as_mut().and_then(crate::task::Task::poll) {
                 d.switching = None;
+                let reconnect = std::mem::take(&mut d.session.reconnecting);
                 match result {
                     Ok(b) => {
-                        d.retarget(b.target());
+                        if reconnect {
+                            if !d.doc.matches(b.target())
+                                || !self
+                                    .shell
+                                    .profile(&self.book, d.doc.owner)
+                                    .is_some_and(|p| d.doc.belongs(p))
+                            {
+                                d.notice = Some(query::CONFLICT);
+                                return false;
+                            }
+                            d.notice = Some("已重连，未自动执行 SQL。");
+                            d.session.stale = d.result.is_some() || d.view.is_some();
+                            d.pages = None;
+                            d.risk = None;
+                        } else {
+                            d.retarget(b.target());
+                        }
+
                         self.shell.tabs.invalidate_filter();
                         w.alternate.insert(key, b);
                     }
@@ -332,6 +359,8 @@ impl Desktop {
                 d.focus = w.active == Some(key);
                 match result {
                     Ok(v) => {
+                        d.session.fetched = Some(std::time::Instant::now());
+                        d.session.stale = false;
                         let mut view = query::Results::new(&v);
                         view.size = view
                             .size
@@ -373,6 +402,10 @@ impl Desktop {
             && self.book.queries.contains(&doc)
         {
             d.original = doc.text;
+            if d.session.recovery_id.is_some() {
+                d.session.due = Some(std::time::Instant::now());
+                ctx.request_repaint();
+            }
             d.doc.id = doc.id;
             w.reveal = Some(doc.id);
             d.doc.revision = doc.revision;
@@ -390,7 +423,9 @@ impl Desktop {
         self.studio.structures.remove(&key);
         self.studio.objects.editors.remove(&key);
         self.queries.alternate.remove(&key);
-        self.queries.open.remove(&key);
+        self.queries
+            .recovery
+            .remove_draft(self.queries.open.remove(&key));
         self.shell.tabs.close(Tab::Query(key));
         if self.queries.active == Some(key) {
             self.queries.active = None;
@@ -400,6 +435,7 @@ impl Desktop {
         }
     }
     pub(super) fn query_confirm(&mut self, ctx: &egui::Context) {
+        session::recover(self, ctx);
         let closing = self.queries.closing;
         let removing = self.queries.removing;
         let Some(title) = closing
@@ -421,11 +457,14 @@ impl Desktop {
         let mut save = false;
         let response = super::modal(ctx, "query-confirm").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.).clamp(222., 390.));
-            ui.heading(l(if closing.is_some() {
-                "查询尚未保存"
-            } else {
-                "删除本机查询？"
-            }));
+            crate::ui::theme::dialog_heading(
+                ui,
+                l(if closing.is_some() {
+                    "查询尚未保存"
+                } else {
+                    "删除本机查询？"
+                }),
+            );
             ui.add_space(10.);
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() * 0.32).clamp(52., 122.))
@@ -482,6 +521,7 @@ impl Desktop {
             self.object_page(ui, key);
             return;
         }
+        session::session(self, ui, key);
         let Some(d) = self.queries.open.get_mut(&key) else {
             return;
         };
@@ -732,7 +772,7 @@ impl Desktop {
             let response = super::modal(ui.ctx(), "query-risk").show(ui.ctx(), |ui| {
                 let bounds = ui.ctx().content_rect();
                 ui.set_width((bounds.width() - 56.).clamp(218., 492.));
-                ui.heading(l(warning));
+                crate::ui::theme::dialog_heading(ui, l(warning));
                 ui.add_space(10.);
                 let content = (bounds.height() - 180.).clamp(100., 310.);
                 egui::ScrollArea::vertical()
@@ -1088,6 +1128,27 @@ fn editor(
     page: Option<&crate::catalog::directory::Page>,
     base: Option<&str>,
 ) -> (bool, bool, bool, bool, bool, bool) {
+    if d.busy || d.switching.is_some() || d.session.stale || d.db_lookup.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            if d.session.stale {
+                ui.caption(format!(
+                    "{} · {} s",
+                    l("旧结果，执行查询可刷新"),
+                    d.session.fetched.map_or(0, |t| t.elapsed().as_secs())
+                ));
+            }
+            if d.busy {
+                ui.caption(l("正在执行查询"));
+                if secondary(ui, l("检查锁等待")) {
+                    d.session.inspect = true;
+                }
+            } else if d.switching.is_some() {
+                ui.caption(l("正在连接目标库"));
+            } else if d.db_lookup.is_some() {
+                ui.caption(l("正在读取库列表"));
+            }
+        });
+    }
     let mut cancel = false;
     let mut save = false;
     let mut format = false;
@@ -1157,18 +1218,11 @@ fn editor(
             } else {
                 use query::exchange::Format;
                 let compact_menu = !show_plan || !show_format || !show_compact;
-                let hit = super::icon_button(
-                    ui,
-                    "more-actions",
-                    l(if compact_menu {
-                        "更多操作"
-                    } else {
-                        "导入 / 导出"
-                    }),
-                    crate::ui::TOOL_BUTTON,
-                );
+                let hit =
+                    super::icon_button(ui, "more-actions", l("更多操作"), crate::ui::TOOL_BUTTON);
                 egui::Popup::menu(&hit).show(|ui| {
                     ui.set_width(super::MENU_WIDTH);
+                    session::menu(ui, d);
                     if compact_menu {
                         if !show_plan
                             && ui

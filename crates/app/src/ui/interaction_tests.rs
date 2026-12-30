@@ -1,4 +1,39 @@
 use super::*;
+
+#[test]
+fn logo_drag_moves_the_native_window_and_spares_toolbar_actions() -> std::io::Result<()> {
+    for (x, expected) in [(55., true), (164., true), (258., false)] {
+        let ctx = egui::Context::default();
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let mut app = Desktop::from_book(rt, &ctx, None, Default::default(), String::new());
+        let mut moved = false;
+        for step in 0..3 {
+            let mut input = egui::RawInput::default();
+            let pos = egui::pos2(x + if step == 2 { 70. } else { 0. }, 19.);
+            input.events.push(egui::Event::PointerMoved(pos));
+            if step == 1 {
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    pressed: true,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let out = ctx.run(input, |ctx| {
+                egui::SidePanel::left("drag-tree")
+                    .exact_width(282.)
+                    .show(ctx, |ui| app.sidebar(ui));
+            });
+            moved |= out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, egui::ViewportCommand::StartDrag));
+        }
+        assert_eq!(moved, expected, "x={x}");
+    }
+    Ok(())
+}
+
 #[test]
 fn wrapped_options_toggle_on_label_and_track() {
     let ctx = egui::Context::default();

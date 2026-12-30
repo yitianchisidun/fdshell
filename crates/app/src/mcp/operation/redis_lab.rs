@@ -46,6 +46,21 @@ impl Lab {
         };
         let v: Value = serde_json::from_slice(&bytes)?;
         assert_eq!(v["id"], self.id);
+        if !error && matches!(name, "fdshell_redis_scan" | "fdshell_redis_read") {
+            let coverage = &v["result"]["_meta"]["fdshell/coverage"];
+            let data: Value =
+                serde_json::from_str(v["result"]["content"][0]["text"].as_str().ok_or("text")?)?;
+            assert_eq!(coverage["tool"], name);
+            if !data["next"].is_null() {
+                assert_eq!(coverage["status"], "more");
+                let field = if name.ends_with("_read") {
+                    "position"
+                } else {
+                    "cursor"
+                };
+                assert_eq!(coverage["next"][field], data["next"]);
+            }
+        }
         assert_eq!(
             v["result"]["isError"], error,
             "{name}: {}",
@@ -146,6 +161,18 @@ async fn exercise(p: Profile, secret: &str, rt: &tokio::runtime::Runtime) -> Tes
         .query_async::<i64>(c)
         .await?;
     assert!(before > 0);
+    let started = std::time::Instant::now();
+    let sample = crate::keys::sample::sample(p.clone(), None, "lab:".into(), 50, 3).await?;
+    assert!(sample.exhausted);
+    assert_eq!(sample.entries.len(), 1);
+    assert_eq!(sample.entries[0].name, key);
+    assert_eq!(sample.entries[0].kind, "string");
+    assert!(sample.entries[0].ttl > 0);
+    assert!(sample.entries[0].bytes > 0);
+    eprintln!(
+        "redis memory sample: {:?}, one matching key",
+        started.elapsed()
+    );
     let (cursor, loaded): (u64, Vec<String>) = redis::cmd("SCAN")
         .arg(0)
         .arg("MATCH")

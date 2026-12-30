@@ -116,7 +116,7 @@ impl Scope {
             Self::Inspect => "连接诊断",
             Self::Query => "查询数据",
             Self::Update => "条件更新单个字段",
-            Self::SqlCatalog => "读取表结构与定义",
+            Self::SqlCatalog => "读取表结构、定义和锁等待计数",
             Self::SqlInsert => "插入数据行",
             Self::SqlManage => "建表、修改结构、清空和删除表",
             Self::AddColumn => "添加可空字段及注释",

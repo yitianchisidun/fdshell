@@ -5,12 +5,10 @@ use egui::{Stroke, pos2};
 #[derive(Default)]
 pub(super) struct Trend {
     pub(super) field: Option<String>,
-    ids: Vec<u64>,
+    selected: u64,
+    fields: Vec<String>,
+    cache: BTreeMap<u64, Option<f64>>,
     pub(super) values: Vec<f64>,
-}
-
-fn numeric(value: &serde_json::Value) -> Option<f64> {
-    value.as_f64().filter(|v| v.is_finite() && v.abs() < 1e100)
 }
 
 #[test]
@@ -189,66 +187,105 @@ impl History {
         });
         chosen
     }
+    pub(super) fn baseline(&self, row: &Record, pin: Option<u64>) -> Option<&Record> {
+        if let Some(id) = pin {
+            return self.record(id);
+        }
+        self.rows.iter().rev().find(|r| {
+            r.seq < row.seq && r.source() == row.source() && r.out == row.out && self.visible(r)
+        })
+    }
     pub(super) fn compare(&self, row: &Record) -> String {
-        let Some(previous) = self.rows.iter().rev().find(|r| {
-            r.seq < row.seq && r.msg.topic == row.msg.topic && r.out == row.out && self.visible(r)
-        }) else {
+        self.comparison(row, &self.analysis)
+    }
+    pub(super) fn comparison(&self, row: &Record, a: &inspect::Analysis) -> String {
+        let Some(previous) = self.baseline(row, a.active_pin()) else {
             return l("没有上一条消息").into();
         };
-        let text = |r: &Record| match std::str::from_utf8(&r.msg.body) {
-            Ok(s) => value_format::json(s, false).unwrap_or_else(|| s.to_owned()),
-            Err(_) => STANDARD.encode(&r.msg.body),
+        let mut lines = format!("#{} → #{}\n", previous.seq, row.seq);
+        match fields::diff(&previous.msg.body, &row.msg.body, &a.ignore) {
+            Ok(s) => {
+                lines.push_str(&s);
+                return lines;
+            }
+            Err(e) => {
+                lines.push_str(l(e));
+                lines.push('\n');
+            }
+        }
+        // Compare both sides in the same encoding. Preserve trailing line endings.
+        let (a, b) = match (
+            std::str::from_utf8(&previous.msg.body),
+            std::str::from_utf8(&row.msg.body),
+        ) {
+            (Ok(x), Ok(y)) if !x.contains('\0') && !y.contains('\0') => {
+                (x.to_owned(), y.to_owned())
+            }
+            _ => {
+                lines.push_str("Base64\n");
+                (
+                    STANDARD.encode(&previous.msg.body),
+                    STANDARD.encode(&row.msg.body),
+                )
+            }
         };
-        let a = text(previous);
-        let b = text(row);
-        let mut lines = String::new();
-        let mut left = a.lines();
-        let mut right = b.lines();
+        let mut left = a.split_inclusive('\n');
+        let mut right = b.split_inclusive('\n');
         loop {
-            match (left.next(), right.next()) {
-                (None, None) => break,
-                (Some(x), Some(y)) if x == y => {
-                    lines.push_str("  ");
-                    lines.push_str(x);
-                    lines.push('\n');
-                }
-                (x, y) => {
-                    for (tag, line) in [("− ", x), ("+ ", y)] {
-                        if let Some(s) = line {
-                            lines.push_str(tag);
-                            lines.push_str(s);
-                            lines.push('\n');
-                        }
+            let pair = (left.next(), right.next());
+            if pair == (None, None) {
+                break;
+            }
+            if pair.0 == pair.1 {
+                continue;
+            }
+            for (tag, line) in [("− ", pair.0), ("+ ", pair.1)] {
+                if let Some(s) = line {
+                    lines.push_str(tag);
+                    lines.push_str(s);
+                    if !s.ends_with('\n') {
+                        lines.push_str(" ⏎∅\n");
                     }
                 }
             }
         }
+        if a == b {
+            lines.push_str(l("没有字段变化"));
+        }
         lines
     }
     pub(super) fn chart(&mut self, ui: &mut Ui, height: f32) {
-        let Some(r) = self.current() else { return };
-        let parse = |m: &Message| {
-            if m.body.len() <= 16384 {
-                serde_json::from_slice::<serde_json::Value>(&m.body).ok()
-            } else {
-                None
-            }
-        };
-        let value = parse(&r.msg);
-        let fields: Vec<_> = value
-            .as_ref()
-            .and_then(|v| v.as_object())
-            .into_iter()
-            .flatten()
-            .filter(|(_, v)| numeric(v).is_some())
-            .map(|(k, _)| k.as_str())
-            .collect();
+        let Some(id) = self.selected else { return };
+        let Some(r) = self.record(id) else { return };
+        if self.trend.selected != id {
+            let fields = fields::parse(&r.msg.body)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    fields::number(&v)?;
+                    // Keep existing top-level labels. Nested and escaped names use JSON Pointer.
+                    if let Some(name) = k
+                        .strip_prefix('/')
+                        .filter(|s| !s.is_empty() && !s.contains(['/', '~']))
+                    {
+                        Some(name.to_owned())
+                    } else {
+                        Some(k)
+                    }
+                })
+                .take(128)
+                .collect();
+            self.trend.fields = fields;
+            self.trend.selected = id;
+        }
+        let fields = &self.trend.fields;
         let mut key = self
             .trend
             .field
-            .as_deref()
+            .as_ref()
             .filter(|k| fields.contains(k))
-            .or_else(|| fields.first().copied());
+            .or_else(|| fields.first())
+            .map(String::as_str);
         let title = |s: &str| {
             let mut s = s.escape_debug().take(33).collect::<String>();
             if s.chars().count() > 32 {
@@ -268,42 +305,72 @@ impl History {
                 .show_ui(ui, |ui| {
                     for (i, field) in fields.iter().enumerate() {
                         ui.push_id(i, |ui| {
-                            crate::ui::theme::choice(ui, &mut key, Some(*field), title(field))
-                                .on_hover_text(*field);
+                            crate::ui::theme::choice(
+                                ui,
+                                &mut key,
+                                Some(field.as_str()),
+                                title(field),
+                            )
+                            .on_hover_text(field);
                         });
                     }
                 });
             height -= menu.response.rect.height() + ui.spacing().item_spacing.y;
         }
-        // A record is immutable. Reuse the parsed samples while the selected
-        // field and the exact visible sequence (including pauses) are unchanged.
-        let rows = self
+        let key = key.map(str::to_owned);
+        if key != self.trend.field {
+            self.trend.cache.clear();
+            self.trend.field = key;
+        }
+        let Some(key) = self.trend.field.as_deref() else {
+            self.trend.values.clear();
+            ui.weak(l("需要数值样本"));
+            return;
+        };
+        let pointer = if key.is_empty() || key.starts_with('/') {
+            key.to_owned()
+        } else {
+            format!("/{key}")
+        };
+        let Some(r) = self.record(id) else { return };
+        let rows: Vec<_> = self
             .rows
             .iter()
             .rev()
-            .filter(|s| s.out == r.out && s.msg.topic == r.msg.topic && self.visible(s))
+            .filter(|s| s.out == r.out && s.source() == r.source() && self.visible(s))
             .take(100)
-            .collect::<Vec<_>>();
-        if self.trend.field.as_deref() != key
-            || !self
-                .trend
-                .ids
-                .iter()
-                .copied()
-                .eq(rows.iter().map(|s| s.seq))
-        {
-            self.trend = Trend {
-                field: key.map(str::to_owned),
-                ids: rows.iter().map(|s| s.seq).collect(),
-                values: rows
-                    .iter()
-                    .rev()
-                    .filter_map(|s| {
-                        let v = parse(&s.msg)?;
-                        numeric(if let Some(k) = key { v.get(k)? } else { &v })
-                    })
-                    .collect(),
-            };
+            .map(|s| s.seq)
+            .collect();
+        // Cache misses too. On a busy topic, only parse the newly arrived records.
+        self.trend
+            .cache
+            .retain(|seq, _| rows.binary_search_by(|id| id.cmp(seq).reverse()).is_ok());
+        let mut ids = Vec::new();
+        self.trend.values.clear();
+        let start = Instant::now();
+        for (n, seq) in rows.iter().rev().enumerate() {
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.trend.cache.entry(*seq) {
+                let Ok(i) = self.rows.binary_search_by_key(seq, |m| m.seq) else {
+                    continue;
+                };
+                if n >= 4
+                    && self.rows[i].msg.body.len() > 512
+                    && start.elapsed() > Duration::from_millis(4)
+                {
+                    ui.ctx().request_repaint();
+                    ui.weak(l("加载中…"));
+                    return;
+                }
+                slot.insert(
+                    fields::parse(&self.rows[i].msg.body)
+                        .ok()
+                        .and_then(|f| fields::number(f.get(&pointer)?)),
+                );
+            }
+            if let Some(value) = self.trend.cache[seq] {
+                ids.push(*seq);
+                self.trend.values.push(value);
+            }
         }
         let samples = &self.trend.values;
         if samples.len() < 2 {
@@ -341,9 +408,10 @@ impl History {
         });
         p.circle_filled(values[i], 3.5, color);
         let label = format!(
-            "{}  {}  ·  {}/{}",
+            "#{}  {}  {}  ·  {}/{}",
+            ids[i],
             if fields.len() == 1 {
-                title(fields[0])
+                title(&fields[0])
             } else {
                 String::new()
             },
@@ -359,4 +427,27 @@ impl History {
             ui.visuals().text_color(),
         );
     }
+}
+
+#[test]
+fn nested_trend_ignores_duplicate_keys_and_preserves_sequence() {
+    let ctx = crate::ui::ops_lab::scene();
+    let mut h = History::default();
+    for data in [
+        r#"{"a/b":[{"n":3}]}"#,
+        r#"{"a/b":[{"n":7,"n":9}]}"#,
+        r#"{"a/b":[{"n":5}]}"#,
+    ] {
+        h.push(
+            Message {
+                body: data.as_bytes().to_vec(),
+                ..Default::default()
+            },
+            false,
+        );
+    }
+    h.select(3, 5);
+    crate::ui::ops_lab::frame(&ctx, vec![], |ui| h.chart(ui, 180.));
+    assert_eq!(h.trend.field.as_deref(), Some("/a~1b/0/n"));
+    assert_eq!(h.trend.values, [3., 5.]);
 }

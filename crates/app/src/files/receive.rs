@@ -10,6 +10,7 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, task::spawn_blocking, time::timeout};
 
+pub(crate) mod resume;
 const LOCAL: &str = "无法保存，请检查下载目录、磁盘空间和文件系统。";
 pub(super) const FAILED: &str = "下载未完成，请刷新目录并检查连接和权限。";
 const EXISTS: &str = "本地已存在同名项，请选择其他目录。";
@@ -140,6 +141,7 @@ impl Stage {
             options.share_mode(1);
         }
         let file = options
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&temp)
@@ -301,7 +303,9 @@ impl<'a> ReadAhead<'a> {
                 };
                 batch.queue(c, self.handle, &mut self.frames, part)?;
             }
-            c.tx.write_all(&self.frames).await.map_err(|_| FAILED)?;
+            c.tx.write_all(&self.frames)
+                .await
+                .map_err(|_| super::ERROR)?;
             self.batches.push_back(batch);
             self.offset += n as u64;
         }
@@ -315,7 +319,9 @@ impl<'a> ReadAhead<'a> {
             if let Some(part) = batch.accept(seq, &self.response)? {
                 self.frames.clear();
                 batch.queue(c, self.handle, &mut self.frames, part)?;
-                c.tx.write_all(&self.frames).await.map_err(|_| FAILED)?;
+                c.tx.write_all(&self.frames)
+                    .await
+                    .map_err(|_| super::ERROR)?;
             }
         }
         Ok(self.batches.pop_front().ok_or(INVALID)?.data)
@@ -418,67 +424,13 @@ async fn file(
     last: bool,
     progress: &mut Progress,
 ) -> Result<()> {
-    let Draft {
-        source: s,
-        folder,
-        name,
-    } = draft;
-    if s.size > LIMIT {
-        return Err(FAILED);
-    }
-    let handle = timeout(WAIT, async {
-        c.check_parent(&s.parent).await?;
-        c.verify(7, s.path.as_bytes(), &s.entry).await?;
-        let h = c.open_handle(&s.path, &[0, 0, 0, 1, 0, 0, 0, 0]).await?;
-        c.verify(8, &h, &s.entry).await?;
-        Ok::<_, &'static str>(h)
-    })
-    .await
-    .map_err(|_| FAILED)?
-    .map_err(|_| FAILED)?;
-    let mut stage = spawn_blocking(move || Stage::create(&folder, &name))
+    resume::Download::new(draft, gate)?
+        .attempt(c, last, progress, None)
         .await
-        .map_err(|_| LOCAL)??;
-    let mut pos = 0;
-    let mut reads = ReadAhead::new(&handle, 0, s.size, READ_WINDOW)?;
-    while pos < s.size {
-        let data = timeout(WAIT, reads.next(c))
-            .await
-            .map_err(|_| FAILED)?
-            .map_err(|_| FAILED)?;
-        let n = data.len();
-        stage = spawn_blocking(move || {
-            stage
-                .file
-                .as_mut()
-                .ok_or(LOCAL)?
-                .write_all(&data)
-                .map_err(|_| LOCAL)?;
-            Ok::<_, &'static str>(stage)
+        .map_err(|err| match err {
+            LOCAL | EXISTS | "已取消" => err,
+            _ => FAILED,
         })
-        .await
-        .map_err(|_| LOCAL)??;
-        pos += n as u64;
-        progress.update(n as u64, false);
-    }
-    timeout(WAIT, async {
-        c.verify(8, &handle, &s.entry).await?;
-        c.verify(7, s.path.as_bytes(), &s.entry).await?;
-        c.check_parent(&s.parent).await?;
-        if super::send::status(&c.packet(4, &handle, &[], 4096).await?)? != 0 {
-            return Err(FAILED);
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| FAILED)?
-    .map_err(|_| FAILED)?;
-    spawn_blocking(move || stage.publish_checked(s.size, &gate, last))
-        .await
-        .map_err(|_| LOCAL)??;
-    progress.done += 1;
-    progress.update(0, true);
-    Ok(())
 }
 #[cfg(all(windows, test))]
 pub(super) fn check_staging(folder: &Path) -> Result<()> {

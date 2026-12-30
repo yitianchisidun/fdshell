@@ -57,7 +57,7 @@ impl Desktop {
         super::modal(ctx, "master_key").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 68.).clamp(205., 372.));
             ui.spacing_mut().item_spacing.y = 10.;
-            ui.heading(l("输入主密码解锁"));
+            crate::ui::theme::dialog_heading(ui, l("输入主密码解锁"));
             if form.pending.is_some() {
                 ui.horizontal(|ui| {
                     super::inline_loading(ui);

@@ -81,8 +81,10 @@ pub(super) async fn run(
                     chunk=input.recv()=>{
                         let Some(chunk)=chunk else{return Ok::<(),&'static str>(())};
                         if !chunk.is_empty(){
-                            writer.write_u32(chunk.len() as u32).await.map_err(|_|LOST)?;
-                            writer.write_all(&chunk).await.map_err(|_|LOST)?;
+                            for part in chunk.chunks(4096) {
+                                writer.write_u32(part.len() as u32).await.map_err(|_|LOST)?;
+                                writer.write_all(part).await.map_err(|_|LOST)?;
+                            }
                         }
                     }
                     event=sizes.changed()=>{

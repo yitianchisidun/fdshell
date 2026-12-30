@@ -412,7 +412,7 @@ pub(super) fn dialog(
         };
         ui.set_width(width.min((ctx.content_rect().width() - 48.).max(250.)));
         ui.spacing_mut().item_spacing = vec2(9., 8.);
-        ui.heading(l(d.kind.label()));
+        crate::ui::theme::dialog_heading(ui, l(d.kind.label()));
         let path = d.path().unwrap_or_else(|_| d.parent.clone());
         target(ui, p, &path);
         ui.separator();

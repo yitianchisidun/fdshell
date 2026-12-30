@@ -35,6 +35,7 @@ impl Node {
 }
 pub(crate) struct Page {
     pub groups: Node,
+    pub analysis: super::sample::Analysis,
     pub matches: crate::search::Rows,
     pub names: Vec<String>,
     remainder: Vec<String>,
@@ -167,6 +168,7 @@ fn make_page(
     Page {
         remainder,
         groups: Node::build(&names),
+        analysis: Default::default(),
         dbs: Default::default(),
         info: vec![],
         overview: false,
@@ -270,6 +272,7 @@ impl Page {
         Page {
             remainder: Vec::new(),
             groups: Node::build(&names),
+            analysis: Default::default(),
             dbs: Default::default(),
             info: vec![],
             overview: false,

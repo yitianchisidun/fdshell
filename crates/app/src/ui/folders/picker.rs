@@ -97,7 +97,7 @@ impl Picker {
         p: &Profile,
         cancel: &mut bool,
     ) -> Option<(Category, Change)> {
-        ui.heading(l("移动到目录"));
+        crate::ui::theme::dialog_heading(ui, l("移动到目录"));
         ui.horizontal(|ui| {
             glyph(ui, &p.driver, 18.);
             ui.add(egui::Label::new(&p.name).truncate());

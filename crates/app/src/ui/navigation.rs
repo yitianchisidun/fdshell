@@ -543,6 +543,13 @@ impl Desktop {
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "fdshell")
             });
+            // Keep a stable drag surface even with a full tab strip. The
+            // reference and create buttons own the trailing edge.
+            super::chrome::caption(
+                ui,
+                area.expand2(vec2(0., 3.))
+                    .with_max_x((ui.max_rect().right() - 74.).max(area.right())),
+            );
             brand::identity(ui, area.left_center(), 30., show_word);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 5.;

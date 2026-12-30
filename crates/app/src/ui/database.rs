@@ -579,7 +579,7 @@ impl Desktop {
         let mut cancel = false;
         let dialog = super::modal(ctx, "table-refresh").show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 56.).clamp(216., 380.));
-            ui.heading(l("刷新并放弃修改？"));
+            crate::ui::theme::dialog_heading(ui, l("刷新并放弃修改？"));
             ui.add_space(6.);
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() * 0.3).clamp(60., 112.))

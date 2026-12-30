@@ -310,6 +310,8 @@ impl Workspace {
             seq: self.history.seq,
             ..Default::default()
         };
+        next.analysis.removed =
+            self.history.analysis.pin.is_some() || self.history.analysis.removed;
         if keep_search {
             next.search = std::mem::take(&mut self.history.search);
             next.search_field = self.history.search_field;

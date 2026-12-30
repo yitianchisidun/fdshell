@@ -112,6 +112,29 @@ fn ssh_vm_log_windows() -> Check {
     eprintln!("SFTP 62.6 MiB: bounded head, next, previous, end, ANSI and UTF-8 verified");
     // Use a stale directory row, and append again while following.
     run("echo update >> demo.log")?;
+    // A dense tail must produce a bounded result immediately, even on a
+    // sparse file with several GiB before it. Jump using the verified offset
+    // after stripping ANSI escapes and accounting for multi-byte characters.
+    let mut large = preview("demo.log")?;
+    let search = &mut large.log.as_mut().ok_or("log mode")?.search;
+    let started = Instant::now();
+    search.query = "处理完成".to_owned();
+    search.start(&rt, &ctx, &p, &large.source, large.source.size, false);
+    settle(|| search.job.as_mut()?.poll().map(|r| r.is_ok()))?;
+    let hit = {
+        let results = search.results.lock().map_err(|_| "search lock")?;
+        assert!(results.limited && results.hits.len() == 200);
+        assert!(large.source.size - results.start <= 32768);
+        assert!(results.hits[0].1.contains("worker 1499"));
+        results.hits[0].0
+    };
+    eprintln!(
+        "SFTP search 2.8 GiB: 200 hits within last 32 KiB including connection in {:?}",
+        started.elapsed()
+    );
+    large.request_log(&rt, &ctx, &p, &browser, Seek::Hit(hit));
+    settle(|| large.poll())?;
+    assert!(large.find.open && body(&large)[large.find.anchor as usize..].starts_with("处理完成"));
     let mut tail = preview("demo.log")?;
     assert!(body(&tail).ends_with("update\n"));
     run("echo following >> demo.log")?;
@@ -199,6 +222,28 @@ fn ssh_vm_log_windows() -> Check {
     tail.request_log(&rt, &ctx, &p, &browser, Seek::Tail);
     settle(|| tail.poll())?;
     assert!(tail.log.as_ref().is_some_and(|l| l.changed));
+    assert_eq!(body(&tail), "new log\n");
+    let started = Instant::now();
+    let search = &mut tail.log.as_mut().ok_or("log mode")?.search;
+    search.query = "new".to_owned();
+    search.start(&rt, &ctx, &p, &tail.source, tail.source.size, false);
+    settle(|| search.job.as_mut()?.poll().map(|r| r.is_ok()))?;
+    let found = {
+        let results = search.results.lock().map_err(|_| "search lock")?;
+        assert_eq!(results.start, 0);
+        assert_eq!(results.hits.len(), 1);
+        results.hits[0].0
+    };
+    eprintln!(
+        "SFTP search: 8 bytes including connection in {:?}",
+        started.elapsed()
+    );
+    tail.request_log(&rt, &ctx, &p, &browser, Seek::Hit(found));
+    settle(|| tail.poll())?;
+    assert!(tail.find.open && tail.find.anchor == 0);
+    run("printf 'old log\\n' > demo.log")?;
+    tail.request_log(&rt, &ctx, &p, &browser, Seek::Hit(found));
+    assert!(settle(|| tail.poll()).is_err());
     assert_eq!(body(&tail), "new log\n");
     run("mv demo.log rotated.txt && ln -s README.md demo.log")?;
     tail.request_log(&rt, &ctx, &p, &browser, Seek::Tail);

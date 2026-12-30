@@ -1636,11 +1636,11 @@ impl Desktop {
                 .show(ui, |ui| {
                     let warning = "仅在普通命令提示符下清屏。";
                     if !paint(ui, t, session, enabled, viewport) {
-                        self.notice = "输入未发送，请检查连接或缩短粘贴内容。".into();
+                        self.notice = "终端忙或连接已断开，未发送。".into();
                     } else if t.view.clear_blocked {
                         self.notice = warning.into();
                     } else if self.notice == warning
-                        || self.notice == "输入未发送，请检查连接或缩短粘贴内容。"
+                        || self.notice == "终端忙或连接已断开，未发送。"
                             && ui.input(|i| !i.events.is_empty())
                     {
                         self.notice.clear();
@@ -1890,6 +1890,8 @@ pub(super) fn file_row(
     (r.on_hover_cursor(egui::CursorIcon::PointingHand), more)
 }
 mod navigation;
+mod paste;
+mod position;
 
 #[cfg(test)]
 pub(super) fn input(event: &Event) -> Option<Vec<u8>> {
@@ -2203,7 +2205,11 @@ pub(super) fn paint(
         }
         hit
     };
-    let active = enabled && live && !egui::Popup::is_any_open(ui.ctx());
+    let reviewing = t.view.paste.is_some();
+    if reviewing {
+        paste::show(ui, t, hit.id, live, enabled);
+    }
+    let active = !reviewing && enabled && live && !egui::Popup::is_any_open(ui.ctx());
     let zoomed = active && hit.hovered() && ui.input(|i| wheel_zoom(&mut t.zoom, &i.events));
     let (font, cell) = terminal_font(ui, t.zoom.size());
     let char_width = cell.x;
@@ -2221,6 +2227,7 @@ pub(super) fn paint(
     }
     t.view.focused = hit.has_focus();
     let mut remote_wheel = std::collections::VecDeque::new();
+    let mut move_cursor = None;
     if active || t.view.find.is_some() && ui.is_enabled() {
         if let Ok(mut parser) = t.screen.try_lock() {
             let screen = parser.screen();
@@ -2245,7 +2252,24 @@ pub(super) fn paint(
                     )
                 });
             }
-            tty::display(&mut parser, |screen, _| {
+            tty::display(&mut parser, |screen, pad| {
+                // Resolve the click before pointer() dismisses a local selection.
+                // Never interpret the end of a drag or a completion click as input.
+                if active
+                    && !choosing
+                    && !zoomed
+                    && hit.clicked_by(egui::PointerButton::Primary)
+                    && !t.view.reading
+                    && !t.view.searching()
+                    && t.view.selection.is_none()
+                    && t.view.frozen.is_none()
+                    && let Some(pos) = hit.interact_pointer_pos()
+                    && ui.input(|i| i.modifiers.is_none())
+                    && position::distinct_click(&hit, pos, screen)
+                {
+                    move_cursor =
+                        position::arrows(screen, pad, pos - origin, cell, t.view.input_origin);
+                }
                 console::pointer(ui, &hit, &mut t.view, origin, cell, screen)
             });
         }
@@ -2259,7 +2283,10 @@ pub(super) fn paint(
         t.hints.reset();
     }
     let mut pending = Vec::new();
-    let mut latest = false;
+    let mut latest = move_cursor.is_some();
+    if let Some(packet) = move_cursor {
+        pending.push((None, packet));
+    }
     let mut forwarded = false;
     if active && hit.has_focus() && !hit.gained_focus() {
         hit.ctx.memory_mut(|m| {
@@ -2290,8 +2317,8 @@ pub(super) fn paint(
                         _ => None,
                     };
                     pending.push((key, packet));
-                } else if matches!(event, Event::Paste(_)) {
-                    ok = false;
+                } else if let Event::Paste(text) = event {
+                    paste::review(t, text);
                     break;
                 }
             }
@@ -2329,6 +2356,18 @@ pub(super) fn paint(
     // and a temporarily locked parser must not intercept or drop history keys.
     for (key, packet) in pending {
         let bytes = t.hints.route(key, packet);
+        if matches!(
+            bytes.as_slice(),
+            b"\r" | b"\n" | b"\x03" | b"\x04" | b"\x1a"
+        ) || t.view.alternate
+        {
+            t.view.input_origin = None;
+        } else if t.view.input_origin.is_none()
+            && bytes.first().is_some_and(|b| *b >= 32)
+            && let Ok(parser) = t.screen.try_lock()
+        {
+            t.view.input_origin = position::input_origin(parser.screen());
+        }
         if !bytes.is_empty() && !t.send(bytes) {
             ok = false;
             break;
@@ -2342,6 +2381,7 @@ pub(super) fn paint(
     if std::mem::take(&mut t.view.clear) {
         t.view.resume();
         t.hints.reset();
+        t.view.input_origin = None;
         t.view.clear_blocked = !crate::terminal::view::clear(s);
     }
     if std::mem::take(&mut t.view.return_live) || latest {

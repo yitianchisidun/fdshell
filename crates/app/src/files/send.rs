@@ -395,6 +395,7 @@ impl Channel {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Tick {
     pub bytes: u64,
+    pub resumed_at: u64,
     pub done: usize,
     pub started: Option<Instant>,
     pub skipped: usize,
@@ -421,6 +422,11 @@ pub(super) struct Progress {
     last: Instant,
 }
 impl Progress {
+    pub(super) fn begin(&mut self) {
+        self.tick.started = Some(Instant::now());
+        self.tick.resumed_at = self.tick.bytes;
+        self.update(0, true);
+    }
     pub(super) fn skip(&mut self) {
         self.tick.skipped += 1;
         self.update(0, true);
@@ -463,6 +469,7 @@ impl Progress {
                 let mut total = Tick::default();
                 for row in list.iter() {
                     total.bytes += row.tick.bytes;
+                    total.resumed_at += row.tick.resumed_at;
                     total.done += row.tick.done;
                     total.skipped += row.tick.skipped;
                     total.started = total.started.or(row.tick.started);
@@ -565,7 +572,7 @@ async fn send_groups<F: std::future::Future<Output = Result<Channel>>>(
         worker(first, progress).await
     }
 }
-async fn connect(p: Profile) -> Result<Channel> {
+pub(super) async fn connect(p: Profile) -> Result<Channel> {
     timeout(DEADLINE, async {
         let (cmd, _lease) = super::prepare(p, Default::default()).await?;
         Channel::connect(cmd).await
@@ -661,6 +668,7 @@ pub(crate) enum Transfer {
         count: usize,
         gate: Option<Arc<AtomicBool>>,
         job: Worker<()>,
+        control: Option<Arc<receive::resume::Control>>,
         tasks: Tasks,
         inbox: Box<Inbox>,
         progress: watch::Receiver<Tick>,
@@ -848,11 +856,21 @@ impl Transfer {
             last: Instant::now(),
         };
         let dest = path.clone();
+        let control = matches!(&plan,Job::Download(d,_) if !d.source.entry.directory && d.ready())
+            .then(|| Arc::new(receive::resume::Control::default()));
+        let signal = control.clone();
         let task = rt.spawn(async move {
-            let _ = tx.send(run(p, dest, plan, slots, report).await);
+            let outcome = match (signal, plan) {
+                (Some(signal), Job::Download(d, gate)) => {
+                    receive::resume::run(p, *d, gate, slots, report, signal).await
+                }
+                (_, plan) => run(p, dest, plan, slots, report).await,
+            };
+            let _ = tx.send(outcome);
             ctx.request_repaint();
         });
         *self = Self::Sending {
+            control,
             path,
             total,
             count,
@@ -1079,6 +1097,21 @@ pub(super) async fn vm_transfer(c: &mut Channel, base: &str) -> Result<()> {
         .find(|e| e.name == "payload.bin")
         .ok_or(FAILED)?;
     let source = super::preview::Source::new(base, &entry)?;
+    progress.tick = Tick::default();
+    progress.done = 0;
+    receive::resume::vm_check(
+        c,
+        Draft {
+            source: source.clone(),
+            name: "resumed.bin".into(),
+            folder: root.clone(),
+        },
+        &data,
+        &mut progress,
+    )
+    .await?;
+    assert_eq!(progress.tick.bytes, data.len() as u64);
+    assert_eq!(progress.done, 1);
     let local = root.join("readback.bin");
     let draft = Draft {
         source,

@@ -327,10 +327,10 @@ fn contents(
         let result = super::theme::dialog(ui.ctx(), id.with("review")).show(ui.ctx(), |ui| {
             ui.set_width((ui.ctx().content_rect().width() - 56.).clamp(220., 374.));
             ui.spacing_mut().item_spacing = egui::vec2(10., 10.);
-            ui.label(super::bold(
-                l(if save { "保存更改" } else { "放弃更改" }),
-                16.,
-            ));
+            crate::ui::theme::dialog_label(
+                ui,
+                super::bold(l(if save { "保存更改" } else { "放弃更改" }), 16.),
+            );
             super::remote::target(ui, p, &v.source.path);
             ui.colored_label(
                 ui.visuals().warn_fg_color,

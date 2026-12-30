@@ -14,7 +14,9 @@ use zeroize::Zeroizing;
 pub(super) mod archive;
 mod details;
 mod feed;
+mod fields;
 mod find;
+mod inspect;
 mod options;
 mod panes;
 pub(crate) mod queues;
@@ -24,6 +26,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod topics;
+mod trace;
 use scope::Topic;
 mod view;
 pub(in crate::ui) use settings::settings;
@@ -134,9 +137,11 @@ impl Packet {
     }
 }
 struct Record {
+    queue: bool,
     packet: Option<Box<Packet>>,
     seq: u64,
     time: u64,
+    observed: Option<Instant>,
     msg: Message,
     out: bool,
     live_send: bool,
@@ -185,6 +190,7 @@ struct History {
     mode: usize,
     rendered: String,
     trend: topics::Trend,
+    analysis: inspect::Analysis,
 }
 impl History {
     fn push(&mut self, msg: Message, out: bool) {
@@ -199,8 +205,10 @@ impl History {
         let preview = feed::Preview::new(&msg.body);
         let record = Record {
             seq: self.seq,
+            queue: packet.is_some(),
             packet,
             time,
+            observed: Some(Instant::now()),
             msg,
             out,
             live_send: false,
@@ -220,6 +228,7 @@ impl History {
             if self.selected == Some(old.seq) {
                 self.deselect();
             }
+            self.removed(old.seq);
         }
     }
     fn deselect(&mut self) {
@@ -246,14 +255,9 @@ impl History {
         self.search_cache.get_mut().evict(seq);
         if self.selected == Some(seq) {
             self.deselect();
-        } else if self.mode == 4
-            && let Some(current) = self.current()
-            && seq < current.seq
-            && row.out == current.out
-            && row.msg.topic == current.msg.topic
-        {
-            self.rendered = self.compare(current);
         }
+        self.removed(seq);
+        self.refresh_comparison();
     }
     fn select(&mut self, seq: u64, mode: usize) {
         self.selected = Some(seq);
@@ -328,6 +332,7 @@ pub(crate) struct Workspace {
     session: Option<mqtt::Session>,
     ready: bool,
     pending: Option<Action>,
+    submitted: Option<Instant>,
     error: &'static str,
     notice: ErrorNotice,
     retries: u32,
@@ -471,6 +476,7 @@ impl Workspace {
         self.pausing = false;
         self.restore.clear();
         self.restoring = false;
+        self.submitted = None;
         if self.pending.take().is_some() {
             self.error = mqtt::PENDING
         }
@@ -491,6 +497,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|s| s.actions.try_send(a.clone()).is_ok())
         {
+            self.submitted = matches!(a, Action::Publish(_)).then(Instant::now);
             self.pending = Some(a);
             self.error = "";
         } else {
@@ -505,6 +512,7 @@ impl Workspace {
         let pausing = std::mem::take(&mut self.pausing);
         let restoring = std::mem::take(&mut self.restoring);
         let a = self.pending.take();
+        let submitted = self.submitted.take();
         match (a, result) {
             (Some(Action::Subscribe(f, _)), Ok(Receipt::Subscribed(q))) => {
                 if !restoring && self.filter == f {
@@ -530,6 +538,12 @@ impl Workspace {
             }
             (Some(Action::Publish(m)), Ok(result @ (Receipt::Sent | Receipt::Confirmed))) => {
                 self.history.push(m, true);
+                // A response may arrive before the broker acknowledgement.
+                if let Some(row) = self.history.rows.back_mut()
+                    && submitted.is_some()
+                {
+                    row.observed = submitted;
+                }
                 self.history.published(if matches!(result, Receipt::Sent) {
                     "已发出 · QoS 0"
                 } else {

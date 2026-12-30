@@ -41,7 +41,7 @@ pub(super) fn show(
     review: bool,
 ) -> bool {
     let op = plan.op;
-    ui.heading(l(op.title()));
+    crate::ui::theme::dialog_heading(ui, l(op.title()));
     let path = |p: &Profile| format!("{}  /  {}", p.name, p.database);
     let file = plan
         .path

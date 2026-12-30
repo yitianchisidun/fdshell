@@ -398,14 +398,17 @@ impl Desktop {
                 let r = super::modal(ui.ctx(), "audit-delete").show(ui.ctx(), |ui| {
                     ui.set_width((ui.ctx().content_rect().width() - 54.).clamp(228., 340.));
                     ui.spacing_mut().item_spacing = vec2(10., 14.);
-                    ui.label(super::bold(
-                        l(if target.is_some() {
-                            "删除记录"
-                        } else {
-                            "清空全部记录"
-                        }),
-                        17.,
-                    ));
+                    crate::ui::theme::dialog_label(
+                        ui,
+                        super::bold(
+                            l(if target.is_some() {
+                                "删除记录"
+                            } else {
+                                "清空全部记录"
+                            }),
+                            17.,
+                        ),
+                    );
                     if let Some(id) = target {
                         ui.monospace(format!("#{id}"));
                     }

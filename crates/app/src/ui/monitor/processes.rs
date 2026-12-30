@@ -43,7 +43,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut Processes, rt: &Runtime, p: &Profile
         let result = ui::modal(ui.ctx(), "stop_process").show(ui.ctx(), |ui| {
             ui.set_width(392_f32.min((ui.ctx().content_rect().width() - 60.).max(200.)));
             ui.spacing_mut().item_spacing = vec2(8., 8.);
-            ui.label(ui::bold(l("确认停止"), 17.));
+            crate::ui::theme::dialog_label(ui, ui::bold(l("确认停止"), 17.));
             ui::remote::target(ui, p, &format!("PID {} · {}", row.pid, row.name));
             ui.label(l("将发送 SIGTERM，可能中断服务或丢失未保存的数据。"));
             ui.add_space(4.);

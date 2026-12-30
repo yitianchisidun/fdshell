@@ -530,7 +530,7 @@ func (e *engine) object(q request) ([]item, error) {
 		}
 		config, _ := obj["Config"].(map[string]any)
 		if q.Op == "logs" {
-			data, ex := e.call("GET", c+"/logs?stdout=1&stderr=1&tail=200", nil)
+			data, ex := e.call("GET", c+containerLogPath(q), nil)
 			if ex != nil {
 				return nil, ex
 			}
@@ -658,4 +658,16 @@ func (e *engine) object(q request) ([]item, error) {
 		return nil, invalid
 	}
 	return nil, err
+}
+
+func containerLogPath(q request) string {
+	const path = "/logs?stdout=1&stderr=1&tail=200"
+	if q.Key != "timeline" {
+		return path
+	}
+	options := "&timestamps=1"
+	if q.Timestamp > 0 {
+		options += "&since=" + strconv.FormatInt(q.Timestamp, 10)
+	}
+	return path + options
 }

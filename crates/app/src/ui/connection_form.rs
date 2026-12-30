@@ -27,7 +27,7 @@ fn mcp_level(ui: &mut Ui, p: &mut Profile, confirm: &mut bool) {
             theme::dialog(ui.ctx(), ui.id().with("confirm-mcp-full")).show(ui.ctx(), |ui| {
                 ui.set_width((ui.ctx().content_rect().width() - 60.).clamp(230., 368.));
                 ui.spacing_mut().item_spacing = vec2(8., 10.);
-                ui.heading(localize("关闭只读保护？"));
+                crate::ui::theme::dialog_heading(ui, localize("关闭只读保护？"));
                 ui.label(localize(
                     "保存后，本地可写入，MCP 可申请所有权限。每次新会话仍需授权。",
                 ));
@@ -156,10 +156,13 @@ impl Desktop {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::GUTTER;
             glyph(ui, &p.driver, 22.);
-            ui.heading(format!(
-                "{title} · {}",
-                if p.driver == "ssh" { "SSH" } else { p.label() }
-            ));
+            crate::ui::theme::dialog_heading(
+                ui,
+                format!(
+                    "{title} · {}",
+                    if p.driver == "ssh" { "SSH" } else { p.label() }
+                ),
+            );
         });
         ui.add_space(8.);
         let docker = p.driver == "docker";

@@ -703,7 +703,7 @@ impl Desktop {
         let mut remove = false;
         let response = modal(ctx, "remove").show(ctx, |ui| {
             ui.set_width(390.);
-            ui.heading(l("删除连接"));
+            crate::ui::theme::dialog_heading(ui, l("删除连接"));
             ui.add_space(10.);
             ui.horizontal(|ui| {
                 glyph(ui, &p.driver, 18.);
@@ -809,7 +809,7 @@ impl Desktop {
         let (mut cancel, mut discard) = (false, false);
         let response = modal(ctx, "discard-key").show(ctx, |ui| {
             ui.set_width(392_f32.min(ctx.content_rect().width() - 60.));
-            ui.heading(l("Redis 键尚未保存"));
+            crate::ui::theme::dialog_heading(ui, l("Redis 键尚未保存"));
             ui.add_space(8.);
             if let Some(p) = self.book.profiles.iter().find(|p| p.id == slot.0) {
                 ui.label(format!(
@@ -1124,7 +1124,7 @@ impl Desktop {
         let response = modal(ctx, "disconnect-session").show(ctx, |ui| {
             ui.set_width(392_f32.min((ctx.content_rect().width() - 60.).max(200.)));
             ui.spacing_mut().item_spacing = vec2(8., 8.);
-            ui.label(bold(l(title), super::theme::TITLE));
+            crate::ui::theme::dialog_label(ui, bold(l(title), super::theme::TITLE));
             if let Some(t) = tab {
                 let (kind, name) = if let Tab::Connection(id) = t
                     && let Some(profile) = self.book.profiles.iter().find(|p| p.id == id)
@@ -1249,7 +1249,9 @@ impl Desktop {
             self.studio.structures.remove(&key);
             self.studio.objects.editors.remove(&key);
             self.queries.alternate.remove(&key);
-            self.queries.open.remove(&key);
+            self.queries
+                .recovery
+                .remove_draft(self.queries.open.remove(&key));
             if self.queries.active == Some(key) {
                 self.queries.active = None;
             }

@@ -386,7 +386,7 @@ impl Desktop {
                 ui.set_height(50.);
                 ui.spacing_mut().item_spacing.x = 8.;
                 ui.add_space(12.);
-                ui.heading(l("应用设置"));
+                crate::ui::theme::dialog_heading(ui, l("应用设置"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_space(9.);
                     close = super::close_button(ui).clicked();

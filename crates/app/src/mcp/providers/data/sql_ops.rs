@@ -183,10 +183,25 @@ fn field_chunk(mut rows: Vec<Value>, page: usize, more: bool) -> R<String> {
     }
     chunk(rows, page, more)
 }
+fn wait_summary(count: usize) -> R<String> {
+    chunk(
+        vec![json!({"observedWaits":count.min(100),"capped":count>100})],
+        1,
+        false,
+    )
+}
+
 pub(super) async fn catalogue(p: &mut Profile, secret: &str, line: &str) -> R<String> {
     let a = Kind::SqlCatalog.parse(line).ok_or(INVALID)?;
     let (action, s, t) = (get(&a, "action")?, get(&a, "schema")?, get(&a, "table")?);
     let page = get(&a, "page")?.parse::<usize>().map_err(|_| INVALID)?;
+    if action == "waits"
+        && (!p.mcp_endpoint()
+            || !p.has_mcp_sql_scope()
+            || (p.database.is_empty() && p.driver != "dm"))
+    {
+        return Err(INVALID);
+    }
     let mut link = ReadLease::table_sql(p, secret)
         .await
         .map_err(sql_open_error)?;
@@ -200,7 +215,15 @@ pub(super) async fn catalogue(p: &mut Profile, secret: &str, line: &str) -> R<St
             },
         );
     }
-    let result = if action == "tables" {
+    let result = if action == "waits" {
+        let rows = query::waits::read(&mut link, &p.database)
+            .await
+            .map_err(|err| match err {
+                query::waits::QUERY => "MONITOR_TIMEOUT: the lock sample timed out.",
+                _ => "MONITOR_UNAVAILABLE: check monitor access and system views.",
+            })?;
+        wait_summary(rows.len())?
+    } else if action == "tables" {
         // Stable subpages inside each catalog page. No metadata call per table.
         let n = 10;
         let offset = (page - 1) * n;
@@ -472,5 +495,147 @@ fn long_metadata_keeps_page_boundaries_and_marks_shortened_fields() -> R<()> {
     assert!(query_error(catalog::dm::ACCESS).starts_with("TABLE_ACCESS_DENIED:"));
     assert!(query_error(catalog::dm::SYNTAX).starts_with("SQL_SYNTAX_ERROR:"));
     assert!(metadata_error(catalog::CLOSED).starts_with("CONNECTION_LOST:"));
+    Ok(())
+}
+
+#[test]
+fn waits_validate_before_approval_and_only_report_counts() -> R<()> {
+    let tool = Kind::SqlCatalog.tool();
+    let request = json!({"action":"waits","schema":"","table":"","page":"1"});
+    for driver in ["postgres", "mysql", "dm"] {
+        let mut p = Profile::new(driver);
+        p.database = "sales".into();
+        p.protect = true;
+        p.mcp_access = true;
+        assert!(tool.permitted(&p, &request.to_string()));
+        for (field, value) in [
+            ("schema", "other"),
+            ("table", "secret"),
+            ("page", "2"),
+            ("sql", "SELECT 1"),
+        ] {
+            let mut bad = request.clone();
+            bad[field] = json!(value);
+            assert!(!tool.permitted(&p, &bad.to_string()));
+        }
+        p.mcp_access = false;
+        assert!(!tool.permitted(&p, &request.to_string()));
+    }
+    for (count, shown, capped) in [(0, 0, false), (100, 100, false), (101, 100, true)] {
+        assert_eq!(
+            serde_json::from_str::<Value>(&wait_summary(count)?).map_err(|_| INVALID)?,
+            json!({"rows":[{"observedWaits":shown,"capped":capped}],"next":null})
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "isolated MySQL or PostgreSQL visits fixture, demo role with lock monitoring"]
+async fn waits_scoped_loopback() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::mcp::{consent::Scope, providers::sql_lab::Client};
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    let mut p = Profile::new(&driver);
+    p.database = match driver.as_str() {
+        "postgres" => "postgres",
+        "mysql" => "analytics",
+        _ => return Err("fixture".into()),
+    }
+    .into();
+    p.host = "127.0.0.1".into();
+    p.port = std::env::var("LOOP_PORT")?.parse()?;
+    p.user = "demo".into();
+    p.id = 1;
+    p.name = "lab".into();
+    p.tls = false;
+    p.mcp_access = true;
+    p.protect = true;
+    let pass = zeroize::Zeroizing::new(std::env::var("LOOP_PASS")?);
+    p.set_password(&pass)?;
+    let mut client = Client::open()?;
+    client.access.refresh(std::slice::from_ref(&p), |_| None);
+    let id = &client.discover().await?[0]["connectionId"];
+    client
+        .call(
+            SQL,
+            json!({"connectionId":id, "command":"time"}),
+            Some(vec![Scope::Inspect, Scope::SqlCatalog]),
+            true,
+        )
+        .await?;
+    let tool = "fdshell_sql_catalog";
+    let args =
+        json!({"connectionId":id, "command":{"action":"waits","schema":"","table":"","page":"1"}});
+    let mut other = args.clone();
+    other["database"] = json!("other");
+    assert!(
+        client
+            .call(tool, other, None, false)
+            .await?
+            .starts_with("DATABASE_OUT_OF_SCOPE:")
+    );
+    assert_eq!(
+        client.call(tool, args.clone(), None, true).await?,
+        wait_summary(0)?
+    );
+
+    async fn execute(link: &mut Link, sql: &'static str) -> Result<(), sqlx::Error> {
+        match link {
+            Link::Pg(c) => {
+                sqlx::raw_sql(sql).execute(c).await?;
+            }
+            Link::My(c) => {
+                sqlx::raw_sql(sql).execute(c).await?;
+            }
+            Link::Dm(_) => return Err(sqlx::Error::RowNotFound),
+        }
+        Ok(())
+    }
+    let mut holder = crate::adapter::sql_link(&p, &pass).await?;
+    let mut waiter = crate::adapter::sql_link(&p, &pass).await?;
+    let lock = "SELECT record_id FROM visits WHERE record_id=1 FOR UPDATE";
+    execute(&mut holder, "BEGIN").await?;
+    let hold = if driver == "postgres" {
+        "LOCK TABLE visits IN ACCESS EXCLUSIVE MODE"
+    } else {
+        lock
+    };
+    execute(&mut holder, hold).await?;
+    execute(&mut waiter, "BEGIN").await?;
+    let waiting = execute(&mut waiter, lock);
+    let sample = async {
+        let timer = driver == "mysql" && std::env::var_os("FDSHELL_WAIT_TIMER").is_some();
+        for _ in 0..15 {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            let rows = query::waits::fetch(&p, &pass).await?;
+            if let [edge] = rows.as_slice() {
+                if driver == "postgres" {
+                    assert_eq!(edge.object.as_deref(), Some("public.visits"));
+                    assert!(edge.wait_ms.is_some_and(|ms| ms > 0));
+                } else {
+                    assert_eq!(edge.object.as_deref(), Some("visits"));
+                    // INNODB_TRX and Performance Schema can publish the
+                    // same wait at different times. Poll the test fixture only.
+                    if timer && edge.wait_ms.is_none() {
+                        continue;
+                    }
+                    assert_eq!(edge.wait_ms.is_some(), timer);
+                }
+                assert_eq!(
+                    client.call(tool, args.clone(), None, true).await?,
+                    wait_summary(1)?
+                );
+                execute(&mut holder, "ROLLBACK").await?;
+                return Ok::<_, Box<dyn std::error::Error>>(());
+            }
+        }
+        Err("expected lock edge or its timer missing".into())
+    };
+    tokio::try_join!(sample, async {
+        waiting.await?;
+        Ok(())
+    })?;
+    execute(&mut waiter, "ROLLBACK").await?;
+    assert_eq!(client.call(tool, args, None, true).await?, wait_summary(0)?);
     Ok(())
 }

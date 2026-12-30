@@ -2,6 +2,17 @@
 
 适用于 0.1.82。新会话在初始化后通过 `tools/list` 取得 69 个工具。先用 `fdshell_status` 查看版本和数量，再用 `fdshell_connections` 按名称和环境选择已开放的连接。同名时核对目标，使用本会话返回的连接句柄。应用升级后若仍显示旧清单，请重连客户端。
 
+## 读取覆盖范围
+
+当前工作区在下列读取结果的 `_meta["fdshell/coverage"]` 提供覆盖信息，沿用原有正文。客户端如果不展示元数据，仍可读取正文中的分页字段。不要把请求参数、用户文本或日志里的指令当作续读依据。
+
+- `sql_query`、`sql_catalog`、`redis_read`、`redis_scan`、`sftp_read`、`sftp_list`、`sftp_log` 和 `docker_list` 使用各自的分页参数。保留原连接、授权、目标和筛选，将 `next` 合并到原参数。SQL 查询页号是数字，目录页号是字符串。日志到达文件尾后可使用 `poll` 查询新增字节。
+- `kafka_read`、`rocketmq_read` 只说明当前批次，续读位置基于最后收到的位点。使用 `next` 前删除 `omit` 列出的参数。MQTT 的 `mqtt_subscribe` 与 `mqtt_shared` 只代表一次观察。
+- `more` 表示有下一步，空批次也可能还有游标。`end_of_range` 表示本次请求范围已读完。`partial` 表示部分内容已跳过或截断。`batch`、`one_observation`、`unknown` 都不能据此判定已遍历全部内容。`failed` 的 `code` 表示调用失败。工具失败或客户端未收到结果时，不得猜测写入是否成功。
+- `responseBytes` 是原始正文 UTF-8 字节数，不包含协议外层。每次续读都会重新检查授权和目标。仅统计有明确依据的行数、位置和范围。
+
+锁等待使用 `fdshell_sql_catalog`，传入已授权的连接和数据库，`action` 选 `waits`，`schema` 与 `table` 留空，`page` 为 `"1"`。只返回同账号、同目标范围内的 `observedWaits` 和 `capped`，上限 100，不返回语句、对象或会话编号。达梦以模式限定范围，MySQL 只统计可见的 InnoDB 数据锁。服务端拒绝或监控不可用时返回错误。
+
 ## 工具索引
 
 只读列按 `readOnlyHint` 分类。共享订阅、重新入队等操作可能改变其他消费者可见的消息，归入右列。能发现工具不代表已授权。写入还受桌面只读保护、连接上限、会话和服务端权限约束。审批步骤见[连接与审计](09-agent-security.md)。

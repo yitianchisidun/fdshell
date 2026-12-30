@@ -271,7 +271,7 @@ impl Desktop {
         let dialog = super::theme::dialog(ctx, key).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 54.).clamp(250., 456.));
             ui.spacing_mut().item_spacing.y = 7.;
-            ui.heading(l("允许本次访问？"));
+            crate::ui::theme::dialog_heading(ui, l("允许本次访问？"));
             ui.caption(format!("{}  ·  {}", client, l("本机会话 · 来源未验证")));
             ui.separator();
             egui::ScrollArea::vertical()

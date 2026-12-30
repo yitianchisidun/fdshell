@@ -169,6 +169,7 @@ impl History {
         n
     }
     pub(super) fn reconcile(&mut self) {
+        self.refresh_comparison();
         if self.selected.is_some() && self.current().is_none_or(|r| !self.visible(r)) {
             if let Some(r) = self.rows.iter().rev().find(|r| self.visible(r)) {
                 self.select(r.seq, self.mode);
@@ -186,6 +187,14 @@ impl History {
         self.search_cache.get_mut().hits.clear();
         self.size = self.rows.iter().map(Record::size).sum();
         self.deselect();
+        for id in [self.analysis.pin, self.analysis.inspect]
+            .into_iter()
+            .flatten()
+        {
+            if self.record(id).is_none() {
+                self.removed(id);
+            }
+        }
     }
 }
 

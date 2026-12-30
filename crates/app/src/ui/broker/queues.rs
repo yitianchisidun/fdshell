@@ -478,10 +478,12 @@ impl Workspace {
             self.monitors
                 .bind(&self.request, item.offset, self.history.seq);
         }
-        if item.time > 0
-            && let Some(last) = self.history.rows.back_mut()
-        {
-            last.time = item.time as u64;
+        if let Some(last) = self.history.rows.back_mut() {
+            last.queue = true;
+            last.observed = None;
+            if item.time > 0 {
+                last.time = item.time as u64;
+            }
         }
         if sent {
             self.history.published("已发布");

@@ -225,6 +225,7 @@ fn finish_caption_drag(ui: &Ui, response: &egui::Response) {
             response.interact_rect.contains(pos)
                 && ctx.layer_id_at(pos) == Some(ui.layer_id())
                 && !ctx.is_popup_open()
+                && ctx.memory(|m| m.top_modal_layer().is_none())
         });
         ctx.data_mut(|d| {
             d.remove::<(Pos2, Rect)>(key);
@@ -261,6 +262,21 @@ fn caption_point(ctx: &egui::Context, down: bool) -> Option<Pos2> {
     })
 }
 
+/// The logo and the space after the tabs are both native caption areas.
+pub(super) fn caption(ui: &Ui, drag: Rect) {
+    if drag.is_positive() {
+        let response = ui.interact(drag, ui.id().with("window-drag"), Sense::click_and_drag());
+        finish_caption_drag(ui, &response);
+        if response.double_clicked() {
+            let maximized = ui.input(|i| i.viewport().maximized == Some(true));
+            ui.ctx()
+                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+        } else if response.drag_started_by(PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+    }
+}
+
 pub(super) fn controls(ui: &mut Ui, busy: bool) {
     let maximized = ui.input(|i| i.viewport().maximized == Some(true));
     let client = if maximized {
@@ -275,16 +291,7 @@ pub(super) fn controls(ui: &mut Ui, busy: bool) {
         pos2(ui.cursor().left(), bar.top().max(client.top())),
         pos2(left, bar.bottom()),
     );
-    if drag.is_positive() {
-        let response = ui.interact(drag, ui.id().with("window-drag"), Sense::click_and_drag());
-        finish_caption_drag(ui, &response);
-        if response.double_clicked() {
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        } else if response.drag_started_by(PointerButton::Primary) {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-    }
+    caption(ui, drag);
 
     let buttons = [
         ("最小化", ViewportCommand::Minimized(true)),

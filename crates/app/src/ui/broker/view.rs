@@ -2,7 +2,7 @@
 use super::details::DetailAction;
 use super::*;
 use egui::{Align, Layout, ScrollArea};
-fn icon(ui: &mut Ui, id: &str, label: &str) -> bool {
+pub(super) fn icon(ui: &mut Ui, id: &str, label: &str) -> bool {
     icon_button(ui, id, l(label), vec2(28., 28.)).clicked()
 }
 pub(super) fn listener_button(ui: &mut Ui, active: bool, enabled: bool, start_hint: &str) -> bool {
@@ -39,7 +39,7 @@ fn qos(ui: &mut Ui, id: &str, q: &mut u8) {
             }
         });
 }
-fn copy(ui: &mut Ui, s: &str) {
+pub(super) fn copy(ui: &mut Ui, s: &str) {
     if icon(ui, "copy", "复制") {
         ui.ctx().copy_text(s.into());
     }
@@ -461,6 +461,15 @@ impl Workspace {
         if reset {
             self.focus_topic(Topic::All);
         }
+        if let Some(id) = self.history.analysis.inspect {
+            self.history.analysis.listening = self.history.record(id).is_some_and(|r| {
+                self.ready
+                    && self
+                        .confirmed
+                        .iter()
+                        .any(|f| Topic::subscription(f).matches(&r.msg.response))
+            });
+        }
         let h = &mut self.history;
         h.reconcile();
         let mut area = ui.available_rect_before_wrap();
@@ -822,6 +831,7 @@ impl History {
 
     pub(super) fn list(&mut self, ui: &mut Ui, height: f32, driver: &str) -> feed::Change {
         let mut select = None;
+        let mut inspect = None;
         let mut remove = None;
         // Keep the row under the pointer while a stream continues to receive.
         // A menu belongs to one sequence, never the next occupant of its slot.
@@ -892,7 +902,13 @@ impl History {
                         );
                         if hit.secondary_clicked() || previous_menu == Some(r.seq) {
                             hit.context_menu(|ui| {
-                                if r.menu(ui, driver) {
+                                r.copy_menu(ui, driver);
+                                if let Some(action) = self.analysis.menu(ui, r) {
+                                    inspect = Some((r.seq, action));
+                                    ui.close();
+                                }
+                                if menu_item(ui, "trash", l("删除本地记录")).clicked() {
+                                    ui.close();
                                     remove = Some(r.seq);
                                 }
                             });
@@ -927,6 +943,7 @@ impl History {
         if detached != self.position.detached() {
             ui.ctx().request_repaint();
         }
+        self.inspect(ui, inspect);
         if let Some(seq) = remove {
             self.remove_local(seq);
             ui.ctx().request_repaint();
@@ -950,13 +967,19 @@ impl History {
         let Some(r) = self.current() else { return };
         let m = &r.msg;
         let seq = r.seq;
-        let mut mode = self.mode;
+        let mut mode = if self.mode == 4 && self.analysis.active_pin().is_some() {
+            6
+        } else {
+            self.mode
+        };
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
             r.direction(ui);
-            theme::combo("display")
-                .width(98.)
-                .show_index(ui, &mut mode, 6, |i| {
+            theme::combo("display").width(98.).show_index(
+                ui,
+                &mut mode,
+                6 + usize::from(self.analysis.pin.is_some()),
+                |i| {
                     [
                         l("原始值"),
                         l("格式化"),
@@ -964,8 +987,10 @@ impl History {
                         "Hex",
                         l("对比上一条"),
                         l("趋势"),
+                        l("固定基准"),
                     ][i]
-                });
+                },
+            );
             if self.mode != 5 {
                 copy(ui, &self.rendered);
             }
@@ -996,7 +1021,13 @@ impl History {
             }
             close = icon(ui, "dismiss", "关闭");
         });
-        if mode != self.mode {
+        if matches!(mode, 4 | 6) && self.analysis.pin.is_some() {
+            let previous = mode == 4;
+            if self.analysis.previous != previous || self.mode != 4 {
+                self.analysis.previous = previous;
+                self.select(seq, 4);
+            }
+        } else if mode != self.mode {
             self.select(seq, mode)
         }
         ScrollArea::vertical()
@@ -1008,7 +1039,11 @@ impl History {
                     self.chart(ui, (height - 46.).max(40.));
                     return;
                 }
-                let mut text = self.rendered.as_str();
+                let mut text = if self.mode == 4 {
+                    inspect::preview(ui, &self.rendered)
+                } else {
+                    self.rendered.as_str()
+                };
                 ui.add(
                     TextEdit::multiline(&mut text)
                         .code_editor()

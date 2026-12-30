@@ -14,6 +14,8 @@ pub struct Command {
     pub target: String,
     pub key: String,
     pub tags: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<i64>,
     pub payload: String,
     pub network: String,
     pub volume: String,

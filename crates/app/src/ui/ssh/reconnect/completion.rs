@@ -61,6 +61,91 @@ pub(super) fn live(
     for pressed in [true, false] {
         draw(vec![button(pos, pressed)], None)?;
     }
+    let key = |key, modifiers| Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let prompt_width = "fixture@alpine-ssh:~$ ".len() as u16;
+    let at = |offset: u16| -> TestResult {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            let parser = screen.lock().map_err(|_| "PTY")?;
+            let col = parser.screen().cursor_position().1;
+            drop(parser);
+            if col == prompt_width + offset {
+                return Ok(());
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cursor at {col}, expected prompt + {offset}"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    draw(vec![Event::Paste("thing/product/Z99".into())], None)?;
+    wait("fixture@alpine-ssh:~$ thing/product/Z99");
+    draw(vec![key(Key::A, Modifiers::CTRL)], None)?;
+    at(0)?;
+    draw(vec![key(Key::ArrowRight, Modifiers::NONE)], None)?;
+    at(1)?;
+    draw(vec![key(Key::ArrowLeft, Modifiers::NONE)], None)?;
+    at(0)?;
+    draw(vec![key(Key::E, Modifiers::CTRL)], None)?;
+    at(17)?;
+    let out = draw(vec![], Some("ssh-click-before.png"))?;
+    let point = row(&out, "Z")?.center();
+    draw(vec![Event::PointerMoved(point)], None)?;
+    draw(vec![button(point, true)], None)?;
+    draw(vec![button(point, false)], None)?;
+    at(14)?;
+    // Hit the very same cell again, this time from the start of the line.
+    draw(vec![key(Key::A, Modifiers::CTRL)], None)?;
+    at(0)?;
+    draw(vec![button(point, true)], None)?;
+    draw(vec![button(point, false)], None)?;
+    at(14)?;
+    draw(vec![Event::Text("mid/".into())], None)?;
+    wait("fixture@alpine-ssh:~$ thing/product/mid/Z99");
+    at(18)?;
+    draw(vec![], Some("ssh-click-position.png"))?;
+    draw(vec![key(Key::E, Modifiers::CTRL)], None)?;
+    at(21)?;
+    draw(vec![key(Key::U, Modifiers::CTRL)], None)?;
+    wait("fixture@alpine-ssh:~$");
+    eprintln!(
+        "SSH VM: pasted command, Ctrl+A, Right, Left, Ctrl+E, click, insert and clear without Enter"
+    );
+    // The command spans two physical rows. Click into the first one.
+    let width = screen.lock().map_err(|_| "screen")?.screen().size().1.get();
+    let long = format!("tmp/Q{}", "x".repeat(usize::from(width)));
+    draw(vec![Event::Paste(long)], None)?;
+    at(5)?;
+    let out = draw(vec![], Some("ssh-wrapped-before.png"))?;
+    let target = row(&out, "Q")?.center();
+    draw(vec![Event::PointerMoved(target)], None)?;
+    draw(vec![button(target, true)], None)?;
+    draw(vec![button(target, false)], None)?;
+    at(4)?;
+    draw(vec![Event::Text("a".into())], None)?;
+    wait(&"x".repeat(12));
+    at(5)?;
+    assert!(
+        screen
+            .lock()
+            .map_err(|_| "PTY")?
+            .screen()
+            .contents()
+            .contains("tmp/aQ")
+    );
+    draw(vec![], Some("ssh-wrapped-edit.png"))?;
+    draw(vec![key(Key::E, Modifiers::CTRL)], None)?;
+    at(6)?;
+    draw(vec![key(Key::U, Modifiers::CTRL)], None)?;
+    wait("fixture@alpine-ssh:~$");
+    eprintln!("SSH VM: click and insert across a soft wrap without Enter");
     draw(vec![Event::Text("docker lo".into())], None)?;
     wait("fixture@alpine-ssh:~$ docker lo");
     for _ in 0..4 {
@@ -151,6 +236,36 @@ fn simulate(mut check: impl FnMut(&egui::Context, &mut Terminal) -> TestResult) 
         render(&ctx, &mut term, vec![]);
     }
     check(&ctx, &mut term)
+}
+
+#[test]
+fn prompt_click_dispatches_only_on_release_and_drag_stays_local() -> TestResult {
+    simulate(|ctx, term| {
+        let mut input = term.capture_input();
+        term.screen.lock().map_err(|_| "screen")?.process(b" Zabc");
+        let out = render(ctx, term, vec![]);
+        let pos = row(&out, "Z")?.center();
+        let focus = pos + vec2(0., 65.);
+        render(
+            ctx,
+            term,
+            vec![Event::PointerMoved(focus), button(focus, true)],
+        );
+        render(ctx, term, vec![button(focus, false)]);
+        render(ctx, term, vec![Event::PointerMoved(pos)]);
+        render(ctx, term, vec![button(pos, true)]);
+        assert!(input.try_recv().is_err());
+        render(ctx, term, vec![button(pos, false), Event::Text("!".into())]);
+        assert_eq!(input.try_recv()?.as_slice(), b"\x1b[D".repeat(4));
+        assert_eq!(input.try_recv()?.as_slice(), b"!");
+        render(ctx, term, vec![button(pos, true)]);
+        let end = pos + vec2(21., 0.);
+        render(ctx, term, vec![Event::PointerMoved(end)]);
+        render(ctx, term, vec![button(end, false)]);
+        assert!(term.view.selection.is_some());
+        assert!(input.try_recv().is_err());
+        Ok(())
+    })
 }
 
 fn render(ctx: &egui::Context, term: &mut Terminal, events: Vec<Event>) -> egui::FullOutput {
@@ -343,4 +458,49 @@ fn shifted_tab_is_backtab_in_both_cursor_modes() {
         }
         assert_eq!(terminal_input(&tab, application), None);
     }
+}
+
+#[test]
+fn reviewed_paste_cancel_then_insert_is_one_packet() -> TestResult {
+    simulate(|ctx, term| {
+        let mut input = term.capture_input();
+        let pos = egui::pos2(120., 110.);
+        render(ctx, term, vec![Event::PointerMoved(pos), button(pos, true)]);
+        render(ctx, term, vec![button(pos, false)]);
+        for (label, source) in [
+            ("取消", "echo first\r\necho second\r\n"),
+            ("去掉末尾换行并插入", "echo 终端\r\n"),
+            ("插入", "echo first\necho second"),
+        ] {
+            if label == "插入" {
+                term.screen
+                    .lock()
+                    .map_err(|_| "screen")?
+                    .process(b"\x1b[?2004h");
+            }
+            render(ctx, term, vec![Event::Paste(source.into())]);
+            assert!(term.view.paste.is_some());
+            assert!(input.try_recv().is_err());
+            for _ in 0..4 {
+                render(ctx, term, vec![]);
+            }
+            let pos = row(&render(ctx, term, vec![]), crate::locale::localize(label))?.center();
+            render(ctx, term, vec![Event::PointerMoved(pos)]);
+            render(ctx, term, vec![button(pos, true)]);
+            render(ctx, term, vec![button(pos, false)]);
+            assert!(term.view.paste.is_none());
+            if label == "去掉末尾换行并插入" {
+                assert_eq!(input.try_recv()?.as_slice(), "echo 终端".as_bytes());
+            }
+            if label == "插入" {
+                assert_eq!(
+                    input.try_recv()?.as_slice(),
+                    b"\x1b[200~echo first\necho second\x1b[201~"
+                );
+            }
+            assert!(input.try_recv().is_err());
+            render(ctx, term, vec![]);
+        }
+        Ok(())
+    })
 }

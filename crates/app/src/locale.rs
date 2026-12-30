@@ -97,6 +97,303 @@ pub(crate) fn localize(s: &str) -> &str {
 
 fn translations(key: &str) -> Option<[&'static str; 3]> {
     Some(match key {
+        "已等待" => ["已等待", "待機時間", "Waited"],
+        "仅显示同账号的可见阻塞，时长和对象以服务端信息为准。" => [
+            "僅顯示同帳號的可見阻塞，時間和物件以伺服器資訊為準。",
+            "同じアカウントのブロックのみ表示します。待機時間と対象はサーバーから取得できる場合に表示されます。",
+            "Only visible blockers for this account are shown. Duration and object depend on server data.",
+        ],
+        "复制关联值" => ["複製關聯值", "関連値をコピー", "Copy correlation value"],
+        "可粘贴到日志时间线或全文件查找" => [
+            "可貼至日誌時間線或全檔搜尋",
+            "ログタイムラインまたはファイル全体の検索に貼り付けられます",
+            "Paste into the log timeline or whole-file search",
+        ],
+        "前后各 2 行" => ["前後各 2 行", "前後 2 行", "2 lines of context"],
+        "查找上一处" => ["尋找上一處", "前の一致を検索", "Find previous"],
+        "已固定基准" => ["已固定基準", "基準を固定しました", "Baseline pinned"],
+        "已取消固定基准" => [
+            "已取消固定基準",
+            "基準の固定を解除しました",
+            "Baseline unpinned",
+        ],
+        "没有可匹配的值，请选择字段。" => [
+            "沒有可比對的值，請選擇欄位。",
+            "照合できる値がありません。フィールドを選択してください。",
+            "No value to match. Choose a field.",
+        ],
+        "已检查" => ["已檢查", "確認済み", "Checked"],
+        "匹配记录" => ["相符記錄", "一致したレコード", "Matches"],
+        "读取表结构、定义和锁等待计数" => [
+            "讀取資料表結構、定義與鎖定等待計數",
+            "テーブル構造、定義、ロック待ち件数の読み取り",
+            "Read table structure, definitions and lock wait counts",
+        ],
+        "无法读取锁等待，请检查监控权限及系统视图支持。" => [
+            "無法讀取鎖定等待，請檢查監控權限與系統檢視。",
+            "監視権限とシステムビューの対応を確認してください。",
+            "Cannot read lock waits. Check monitoring permissions and system view support.",
+        ],
+        "诊断连接超时" => [
+            "診斷連線逾時",
+            "診断接続タイムアウト",
+            "Diagnostic connection timed out",
+        ],
+        "读取锁等待超时" => [
+            "讀取鎖定等待逾時",
+            "ロック待ち取得タイムアウト",
+            "Lock wait lookup timed out",
+        ],
+        "无法读写加密恢复草稿，原文件保留。" => [
+            "無法讀寫加密復原草稿，保留原始檔案。",
+            "暗号化下書きの読み書きに失敗しました。元ファイルは保持されています。",
+            "Cannot read or save recovery drafts. Original file retained.",
+        ],
+        "恢复 SQL 草稿" => ["復原 SQL 草稿", "SQL 下書きの復元", "Recover SQL drafts"],
+        "只恢复编辑文本，不自动连接或执行。" => [
+            "只復原編輯文字，不自動連線或執行。",
+            "テキストのみ復元。自動接続や実行は行いません。",
+            "Recover editor text only. No automatic connection or execution.",
+        ],
+        "恢复草稿" => ["復原草稿", "下書きを復元", "Restore draft"],
+        "移除副本" => ["移除副本", "コピーを削除", "Remove copy"],
+        "在此标签重连" => [
+            "在此分頁重新連線",
+            "このタブで再接続",
+            "Reconnect in this tab",
+        ],
+        "锁等待" => ["鎖定等待", "ロック待ち", "Lock waits"],
+        "停止并移除恢复副本" => [
+            "停止並移除復原副本",
+            "停止して復元用コピーを削除",
+            "Stop and remove recovery copy",
+        ],
+        "自动保存加密恢复副本" => [
+            "自動儲存加密復原副本",
+            "復元用コピーを暗号化して自動保存",
+            "Autosave encrypted recovery copy",
+        ],
+        "已开启本标签的加密恢复副本。" => [
+            "已啟用此分頁的加密復原副本。",
+            "このタブの暗号化下書きが有効です。",
+            "Encrypted recovery enabled for this tab.",
+        ],
+        "暂无恢复副本" => [
+            "暫無復原副本",
+            "復元用コピーはありません",
+            "No recovery copies",
+        ],
+        "保留编辑和旧结果，不重放 SQL。未提交事务无法恢复，写入结果请先核实。" => {
+            [
+                "保留編輯和舊結果，不重播 SQL。無法復原未提交交易，請確認寫入結果。",
+                "編集と以前の結果を保持し、SQL は再実行しません。未確定の処理は復元できません。書き込み結果を確認してください。",
+                "Keep edits and previous results without replaying SQL. Uncommitted transactions cannot be recovered. Verify writes first.",
+            ]
+        }
+        "等待事务 → 阻塞事务" => [
+            "等待交易 → 阻塞交易",
+            "待機トランザクション → ブロッカー",
+            "Waiting transaction → Blocker",
+        ],
+        "等待会话 → 阻塞会话" => [
+            "等待工作階段 → 阻塞工作階段",
+            "待機セッション → ブロッカー",
+            "Waiting session → Blocker",
+        ],
+        "当前范围内未观察到锁等待" => [
+            "目前範圍內未觀察到鎖定等待",
+            "この範囲ではロック待ちはありません",
+            "No lock waits observed in this scope",
+        ],
+        "检查锁等待" => ["檢查鎖定等待", "ロック待ちを確認", "Check lock waits"],
+        "已重连，未自动执行 SQL。" => [
+            "已重新連線，未自動執行 SQL。",
+            "再接続しました。SQL は実行していません。",
+            "Reconnected without executing SQL.",
+        ],
+        "旧结果，执行查询可刷新" => [
+            "舊結果，執行查詢可重新整理",
+            "以前の結果。再実行で更新",
+            "Previous results. Run query to refresh",
+        ],
+        "正在执行查询" => ["正在執行查詢", "クエリ実行中", "Running query"],
+        "正在连接目标库" => [
+            "正在連線目標資料庫",
+            "対象データベースに接続中",
+            "Connecting to database",
+        ],
+        "正在读取库列表" => [
+            "正在讀取資料庫清單",
+            "データベース一覧を取得中",
+            "Loading databases",
+        ],
+        "续传校验失败，未合并文件。请刷新后重新下载。" => [
+            "續傳驗證失敗，未合併檔案。請重新整理後再下載。",
+            "再開を検証できません。更新して再ダウンロードしてください。",
+            "Resume verification failed. Refresh and download again.",
+        ],
+        "暂停下载" => ["暫停下載", "ダウンロードを一時停止", "Pause download"],
+        "正在暂停" => ["正在暫停", "停止中", "Pausing"],
+        "下载暂停或连接中断，临时文件已保留。" => [
+            "下載暫停或連線中斷，暫存檔已保留。",
+            "停止または切断。一時ファイルを保持しています。",
+            "Paused or disconnected. Temporary file retained.",
+        ],
+        "校验并继续" => ["驗證並繼續", "検証して再開", "Verify and resume"],
+        "服务器不支持摘要，正在回读并校验已下载部分。" => [
+            "伺服器不支援摘要，正在回讀驗證已下載部分。",
+            "リモートハッシュ非対応のため再読込で検証中。",
+            "Remote digest unavailable. Rereading to verify the downloaded bytes.",
+        ],
+        "正在校验续传文件" => [
+            "正在驗證續傳檔案",
+            "再開前の検証中",
+            "Verifying downloaded bytes",
+        ],
+        "部分容器日志不可用。" => [
+            "部分容器記錄無法使用。",
+            "一部のコンテナログを取得できません。",
+            "Some container logs are unavailable.",
+        ],
+        "已截断" => ["已截斷", "一部省略", "Truncated"],
+        "日志时间线" => ["記錄時間軸", "ログタイムライン", "Log timeline"],
+        "最多 6 个容器，每个最近 200 行。时间为 UTC，无时间戳的行按来源单列。" => {
+            [
+                "最多 6 個容器，各取最近 200 行。使用 UTC，無時間戳的行依來源列出。",
+                "最大 6 コンテナ、各 200 行。UTC、時刻不明の行は別記。",
+                "Up to 6 containers, last 200 lines each. UTC. Untimed lines grouped separately.",
+            ]
+        }
+        "最近分钟数，0 不限" => [
+            "最近分鐘數，0 不限",
+            "直近の分数、0 で無制限",
+            "Last minutes, 0 for any",
+        ],
+        "读取日志" => ["讀取記錄", "ログ取得", "Load logs"],
+        "内容超过对比上限，显示原文。" => [
+            "內容超過比對上限，顯示原文。",
+            "比較の上限を超えたため原文を表示します。",
+            "Comparison limit exceeded. Showing original text.",
+        ],
+        "存在重复字段，显示原文。" => [
+            "有重複欄位，顯示原文。",
+            "重複するキーのため原文を表示します。",
+            "Duplicate fields. Showing original text.",
+        ],
+        "不是有效 JSON，显示原文。" => [
+            "JSON 無效，顯示原文。",
+            "JSON が無効なため原文を表示します。",
+            "Invalid JSON. Showing original text.",
+        ],
+        "没有字段变化" => ["沒有欄位變化", "フィールドの変更なし", "No field changes"],
+        "已忽略" => ["已忽略", "除外済み", "Ignored"],
+        "固定为基准" => ["設為基準", "基準に固定", "Pin baseline"],
+        "取消固定基准" => ["取消固定基準", "固定解除", "Unpin baseline"],
+        "固定基准" => ["固定基準", "固定した基準", "Pinned baseline"],
+        "对比字段" => ["比對欄位", "フィールド比較", "Compare fields"],
+        "查找关联记录" => ["尋找關聯記錄", "関連レコード検索", "Find related records"],
+        "忽略路径，以逗号分隔" => [
+            "略過路徑，以逗號分隔",
+            "除外パスをカンマで区切る",
+            "Ignore paths separated by commas",
+        ],
+        "基准消息已移除" => [
+            "基準訊息已移除",
+            "基準が削除されました",
+            "Baseline message removed",
+        ],
+        "仅查本会话已加载的可见时间范围。留空匹配回执或 Key。" => [
+            "僅查本工作階段已載入的可見時間範圍。留空比對回覆或 Key。",
+            "このセッション内の表示期間のみ。空欄で応答またはキーを照合します。",
+            "Loaded time range in this session only. Leave blank for responses or keys.",
+        ],
+        "未监听响应主题" => [
+            "尚未監聽回覆主題",
+            "応答トピック未購読",
+            "Response topic not monitored",
+        ],
+        "字段路径或消息头" => [
+            "欄位路徑或訊息標頭",
+            "フィールドパスまたはヘッダー",
+            "Field path or header",
+        ],
+        "主题或队列" => ["主題或佇列", "トピックまたはキュー", "Topic or queue"],
+        "搜索不完整，部分记录未检查。" => [
+            "搜尋未完成，部分記錄未檢查。",
+            "一部の記録は未確認です。",
+            "Search incomplete. Some records were skipped.",
+        ],
+        "未观察到匹配消息" => [
+            "未觀察到符合的訊息",
+            "一致するメッセージは未検出",
+            "No matching messages observed",
+        ],
+        "全文件查找" => ["全檔案搜尋", "ファイル全体を検索", "Search file"],
+        "从末尾查找" => ["從末尾尋找", "末尾から検索", "Search from end"],
+        "继续向前查找" => ["繼續往前尋找", "さらに前を検索", "Search earlier"],
+        "已查范围内未找到" => [
+            "已查範圍內無結果",
+            "検索済み範囲に一致なし",
+            "No matches in scanned range",
+        ],
+        "请输入 1 至 512 字节的可见文本。" => [
+            "請輸入 1 至 512 位元組的可見文字。",
+            "1〜512 バイトの表示可能な文字を入力してください。",
+            "Enter 1–512 bytes of visible text.",
+        ],
+        "内存采样" => ["記憶體取樣", "メモリサンプリング", "Memory sample"],
+        "仅统计样本，复合类型按 5 个元素估算。" => [
+            "僅統計樣本，複合型別按 5 個元素估算。",
+            "標本のみ。複合型は 5 要素から推定します。",
+            "Sample only. Collections are estimated using 5 elements.",
+        ],
+        "最多" => ["最多", "上限", "Up to"],
+        "开始采样" => ["開始取樣", "サンプリング開始", "Start sample"],
+        "扫描结束" => ["掃描結束", "スキャン終了", "Scan finished"],
+        "部分样本" => ["部分樣本", "一部のみ", "Partial sample"],
+        "按前缀分组" => ["依前綴分組", "接頭辞で集計", "Group by prefix"],
+        "内存采样失败，请检查连接或命令权限。" => [
+            "記憶體取樣失敗，請檢查連線或命令權限。",
+            "接続とコマンド権限を確認してください。",
+            "Sampling failed. Check connection and command access.",
+        ],
+        "缺少 SCAN、TYPE、PTTL 或 MEMORY USAGE 权限。" => [
+            "缺少 SCAN、TYPE、PTTL 或 MEMORY USAGE 權限。",
+            "SCAN、TYPE、PTTL または MEMORY USAGE の権限がありません。",
+            "Permission denied for SCAN, TYPE, PTTL or MEMORY USAGE.",
+        ],
+        "此服务不支持内存采样。" => [
+            "此服務不支援記憶體取樣。",
+            "このサービスはメモリサンプリング非対応です。",
+            "This service does not support memory sampling.",
+        ],
+        "检查粘贴内容" => ["檢查貼上內容", "貼り付けを確認", "Review paste"],
+        "终端忙或连接已断开，未发送。" => [
+            "終端忙碌或連線已中斷，未傳送。",
+            "端末がビジーか接続が切れたため送信されませんでした。",
+            "Not sent. The terminal is busy or disconnected.",
+        ],
+        "含控制字符或超过 64 KiB，请修改后再插入。" => [
+            "含控制字元或超過 64 KiB，請修改後再插入。",
+            "制御文字を削除し、64 KiB 以内にしてください。",
+            "Remove control characters and keep the text within 64 KiB.",
+        ],
+        "远端未启用括号粘贴。可改为短单行或复制内容。" => [
+            "遠端未啟用括號貼上。可改為短單行或複製內容。",
+            "端末の括弧付き貼り付けが無効です。短い一行にするか、コピーしてください。",
+            "Bracketed paste is unavailable. Use a short single line or copy the text.",
+        ],
+        "将按远端粘贴模式插入，请核对内容与目标。" => [
+            "將依遠端貼上模式插入，請核對內容與目標。",
+            "貼り付け先と内容を確認してください。",
+            "Review the destination and text before inserting in bracketed paste mode.",
+        ],
+        "去掉末尾换行并插入" => [
+            "移除末尾換行並插入",
+            "末尾の改行を除いて挿入",
+            "Insert without trailing newline",
+        ],
+        "插入" => ["插入", "挿入", "Insert"],
         "趋势" => ["趨勢", "推移", "Trend"],
         "没有上一条消息" => [
             "沒有上一則訊息",

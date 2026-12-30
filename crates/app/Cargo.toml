@@ -19,7 +19,8 @@ image.workspace = true
 eframe.workspace = true
 url.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+memchr.workspace = true
 futures-util.workspace = true
 quick-xml.workspace = true
 rusqlite.workspace = true

@@ -142,7 +142,7 @@ impl Confirmation<'_> {
             ui.spacing_mut().item_spacing = vec2(8., 8.);
             ui.horizontal(|ui| {
                 glyph(ui, &p.driver, 19.);
-                ui.heading(self.title);
+                crate::ui::theme::dialog_heading(ui, self.title);
             });
             ui.separator();
             ScrollArea::vertical()

@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
 };
 mod portable;
+pub(crate) mod recovery;
 pub(crate) mod topics;
 pub(crate) use portable::Key;
 use std::sync::Arc;

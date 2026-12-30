@@ -140,6 +140,7 @@ impl Workspace {
                     self.history.push(m, out);
                     if let Some(r) = self.history.rows.back_mut() {
                         r.time = at;
+                        r.observed = None;
                     }
                 }
                 feedback::success(ctx, "已导入")

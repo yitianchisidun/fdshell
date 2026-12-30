@@ -154,10 +154,7 @@ impl Console {
                 Status::Interactive => {}
             }
             if self.failed_input {
-                ui.colored_label(
-                    theme::colors(ui).failure,
-                    l("输入未发送，请检查连接或缩短粘贴内容。"),
-                );
+                ui.colored_label(theme::colors(ui).failure, l("终端忙或连接已断开，未发送。"));
             }
             t.focus |= crate::ui::console::bar(ui, session, &mut t.view, enabled);
             let viewport = ui.available_size();
