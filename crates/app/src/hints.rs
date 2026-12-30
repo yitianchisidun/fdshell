@@ -228,6 +228,16 @@ impl Hints {
         // Only insert a flag from the bundled dictionary. Argument placeholders
         // and explanations are display-only and never reach the PTY.
         if prefix.contains(' ') {
+            for template in [
+                "vi -c 'set number' ",
+                "vim -c 'set number' ",
+                "nvim -c 'set number' ",
+            ] {
+                if template.starts_with(prefix) && end + 2 + template.len() < row.len() {
+                    self.items.push((Cow::Borrowed(template), "带行号打开"));
+                    return;
+                }
+            }
             for command in all().iter().filter(|c| {
                 matches!(c.driver, "ssh" | "docker")
                     && prefix
@@ -359,6 +369,19 @@ mod tests {
         assert_eq!(row[7], Tone::Number);
         assert_eq!(row[13], Tone::Path);
     }
+    #[test]
+    fn editor_template_is_explicit_and_never_runs_the_command() {
+        for name in ["vi", "vim", "nvim"] {
+            let mut hints = Hints::default();
+            let prefix = format!("test@host:~$ {name} ");
+            hints.update(&line(prefix.as_bytes()), prefix.len());
+            assert_eq!(hints.pick(0), Some(b"-c 'set number' ".to_vec()));
+            hints.reset();
+            hints.update(&line(prefix.as_bytes()), prefix.len());
+            assert_eq!(hints.route(Some(Key::Enter), vec![13]), vec![13]);
+        }
+    }
+
     #[test]
     fn touch_completion_only_adds_the_missing_suffix() {
         let mut hints = Hints::default();

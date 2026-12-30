@@ -134,6 +134,7 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
         scroll = scroll.vertical_scroll_offset(start as f32 * h);
     }
     let stripes = theme::reading_stripes(ui);
+    let gutter = ruling::Gutter::new(ui, view.rows.len(), false, ui.available_width() * 0.5 - 8.);
     scroll.show_rows(ui, h, view.rows.len(), |ui, range| {
         for j in range {
             let (a, b, changed) = view.rows[j];
@@ -170,6 +171,7 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
                 if !changed && stripes[j % 2] != egui::Color32::TRANSPARENT {
                     ui.painter().rect_filled(rect, 0., stripes[j % 2]);
                 }
+                gutter.paint(ui.painter(), rect, colors.line);
                 if let Some(i) = line {
                     let content = view.line(draft, local, i);
                     let s = content.strip_suffix('\n').unwrap_or(content);
@@ -185,18 +187,12 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
                     );
                     let mut col = ui.new_child(
                         egui::UiBuilder::new()
-                            .max_rect(rect.shrink2(egui::vec2(6., 0.)))
+                            .max_rect(rect.shrink2(egui::vec2(4., 0.)))
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     );
                     col.set_clip_rect(ui.clip_rect().intersect(rect));
-                    col.painter().text(
-                        rect.left_center() + egui::vec2(46., 0.),
-                        egui::Align2::RIGHT_CENTER,
-                        (i + 1).to_string(),
-                        egui::FontId::monospace(theme::CAPTION),
-                        colors.muted,
-                    );
-                    col.add_space(55.);
+                    gutter.label(col.painter(), rect, (i + 1).to_string(), colors.muted);
+                    col.add_space(gutter.left - 4.);
                     col.add(
                         egui::Label::new(egui::RichText::new(text).monospace())
                             .truncate()

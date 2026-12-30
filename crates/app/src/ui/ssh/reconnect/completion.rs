@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::ops_lab::{TestResult, frame};
 
-fn row(out: &egui::FullOutput, label: &str) -> Result<egui::Rect, &'static str> {
+pub(super) fn row(out: &egui::FullOutput, label: &str) -> Result<egui::Rect, &'static str> {
     out.shapes
         .iter()
         .find_map(|s| match &s.shape {

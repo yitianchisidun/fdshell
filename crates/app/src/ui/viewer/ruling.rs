@@ -3,6 +3,46 @@
 use crate::ui::theme;
 use eframe::egui::{self, Color32, Painter, Rect, Shape, Ui, pos2};
 
+const INSET: f32 = 12.;
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Gutter {
+    pub left: f32,
+}
+
+impl Gutter {
+    pub fn new(ui: &Ui, total: usize, relative: bool, width: f32) -> Self {
+        let digits = (total.max(1).ilog10() + 1).max(2) + u32::from(relative);
+        let cell = ui.fonts_mut(|f| f.glyph_width(&egui::FontId::monospace(theme::CAPTION), '0'));
+        let left = (cell * digits as f32).ceil() + 3. * INSET;
+        Self {
+            left: if width >= left + 64. { left } else { INSET },
+        }
+    }
+
+    fn divider(self) -> f32 {
+        self.left - INSET
+    }
+
+    pub fn paint(self, painter: &Painter, frame: Rect, color: Color32) {
+        if self.divider() > 0. {
+            painter.vline(frame.left() + self.divider(), frame.y_range(), (1., color));
+        }
+    }
+
+    pub fn label(self, painter: &Painter, row: Rect, label: String, ink: Color32) {
+        if self.divider() > 0. {
+            painter.text(
+                pos2(row.left() + self.divider() - INSET, row.center().y),
+                egui::Align2::RIGHT_CENTER,
+                label,
+                egui::FontId::monospace(theme::CAPTION),
+                ink,
+            );
+        }
+    }
+}
+
 pub(in crate::ui) struct Ruling {
     frame: Rect,
     pub left: f32,
@@ -14,18 +54,15 @@ pub(in crate::ui) struct Ruling {
 impl Ruling {
     pub fn new(ui: &Ui, total: usize, relative: bool) -> Self {
         let frame = ui.available_rect_before_wrap().intersect(ui.clip_rect());
-        let digits = total.max(1).ilog10() as usize + 1 + usize::from(relative);
-        let left = (digits.max(3) as f32 * 8. + 23.).min(116.);
+        let gutter = Gutter::new(ui, total, relative, frame.width());
         let palette = theme::colors(ui);
+        let painter = ui.painter_at(frame);
+        gutter.paint(&painter, frame, palette.line);
         Self {
             frame,
-            left: if frame.width() >= left + 80. {
-                left
-            } else {
-                10.
-            },
+            left: gutter.left,
             relative,
-            painter: ui.painter_at(frame),
+            painter,
             stripe: theme::reading_stripes(ui),
             ink: palette.muted,
         }
@@ -59,23 +96,18 @@ impl Ruling {
                 pos2(self.frame.left(), top),
                 pos2(self.frame.right(), bottom),
             );
+            let gutter = Gutter { left: self.left };
             if self.stripe[i % 2] != Color32::TRANSPARENT {
-                bands.push(Shape::rect_filled(rect, 0., self.stripe[i % 2]));
+                let mut band = rect;
+                band.min.x += gutter.divider() + 1.;
+                bands.push(Shape::rect_filled(band, 0., self.stripe[i % 2]));
             }
-            if self.left > 10. {
-                let label = if self.relative {
-                    format!("+{}", i + 1)
-                } else {
-                    (i + 1).to_string()
-                };
-                self.painter.text(
-                    pos2(rect.left() + self.left - 13., rect.center().y),
-                    egui::Align2::RIGHT_CENTER,
-                    label,
-                    egui::FontId::monospace(theme::CAPTION),
-                    self.ink,
-                );
-            }
+            let label = if self.relative {
+                format!("+{}", i + 1)
+            } else {
+                (i + 1).to_string()
+            };
+            gutter.label(&self.painter, rect, label, self.ink);
         }
         self.painter.set(slot, Shape::Vec(bands));
     }
@@ -97,4 +129,18 @@ impl Ruling {
             }),
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn gutter_keeps_equal_padding_and_accounts_for_relative_rows() {
+    let ctx = egui::Context::default();
+    crate::ui::ops_lab::frame(&ctx, vec![], |ui| {
+        let new = |n, relative| Gutter::new(ui, n, relative, 420.);
+        assert_eq!(new(1, false).left, new(99, false).left);
+        assert_eq!(new(99, true).left, new(100, false).left);
+        assert!(new(100, false).left > new(99, false).left);
+        assert!(new(999_999_999, false).left > new(65536, false).left);
+        assert_eq!(Gutter::new(ui, 120, false, 60.).left, INSET);
+    });
 }

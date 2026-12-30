@@ -21,7 +21,9 @@ fn editor_navigation() -> TestResult {
     d.selected = Some(p.id);
     d.connect_terminal(&ctx, p.clone());
     let screen = d.terminals[&p.id].screen.clone();
-    let mut draw = |events: Vec<Event>, name: Option<&str>| -> TestResult {
+    let mut draw = |events: Vec<Event>,
+                    name: Option<&str>|
+     -> Result<egui::FullOutput, Box<dyn std::error::Error>> {
         d.poll_terminals(&ctx);
         let out = frame(&ctx, events, |ui| d.ssh_workspace(ui, p.clone()));
         if let Some(cap) = capture.as_mut() {
@@ -31,7 +33,7 @@ fn editor_navigation() -> TestResult {
                 .map(|(dir, file)| dir.join(format!("{file}.png")));
             cap.push(&ctx, &out, path.as_deref())?;
         }
-        Ok(())
+        Ok(out)
     };
     let wait = |label: &str, check: &dyn Fn(&vt100::Screen) -> bool| -> TestResult {
         let deadline = Instant::now() + Duration::from_secs(8);
@@ -106,6 +108,79 @@ fn editor_navigation() -> TestResult {
             );
         }
         use Key::*;
+        // Operate on the live right-click menu through real pointer frames.
+        // BusyBox reports the current line, Vim paints its own number column.
+        let mut choose = |label: &str| -> TestResult {
+            eprintln!("selecting {name} {label}");
+            draw(vec![Event::PointerMoved(pos)], None)?;
+            std::thread::sleep(Duration::from_millis(220));
+            draw(
+                vec![],
+                if name == "vim" && label == "隐藏行号" {
+                    Some("vim-numbered")
+                } else {
+                    None
+                },
+            )?;
+            draw(vec![], None)?;
+            for pressed in [true, false] {
+                draw(
+                    vec![
+                        Event::PointerMoved(pos),
+                        Event::PointerButton {
+                            pos,
+                            button: PointerButton::Secondary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    None,
+                )?;
+            }
+            draw(vec![], None)?;
+            std::thread::sleep(Duration::from_millis(230));
+            for _ in 0..8 {
+                draw(vec![], None)?;
+            }
+            let out = draw(vec![], Some(&format!("{name}-menu")))?;
+            let target = completion::row(&out, crate::ui::localize(label))?.center();
+            draw(vec![Event::PointerMoved(target)], None)?;
+            for pressed in [true, false] {
+                draw(
+                    vec![
+                        Event::PointerMoved(target),
+                        completion::button(target, pressed),
+                    ],
+                    None,
+                )?;
+            }
+            Ok(())
+        };
+        if name == "vi" {
+            choose("隐藏行号")?;
+            choose("显示行号")?;
+        } else {
+            choose("显示行号")?;
+            wait("real line numbers", &|s| {
+                s.contents()
+                    .lines()
+                    .next()
+                    .is_some_and(|r| r.trim_start().starts_with("1 ") && r.contains("row001"))
+            })?;
+            std::thread::sleep(Duration::from_millis(120));
+            choose("隐藏行号")?;
+            wait("numbers off", &|s| {
+                s.contents().starts_with("row001") && s.cursor_position() == (0, 0)
+            })?;
+        }
+        let out = draw(vec![], Some(&format!("{name}-checked")))?;
+        if name == "vi" {
+            for n in ["1", "2", "10"] {
+                assert!(completion::row(&out, n).is_ok(), "missing BusyBox line {n}");
+            }
+        }
+        draw(vec![Event::PointerMoved(pos)], None)?;
+        eprintln!("{name}: visible line numbers toggled via context menu");
         for (k, target) in [
             (ArrowDown, (1, 0)),
             (ArrowRight, (1, 1)),

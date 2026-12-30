@@ -77,6 +77,9 @@ impl Desktop {
         let Some(p) = &mut self.draft else {
             return;
         };
+        if ui.is_enabled() {
+            self.check.review_change(p, &self.runtime, ui.ctx());
+        }
         if let Some(panel) = &mut self.check.identity {
             let direct = panel.direct;
             let verified_source = self
@@ -84,17 +87,39 @@ impl Desktop {
                 .profiles
                 .iter()
                 .find(|old| direct && old.id == p.id && old.same_target(p));
-            let had_pin = p.ssh_pin.clone();
-            if !panel.show(ui, p, &self.runtime) {
+            let before = p.clone();
+            let typed = !direct && !self.draft_secret.is_empty();
+            let stored = !typed && (direct || self.shell.remember) && p.has_password();
+            if !panel.show(ui, p, &self.runtime, typed, stored) {
                 return;
             }
             self.check.invalidate_input();
             self.notice.clear();
-            if !direct {
+            if before.ssh_pin == p.ssh_pin {
+                if direct {
+                    self.cancel_profile();
+                }
                 return;
             }
-            if had_pin == p.ssh_pin {
-                self.cancel_profile();
+            if !direct {
+                // A fresh pin changes the password binding. Consent covers
+                // only the credential tested on this exact draft.
+                if (typed || stored)
+                    && let Err(err) =
+                        self.check
+                            .destination
+                            .authorize(p, stored.then_some(&before), true)
+                {
+                    self.notice = err.into();
+                    return;
+                }
+                self.check.start_test(
+                    p,
+                    &self.draft_secret,
+                    self.shell.remember,
+                    &self.runtime,
+                    ui.ctx(),
+                );
                 return;
             }
             let Some(source) = verified_source else {

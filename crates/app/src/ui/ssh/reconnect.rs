@@ -78,6 +78,66 @@ impl Desktop {
         Ok(saved)
     }
 
+    pub(crate) fn review_new_ssh_draft(p: &Profile) -> crate::ui::ops_lab::TestResult {
+        use crate::ui::ops_lab::{click, frame, scene};
+        use std::time::{Duration, Instant};
+        assert_eq!(p.host, "127.0.0.1");
+        let ctx = scene();
+        let mut app = Self::from_book(
+            tokio::runtime::Runtime::new()?,
+            &ctx,
+            None,
+            Default::default(),
+            String::new(),
+        );
+        app.draft = Some(p.clone());
+        app.shell.remember = true;
+        let temporary = zeroize::Zeroizing::new(std::env::var("FDSHELL_FIXTURE_SECRET")?);
+        app.draft_secret = temporary.clone();
+        app.check.destination.edited(p, None, false);
+        for confirm in [false, true] {
+            click(&ctx, l("测试连接"), |ui| app.profile_body(ui, true))?;
+            let start = Instant::now();
+            loop {
+                app.check.poll();
+                let out = frame(&ctx, vec![], |ui| app.profile_body(ui, true));
+                if out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()==l("信任并测试"))) {
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    return Err("draft did not enter review".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !confirm {
+                click(&ctx, l("取消"), |ui| app.profile_body(ui, true))?;
+                assert!(app.draft.as_ref().is_some_and(|draft| draft.same_target(p)));
+                assert!(app.check.identity.is_none() && !app.check.running());
+                assert!(app.draft_secret.as_str() == temporary.as_str());
+                continue;
+            }
+            for label in ["已核对指纹，允许此主机使用刚输入的密码", "信任并测试"]
+            {
+                click(&ctx, l(label), |ui| app.profile_body(ui, true))?;
+            }
+            let start = Instant::now();
+            loop {
+                frame(&ctx, vec![], |ui| app.profile_body(ui, true));
+                if let Some(ok) = app.check.poll() {
+                    assert!(ok);
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    return Err("draft did not retest".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(app.draft.as_ref().is_some_and(|d| d.ssh_pin.is_some()));
+            assert!(app.saving.is_none() && app.book.profiles.is_empty());
+        }
+        Ok(())
+    }
+
     /// Keep the system known_hosts and the user's identities outside this test.
     /// The caller passes the resulting draft to the isolated loopback probe.
     pub(crate) fn ssh_loopback_profile(port: u16) -> Result<Profile, &'static str> {

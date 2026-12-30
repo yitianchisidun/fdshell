@@ -902,6 +902,26 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Redis データベースを切り替えられません。番号、SELECT 権限、クラスターモードを確認してください。",
             "Cannot switch Redis database. Check the database number, SELECT permission and cluster mode.",
         ],
+        "当前指纹与此连接绑定的指纹不符。" => [
+            "目前指紋與此連線綁定的指紋不符。",
+            "この接続に登録されたホスト鍵と一致しません。",
+            "The host key differs from the key pinned to this connection.",
+        ],
+        "当前指纹与系统 SSH 记录不符。相同地址的新连接也会检查。" => [
+            "目前指紋與系統 SSH 記錄不符。新連線也會檢查相同位址。",
+            "システムの SSH 記録と一致しません。同じアドレスへの新規接続も確認されます。",
+            "The host key differs from the system SSH record. New connections to this address also use that record.",
+        ],
+        "已核对指纹，允许此主机使用刚输入的密码" => [
+            "已核對指紋，允許此主機使用剛輸入的密碼",
+            "指紋を確認し、入力したパスワードの使用を許可します",
+            "I verified the key and allow this host to use the password I entered",
+        ],
+        "未找到可比对的旧指纹。请确认 VPN 和地址，返回后重新测试。" => [
+            "找不到可比對的舊指紋。請確認 VPN 和位址，返回後重新測試。",
+            "以前の指紋が見つかりません。VPN とアドレスを確認し、戻って再テストしてください。",
+            "No previous key found for comparison. Check the VPN and address, then go back and test again.",
+        ],
         "核对主机指纹" => ["核對主機指紋", "ホスト鍵の確認", "Verify host key"],
         "已绑定主机指纹" => ["已綁定主機指紋", "登録済みのホスト鍵", "Pinned host key"],
         "恢复系统校验" => ["恢復系統驗證", "システムの検証に戻す", "Use system records"],
@@ -930,7 +950,10 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "この接続にのみ保存され、システムの記録は変更されません。",
             "Applies only to this connection once saved. System records stay unchanged.",
         ],
-        "验证并绑定" => ["驗證並綁定", "確認して登録", "Verify and pin"],
+        "语法高亮" => ["語法醒目提示", "構文の強調表示", "Syntax highlighting"],
+        "显示行号" => ["顯示行號", "行番号を表示", "Show line numbers"],
+        "隐藏行号" => ["隱藏行號", "行番号を非表示", "Hide line numbers"],
+        "带行号打开" => ["顯示行號開啟", "行番号付きで開く", "Open with line numbers"],
         "地址或账号已变化，请重新核对主机指纹。" => [
             "位址或帳號已變更，請重新核對主機指紋。",
             "接続先かアカウントが変更されました。ホスト鍵を再確認してください。",

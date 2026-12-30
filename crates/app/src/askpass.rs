@@ -147,6 +147,8 @@ pub(crate) fn configure(
         .env_remove("SSH_ASKPASS_PROMPT")
         .env_remove(HOST_KEY)
         .env(TICKET, ticket);
+    #[cfg(test)]
+    crate::terminal::trust::lab::askpass(command);
     Ok(lease)
 }
 

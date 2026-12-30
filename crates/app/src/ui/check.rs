@@ -31,6 +31,14 @@ pub(crate) struct Check {
     pub(crate) access: super::connect::Access,
 }
 impl Check {
+    // Consume only a completed strict SSH probe. Cancel returns to the
+    // unchanged form and never starts another negotiation by itself.
+    pub(super) fn review_change(&mut self, p: &Profile, rt: &Runtime, ctx: &egui::Context) {
+        if p.driver == "ssh" && matches!(self.result, Some(Err(crate::adapter::HOST_CHANGED))) {
+            self.begin_identity(p, rt, ctx, false);
+        }
+    }
+
     pub(super) fn begin_identity(
         &mut self,
         p: &Profile,
@@ -469,12 +477,6 @@ impl Check {
         remember: bool,
         runtime: &Runtime,
     ) {
-        if p.driver == "ssh" && matches!(self.result, Some(Err(crate::adapter::HOST_CHANGED))) {
-            if super::secondary(ui, l("核对主机指纹")) {
-                self.begin_identity(p, runtime, ui.ctx(), false);
-            }
-            return;
-        }
         let stop = self.running();
         let label = l(if self.directory.is_some() {
             "停止获取"
@@ -526,6 +528,17 @@ impl Check {
             self.pending = None;
             return;
         }
+        self.start_test(p, input, remember, runtime, ui.ctx());
+    }
+
+    pub(super) fn start_test(
+        &mut self,
+        p: &Profile,
+        input: &str,
+        remember: bool,
+        runtime: &Runtime,
+        ctx: &egui::Context,
+    ) {
         let mut profile = p.clone();
         if profile.name.trim().is_empty() {
             profile.name = profile.host.clone();
@@ -545,7 +558,7 @@ impl Check {
         let secret = Zeroizing::new(input.to_owned());
         let approved = self.fingerprint.take();
         let warm = self.warm.take();
-        let task = Pending::start(runtime, ui.ctx(), "测试中断，请重试。", async move {
+        let task = Pending::start(runtime, ctx, "测试中断，请重试。", async move {
             let start = std::time::Instant::now();
             let password = if use_saved {
                 profile.password()?

@@ -87,6 +87,9 @@ pub(crate) struct View {
     // Retain the last negotiated key mode while the parser is busy.
     pub application_cursor: bool,
     pub alternate: bool,
+    pub hide_vi_numbers: bool,
+    // Hit testing follows the last painted gutter, not an incoming repaint.
+    pub text_inset: f32,
     pub return_live: bool,
     pub tools: bool,
     pub focused: bool,

@@ -141,4 +141,8 @@ Redis 键名以冒号分隔层级，按原始深度循环使用九种文字色�
 
 ## 终端双宽字符
 
+SSH 主机指纹冲突在原窗口核对。显示记录来源、目标地址、新旧指纹和可复制的核对命令。按凭据来源明确说明授权范围。再次握手成功后才能测试或连接，取消时保留表单。遵循 [OpenSSH 的主机密钥检查](https://man.openbsd.org/ssh_config#StrictHostKeyChecking)，不使用自动替换。
+
+文件窗口、日志和对比视图用等宽数字测量行号。数字靠右，分隔线两侧各留 12 个逻辑像素。行号不参与复制和编辑。SSH 与容器终端共用[上下文菜单](https://developer.apple.com/design/human-interface-guidelines/context-menus)。[Vim 行号](https://vimhelp.org/options.txt.html#%27number%27)交给编辑器处理折叠和换行，不写启动文件。[BusyBox vi](https://github.com/mirror/busybox/blob/master/editors/vi.c) 的状态行可用于计算本地行号。状态不完整、换行不确定或滚回历史时不推测行号。
+
 终端以 VT 单元格为准。遇到占两格的汉字时，前一格给出样式，后一格只标记延续。按行合并相邻同色背景，在选区和字形之前绘制，保留单元格对应关系。下划线跟随字符实际宽度。SSH 和容器交互终端使用同一绘制路径。依据 [vt100 0.18.1 单元格语义](https://docs.rs/vt100/0.18.1/vt100/struct.Cell.html#method.is_wide_continuation)，复测见[终端示例](controls/terminal-wide-light.png)。

@@ -32,11 +32,19 @@ impl Panel {
             direct,
         }
     }
-    fn body(&mut self, ui: &mut Ui, width: f32, stored: bool) {
+    fn body(&mut self, ui: &mut Ui, width: f32, typed: bool, stored: bool, pinned: bool) {
         ui.set_width(width.min(ui.available_width()));
         if let Some(err) = self.error {
             ui.colored_label(ui.visuals().error_fg_color, l(err));
         } else if let Some(review) = &self.review {
+            ui.colored_label(
+                theme::colors(ui).warn,
+                l(if pinned {
+                    "当前指纹与此连接绑定的指纹不符。"
+                } else {
+                    "当前指纹与系统 SSH 记录不符。相同地址的新连接也会检查。"
+                }),
+            );
             for old in &review.old {
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(l("原有记录"));
@@ -82,7 +90,9 @@ impl Panel {
                 });
             }
             let mut seen = self.proof == review.current.hash;
-            let label = if self.direct && stored {
+            let label = if typed {
+                "已核对指纹，允许此主机使用刚输入的密码"
+            } else if stored {
                 "已核对指纹，允许此主机使用已保存的密码"
             } else {
                 "已核对，当前指纹一致"
@@ -105,7 +115,14 @@ impl Panel {
             inline_loading(ui);
         }
     }
-    pub(in crate::ui) fn show(&mut self, ui: &mut Ui, p: &mut Profile, rt: &Runtime) -> bool {
+    pub(in crate::ui) fn show(
+        &mut self,
+        ui: &mut Ui,
+        p: &mut Profile,
+        rt: &Runtime,
+        typed: bool,
+        stored: bool,
+    ) -> bool {
         if let Some(result) = self.reading.as_mut().and_then(Task::poll) {
             self.reading = None;
             match result {
@@ -133,7 +150,9 @@ impl Panel {
             egui::ScrollArea::vertical()
                 .id_salt("ssh_key_review")
                 .max_height(height)
-                .show(ui, |ui| self.body(ui, width, p.has_password()))
+                .show(ui, |ui| {
+                    self.body(ui, width, typed, stored, p.ssh_pin.is_some())
+                })
         });
         ui.separator();
         let mut close = false;
@@ -149,7 +168,7 @@ impl Panel {
                                 l(if self.direct {
                                     "信任并连接"
                                 } else {
-                                    "验证并绑定"
+                                    "信任并测试"
                                 }),
                             )
                         })
@@ -229,7 +248,7 @@ fn host_identity_capture() -> Result<(), Box<dyn std::error::Error>> {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(18))
                     .show(ctx, |ui| {
-                        assert!(!panel.show(ui, &mut p, &rt));
+                        assert!(!panel.show(ui, &mut p, &rt, false, name == "verified"));
                         assert!(ui.min_rect().right() <= w);
                         assert!(ui.min_rect().bottom() <= h);
                     });
@@ -263,7 +282,7 @@ fn host_identity_requires_consent_and_supports_cancel() -> Result<(), Box<dyn st
     let mut hit = |label: &str, panel: &mut Panel| {
         click(&ctx, l(label), |ui| {
             ui.set_width(504.);
-            close |= panel.show(ui, &mut p, &rt);
+            close |= panel.show(ui, &mut p, &rt, false, true);
         })
     };
     hit("信任并连接", &mut panel)?;

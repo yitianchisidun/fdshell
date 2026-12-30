@@ -121,7 +121,78 @@ pub(super) fn copy(v: &View, ctx: &egui::Context) {
     }
 }
 
-pub(super) fn menu(hit: &egui::Response, v: &mut View, can_clear: bool, active: bool) {
+// BusyBox vi has no 'number' option. Its unwrapped, horizontally
+// scrolled viewport reports the cursor's absolute line on the status bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Editor {
+    BusyBox { first: usize, total: usize },
+    Vim,
+}
+
+pub(super) fn vi_screen(screen: &vt100::Screen) -> Option<Editor> {
+    let (rows, cols) = screen.size();
+    let last = rows.get() - 1;
+    let cursor = screen.cursor_position().0;
+    if screen.scrollback() != 0 || cursor >= last || screen.hide_cursor() {
+        return None;
+    }
+    if !(0..cols.get()).any(|c| screen.cell(last, c).is_some_and(vt100::Cell::has_contents)) {
+        return None;
+    }
+    let footer = screen.contents_between(last, 0, last, cols.get());
+    let status = vi_status(footer.trim(), cursor as usize)?;
+    // Never infer line numbers from wrapped terminal rows.
+    if matches!(status, Editor::BusyBox { .. }) && (0..last).any(|r| screen.row_wrapped(r)) {
+        return None;
+    }
+    Some(status)
+}
+
+fn vi_status(footer: &str, row: usize) -> Option<Editor> {
+    let mut fields = footer.split_whitespace().rev();
+    let end = fields.next()?;
+    let at = fields.next()?;
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let percent = end
+        .strip_suffix('%')
+        .and_then(|s| s.parse::<u8>().ok())
+        .filter(|&p| p <= 100);
+    if ["- ", "I ", "R "].iter().any(|s| footer.starts_with(s)) {
+        let (line, total) = at.split_once('/')?;
+        let line = line.parse::<usize>().ok()?;
+        let total = total.parse::<usize>().ok()?;
+        if line <= row || line > total || line.checked_mul(100)? / total != usize::from(percent?) {
+            return None;
+        }
+        return Some(Editor::BusyBox {
+            first: line - row,
+            total,
+        });
+    }
+    let ruler = (percent.is_some()
+        || matches!(
+            end,
+            "Top" | "Bot" | "All" | "顶端" | "底端" | "全部" | "頂端"
+        ))
+        && at.split_once(',').is_some_and(|(line, col)| {
+            number(line) && number(col.split('-').next().unwrap_or_default())
+        });
+    let opened = footer.starts_with('"')
+        && footer.contains("\" ")
+        && at.ends_with("L,")
+        && end.ends_with('B');
+    (ruler || opened || footer.starts_with("-- INSERT --") || footer.starts_with("-- VISUAL --"))
+        .then_some(Editor::Vim)
+}
+
+pub(super) fn menu(
+    hit: &egui::Response,
+    v: &mut View,
+    can_clear: bool,
+    editor: Option<Editor>,
+    active: bool,
+) -> Option<Vec<u8>> {
+    let mut command = None;
     hit.context_menu(|ui| {
         ui.set_width(226.);
         let item = |ui: &mut Ui, icon: &str, name: &str, key: &str| {
@@ -177,7 +248,42 @@ pub(super) fn menu(hit: &egui::Response, v: &mut View, can_clear: bool, active: 
             ui.close();
             hit.request_focus();
         }
+        if let Some(editor) = editor
+            && active
+            && v.find.is_none()
+            && v.selection.is_none()
+            && !v.reading
+        {
+            ui.separator();
+            if matches!(editor, Editor::BusyBox { .. }) {
+                let label = if v.hide_vi_numbers {
+                    "显示行号"
+                } else {
+                    "隐藏行号"
+                };
+                if item(ui, "hash", label, "vi") {
+                    v.hide_vi_numbers = !v.hide_vi_numbers;
+                    ui.close();
+                    hit.request_focus();
+                }
+                return;
+            }
+            ui.weak("Vim");
+            for (icon, label, action) in [
+                ("hash", "显示行号", ":set number"),
+                ("view-off", "隐藏行号", ":set nonumber"),
+                ("format", "语法高亮", ":syntax enable"),
+            ] {
+                if item(ui, icon, label, action) {
+                    // Only explicit menu clicks send these fixed editor commands.
+                    command = Some(format!("\x1b{action}\r").into_bytes());
+                    ui.close();
+                    hit.request_focus();
+                }
+            }
+        }
     });
+    command
 }
 
 pub(super) fn local_key(
@@ -455,6 +561,54 @@ pub(super) fn mark_colors(mark: u8, dark: bool) -> (Color32, Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vi_status_requires_an_editor_footer_not_a_shell_command() {
+        for line in [
+            "\"test.conf\" 51L, 1820B     1,1   顶端",
+            "128,6-12   25%",
+            "- /tmp/test 1/80 1%",
+            "\"test.conf\" 51L, 1820B",
+        ] {
+            assert!(vi_status(line, 0).is_some(), "{line}");
+        }
+        for line in [
+            "user@host:~$ vi file",
+            "Password:",
+            "100%",
+            "(END)",
+            "1/30 3%",
+            "1,2",
+        ] {
+            assert!(vi_status(line, 0).is_none(), "{line}");
+        }
+    }
+
+    #[test]
+    fn editor_gutter_tracks_remote_lines_and_skips_ambiguous_screens() {
+        assert_eq!(
+            vi_status("I /tmp/test 104/160 65%", 3),
+            Some(Editor::BusyBox {
+                first: 101,
+                total: 160
+            })
+        );
+        assert_eq!(vi_status("- /tmp/test 1/160 0%", 3), None);
+        assert_eq!(vi_status("- /tmp/test 0/0 0%", 0), None);
+        assert_eq!(
+            vi_status(
+                "- /tmp/test 18446744073709551615/18446744073709551615 100%",
+                0
+            ),
+            None
+        );
+        let mut term = vt100::Parser::default();
+        term.process(b"\x1b[24;1H- /tmp/test 1/160 0%\x1b[H");
+        assert!(vi_screen(term.screen()).is_some());
+        term.process(&[b'x'; 100]);
+        term.process(b"\x1b[H");
+        assert!(vi_screen(term.screen()).is_none());
+    }
+
     #[test]
     fn f3_stays_local_to_a_focused_search() -> Result<(), &'static str> {
         let ctx = egui::Context::default();

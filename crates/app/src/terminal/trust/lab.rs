@@ -154,6 +154,8 @@ fn host_review_loopback() -> Result<(), Box<dyn std::error::Error>> {
     let original = connect();
     assert!(wait(&original) == Status::Interactive);
     drop(original);
+    crate::Desktop::review_new_ssh_draft(&p)?;
+    assert_eq!(std::fs::read(dir.join("review_hosts"))?, saved);
     // A later managed revocation must override the private connection pin.
     let record = std::str::from_utf8(&saved)?.trim();
     std::fs::write(dir.join("review_hosts"), format!("@revoked {record}\n"))?;

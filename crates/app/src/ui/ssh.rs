@@ -1440,6 +1440,7 @@ impl Desktop {
                 .get_mut(&session)
                 .and_then(|t| t.fingerprint(&p))
                 .map(str::to_owned);
+            let changed = status == Some(Status::Failed(crate::adapter::HOST_CHANGED));
             if enabled && !needs_password && fingerprint.is_none() && retry_enter(ui, session) {
                 self.connect_terminal(ui.ctx(), p);
                 return;
@@ -1497,9 +1498,13 @@ impl Desktop {
                 {
                     ui.colored_label(ui.visuals().error_fg_color, l(reason));
                 }
-                if status == Some(Status::Failed(crate::adapter::HOST_CHANGED))
+                if changed
                     && enabled
-                    && secondary(ui, l("核对主机指纹"))
+                    && (self
+                        .terminals
+                        .get_mut(&session)
+                        .is_some_and(|t| std::mem::take(&mut t.focus))
+                        || secondary(ui, l("核对主机指纹")))
                 {
                     self.connection_action(ui.ctx(), p.id, super::tabs::Action::Edit);
                     if let Some(draft) = self
@@ -2161,6 +2166,20 @@ fn offline_notice(ui: &mut Ui, session: u64, idle: bool, enabled: bool, size: f3
             .clicked_by(egui::PointerButton::Primary)
 }
 
+fn editor_gutter(
+    ui: &Ui,
+    editor: Option<console::Editor>,
+    view: &crate::terminal::view::View,
+    width: f32,
+) -> Option<super::viewer::ruling::Gutter> {
+    if let Some(console::Editor::BusyBox { total, .. }) = editor
+        && !view.hide_vi_numbers
+    {
+        return Some(super::viewer::ruling::Gutter::new(ui, total, false, width));
+    }
+    None
+}
+
 pub(super) fn paint(
     ui: &mut Ui,
     t: &mut Terminal,
@@ -2207,6 +2226,7 @@ pub(super) fn paint(
             let screen = parser.screen();
             t.view.application_cursor = screen.application_cursor();
             t.view.alternate = screen.alternate_screen();
+            let origin = r.min + vec2(t.view.text_inset + 12., 9.);
             if active
                 && hit.has_focus()
                 && hit.hovered()
@@ -2220,13 +2240,13 @@ pub(super) fn paint(
                         screen,
                         !parser.callbacks().no_alt_scroll,
                         &i.events,
-                        pos - (r.min + vec2(12., 9.)),
+                        pos - origin,
                         cell,
                     )
                 });
             }
             tty::display(&mut parser, |screen, _| {
-                console::pointer(ui, &hit, &mut t.view, r.min + vec2(12., 9.), cell, screen)
+                console::pointer(ui, &hit, &mut t.view, origin, cell, screen)
             });
         }
         if hit.drag_started() && active {
@@ -2335,8 +2355,12 @@ pub(super) fn paint(
             .frozen
             .as_ref()
             .is_some_and(|screen| screen.scrollback() > 0);
-    let can_clear = (hit.secondary_clicked() || hit.context_menu_opened())
-        && crate::terminal::view::can_clear(s);
+    let menu_open = hit.secondary_clicked() || hit.context_menu_opened();
+    let editor = console::vi_screen(t.view.frozen.as_deref().unwrap_or(s));
+    let can_clear = menu_open && editor.is_none() && crate::terminal::view::can_clear(s);
+    let numbers = editor_gutter(ui, editor, &t.view, viewport.x);
+    let inset = numbers.map_or(0., |g| g.left - 12.);
+    t.view.text_inset = inset;
     let frozen = t.view.searching() || t.view.selection.is_some();
     if frozen && t.view.frozen.is_none() {
         t.view.frozen = Some(tty::display(&mut parser, |s, _| Box::new(s.clone())));
@@ -2361,24 +2385,36 @@ pub(super) fn paint(
         result
     };
     if live && (enabled || hit.context_menu_opened() || t.view.find.is_some()) {
-        console::menu(&hit, &mut t.view, can_clear, live && ui.is_enabled());
+        if let Some(cmd) = console::menu(
+            &hit,
+            &mut t.view,
+            can_clear,
+            editor,
+            live && ui.is_enabled(),
+        ) {
+            t.hints.reset();
+            ok &= t.send(cmd);
+        }
         if active {
-            console::tools(ui, &hit, &mut t.view, r.min + vec2(12., 9.), cell);
+            console::tools(ui, &hit, &mut t.view, r.min + vec2(12. + inset, 9.), cell);
         }
     }
     let marks = t.view.marks();
     // Keep the temporary text and colours contiguous. Never cache terminal
     // output beyond the frame or apply shell heuristics to alternate screens.
-    let n = if plain { rows * cols } else { 0 };
+    // ConPTY may flatten the alternate screen. A shell prompt shown inside
+    // a file must never take over the editor's Tab, arrow keys or colours.
+    let shell = plain && editor.is_none();
+    let n = if shell { rows * cols } else { 0 };
     let mut lines = vec![b' '; n];
     let mut tones = vec![Tone::Plain; n];
-    let mut prompts = Vec::with_capacity(if plain { rows } else { 0 });
+    let mut prompts = Vec::with_capacity(if shell { rows } else { 0 });
     let mut last_col = 0;
     let mut last_row = 0;
     for &(row, col, ref cell) in &cells {
         last_col = last_col.max(col + if cell.is_wide() { 2 } else { 1 });
         last_row = last_row.max(row + 1);
-        if plain && cell.has_contents() {
+        if shell && cell.has_contents() {
             let text = cell.contents();
             lines[row as usize * cols + col as usize] = if text.len() == 1 {
                 text.as_bytes()[0]
@@ -2390,7 +2426,7 @@ pub(super) fn paint(
     for (line, colors) in lines.chunks_exact(cols).zip(tones.chunks_exact_mut(cols)) {
         prompts.push(hints::color_line(line, colors));
     }
-    if let Some((row, col)) = cursor.filter(|&(row, _)| plain && usize::from(row) < rows) {
+    if let Some((row, col)) = cursor.filter(|&(row, _)| shell && usize::from(row) < rows) {
         let files = &t.browser;
         let start = usize::from(row) * cols;
         t.hints.complete(
@@ -2409,13 +2445,13 @@ pub(super) fn paint(
     let pos = |row: u16, col: u16| {
         r.min
             + vec2(
-                12. + f32::from(col) * char_width,
+                12. + inset + f32::from(col) * char_width,
                 9. + f32::from(row) * line_height,
             )
     };
     let (y, x) = cursor.unwrap_or_default();
     let extent = vec2(
-        f32::from(last_col.max(x + 1)) * char_width + 24.,
+        f32::from(last_col.max(x + 1)) * char_width + 24. + inset,
         f32::from(last_row.max(y + 1)) * line_height + 18.,
     );
     let r = egui::Rect::from_min_size(r.min, r.size().max(extent));
@@ -2440,16 +2476,28 @@ pub(super) fn paint(
     if paper && !plain {
         painter.rect_filled(painter.clip_rect(), 0., super::theme::colors(ui).bg);
     }
-    if plain {
+    if let (Some(gutter), Some(console::Editor::BusyBox { first, total })) = (numbers, editor) {
+        let colors = super::theme::colors(ui);
+        gutter.paint(&painter, r, colors.line);
+        for row in 0..rows.saturating_sub(1).min(total - first + 1) {
+            let line = egui::Rect::from_min_size(
+                egui::pos2(r.left(), pos(row as u16, 0).y),
+                vec2(gutter.left, cell.y),
+            );
+            gutter.label(&painter, line, (first + row).to_string(), colors.muted);
+        }
+    }
+    if plain || editor.is_some() {
         // Stripe the viewport, not just the output. A clear screen keeps the
         // same rhythm. Wrapped rows share one band, prompts draw their own.
         // A wallpaper stays fixed to the viewport, behind all ANSI colors.
-        let shades = super::theme::reading::stripes(ui, paper);
-        protected_bg = super::theme::reading::protected_background(ui, paper, shades);
+        let shades = super::theme::reading::stripes(ui, paper && plain);
+        protected_bg = super::theme::reading::protected_background(ui, paper && plain, shades);
         let show_stripes = shades != [egui::Color32::TRANSPARENT; 2];
         let mut stripe = false;
         let clip = painter.clip_rect();
-        for (row, (&continues, &prompt)) in wrapped.iter().zip(&prompts).enumerate() {
+        for (row, &continues) in wrapped.iter().enumerate() {
+            let prompt = prompts.get(row).copied().unwrap_or_default();
             let top = pos(row as u16, 0).y;
             if top >= clip.bottom() {
                 break;
@@ -2457,8 +2505,8 @@ pub(super) fn paint(
             let shade = shades[usize::from(stripe)];
             if shade != egui::Color32::TRANSPARENT && !prompt && top + line_height > clip.top() {
                 let band = egui::Rect::from_min_size(
-                    egui::pos2(r.left() + 5., top),
-                    vec2((r.width() - 7.).max(1.), line_height),
+                    egui::pos2(r.left() + 5. + inset, top),
+                    vec2((r.width() - 7. - inset).max(1.), line_height),
                 );
                 painter.rect_filled(band, 0., shade);
             }
@@ -2560,7 +2608,7 @@ pub(super) fn paint(
         if c.is_wide_continuation() || !clip.contains(origin) {
             continue;
         }
-        let fallback = if !plain || c.inverse() || c.bgcolor() != vt100::Color::Default {
+        let fallback = if !shell || c.inverse() || c.bgcolor() != vt100::Color::Default {
             Tone::Plain
         } else {
             tones[row as usize * cols + col as usize]

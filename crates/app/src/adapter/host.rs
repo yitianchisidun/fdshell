@@ -263,7 +263,7 @@ pub(crate) async fn inspect(p: Profile) -> Result<Review> {
         .await
         .map_err(|_| BLOCKED)??;
     if old.is_empty() {
-        return Err(BLOCKED);
+        return Err("未找到可比对的旧指纹。请确认 VPN 和地址，返回后重新测试。");
     }
     let (mut cmd, _) = ssh_command(&p, "", Mode::InspectHost).await?;
     let (rx, stderr) = crate::child_io::reader().await.map_err(|_| RETRY)?;

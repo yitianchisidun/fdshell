@@ -460,9 +460,9 @@ pub(super) fn editor(
 ) -> egui::scroll_area::ScrollAreaOutput<egui::text_edit::TextEditOutput> {
     // Keep padding outside TextEdit. Its automatic scroll-to-caret includes
     // its own margin, which otherwise pushes a visible first row downward.
-    // The small editor promotes to virtual lines at 64 KiB. Reserve the
-    // largest possible label once so edits never move the text horizontally.
-    let rows = ruling::Ruling::new(ui, 65536, false);
+    // The small buffer is bounded at 64 KiB. Only a new digit changes the inset.
+    let count = d.text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+    let rows = ruling::Ruling::new(ui, count, false);
     let padding = egui::Margin {
         left: rows.left as i8,
         right: 14,
