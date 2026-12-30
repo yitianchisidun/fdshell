@@ -485,18 +485,6 @@ impl Sheet {
         if self.section == 4 {
             let pending = a.statement(p).ok();
             let sql = pending.as_deref().unwrap_or(&self.data.ddl);
-            ui.horizontal(|ui| {
-                ui.strong(if pending.is_some() {
-                    "待应用 SQL"
-                } else {
-                    "当前定义"
-                });
-                if !sql.is_empty()
-                    && icon_button(ui, "copy-ddl", l("复制 SQL"), ui::TOOL_BUTTON).clicked()
-                {
-                    ui.ctx().copy_text(sql.into());
-                }
-            });
             if sql.is_empty() {
                 if let Some(err) = self.data.ddl_error {
                     ui.colored_label(theme::colors(ui).failure, l(err));
@@ -504,20 +492,19 @@ impl Sheet {
                     ui.caption("填写表名和字段后预览 SQL");
                 }
             } else {
-                ScrollArea::vertical()
-                    .id_salt("sql-preview")
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(ui::viewer::syntax_job(
-                                sql,
-                                "sql",
-                                ui.visuals().dark_mode,
-                                ui.visuals().text_color(),
-                            ))
-                            .wrap()
-                            .selectable(true),
-                        );
-                    });
+                let title = if pending.is_some() {
+                    "待应用 SQL"
+                } else {
+                    "当前定义"
+                };
+                ui::sql_ddl::preview(
+                    ui,
+                    ui.id().with(("sql-preview", sql)),
+                    title,
+                    sql,
+                    None,
+                    ui.available_height(),
+                );
             }
             return;
         }
@@ -582,7 +569,8 @@ impl Sheet {
                         found = true;
                         ui.horizontal_wrapped(|ui| {
                             ui.strong(name);
-                            if icon_button(ui, "copy-ddl", l("复制定义"), ui::TOOL_BUTTON).clicked()
+                            if icon_button(ui, "copy-path", l("复制定义"), ui::TOOL_BUTTON)
+                                .clicked()
                             {
                                 ui.ctx().copy_text(definition.clone());
                             }

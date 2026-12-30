@@ -241,14 +241,6 @@ fn log_chunk(
     )
 }
 
-fn write_error(e: &'static str) -> &'static str {
-    if e == agent::CONFLICT {
-        e
-    } else {
-        agent::UNKNOWN
-    }
-}
-
 pub(super) async fn execute(
     p: &Profile,
     secret: &str,
@@ -372,7 +364,7 @@ pub(super) async fn execute(
             session
                 .write(get("path")?, get("expectedSha256")?, payload)
                 .await
-                .map_err(write_error)?;
+                .map_err(agent::write_error)?;
             json!({"saved":true,"bytes":payload.len(),"sha256":agent::sha256(payload.as_bytes())})
         }
         Kind::SftpManage => {
@@ -380,7 +372,7 @@ pub(super) async fn execute(
             session
                 .manage(get("path")?, op, get("input")?, get("version")?)
                 .await
-                .map_err(write_error)?;
+                .map_err(agent::write_error)?;
             json!({"completed":true,"action":get("action")?})
         }
         _ => return Err(INVALID),

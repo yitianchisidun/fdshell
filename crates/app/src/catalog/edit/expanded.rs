@@ -78,11 +78,12 @@ impl Browser {
             .unwrap_or_else(|| (!v.nulls[r][c]).then(|| value.clone()));
         let current = staged.unwrap_or_else(|| old.clone());
         let excluded = v.excluded[c];
-        let writable = !self.target.protect && !v.pk.is_empty() && !excluded && v.table.base;
+        let has_key = v.has_row_key(r);
+        let writable = !self.target.protect && has_key && !excluded;
         let partial = original.is_none() && old.as_ref().is_some_and(|s| s.chars().count() > 256);
         let p = self.authenticated().clone();
         let mut sql = None;
-        if !v.pk.is_empty() && (partial || excluded) {
+        if has_key && (partial || excluded) {
             let dm = p.driver == "dm";
             let pg = p.driver == "postgres";
             let patch = Patch::new(v, r, v.pk[0])?;
@@ -105,7 +106,7 @@ impl Browser {
                     } else if pg {
                         format!("{id}=(${}::text)::{ty}", i + 1)
                     } else {
-                        format!("{id}=CAST(? AS DECIMAL(20,0))")
+                        format!("{id}={}", crate::catalog::paging::key_param(ty))
                     })
                 })
                 .collect::<Result<Vec<_>>>()?

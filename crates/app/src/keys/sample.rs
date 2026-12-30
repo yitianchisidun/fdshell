@@ -19,6 +19,9 @@ pub(crate) struct Entry {
 pub(crate) struct ResultSet {
     pub entries: Vec<Entry>,
     pub groups: Vec<(String, usize, u64)>,
+    pub kinds: Vec<(String, usize, u64)>,
+    pub visible: Vec<usize>,
+    pub total: u64,
     pub skipped: usize,
     pub expired: usize,
     pub exhausted: bool,
@@ -27,18 +30,37 @@ impl ResultSet {
     fn rank(&mut self) {
         self.entries
             .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
-        let mut grouped = BTreeMap::new();
-        for e in &self.entries {
+        self.filter(false);
+    }
+    // Only rebuild summaries after a scan or a local filter change.
+    pub fn filter(&mut self, permanent: bool) {
+        let mut prefixes = BTreeMap::new();
+        let mut kinds = BTreeMap::new();
+        self.visible.clear();
+        self.total = 0;
+        for (i, e) in self.entries.iter().enumerate() {
+            if permanent && e.ttl != -1 {
+                continue;
+            }
+            self.visible.push(i);
+            self.total = self.total.saturating_add(e.bytes);
             let prefix = e.name.split_once(':').map_or("", |(s, _)| s);
-            let v = grouped.entry(prefix).or_insert((0usize, 0u64));
-            v.0 += 1;
-            v.1 = v.1.saturating_add(e.bytes);
+            for (map, key) in [(&mut prefixes, prefix), (&mut kinds, e.kind.as_str())] {
+                let (count, bytes) = map.entry(key).or_insert((0usize, 0u64));
+                *count += 1;
+                *bytes = bytes.saturating_add(e.bytes);
+            }
         }
-        self.groups = grouped
-            .into_iter()
-            .map(|(n, (k, b))| (n.to_owned(), k, b))
-            .collect();
-        self.groups.sort_by_key(|row| std::cmp::Reverse(row.2));
+        fn sorted(map: BTreeMap<&str, (usize, u64)>) -> Vec<(String, usize, u64)> {
+            let mut rows: Vec<_> = map
+                .into_iter()
+                .map(|(key, (n, bytes))| (key.to_owned(), n, bytes))
+                .collect();
+            rows.sort_by_key(|row| std::cmp::Reverse(row.2));
+            rows
+        }
+        self.groups = sorted(prefixes);
+        self.kinds = sorted(kinds);
     }
 }
 
@@ -160,6 +182,19 @@ fn memory_rank_counts_bytes_and_groups_without_reading_value() {
     set.rank();
     assert_eq!(set.entries[0].name, "b:1");
     assert_eq!(set.groups[0], ("a".into(), 2, 30));
+    assert_eq!(set.total, 55);
+    assert_eq!(set.kinds, [("hash".to_owned(), 3, 55)]);
+    set.entries[0].ttl = 0;
+    set.entries[2].kind = "string".into();
+    set.filter(true);
+    assert_eq!(set.visible, [1, 2]);
+    assert_eq!(set.total, 30);
+    assert_eq!(
+        set.kinds,
+        [("hash".to_owned(), 1, 20), ("string".to_owned(), 1, 10)]
+    );
+    set.filter(false);
+    assert_eq!(set.total, 55);
 }
 
 #[derive(Default)]
@@ -168,7 +203,8 @@ pub(crate) struct Analysis {
     pub prefix: String,
     pub limit: usize,
     pub secs: u64,
-    pub grouped: bool,
+    pub breakdown: usize,
+    pub permanent: bool,
     pub job: Option<crate::task::Task<ResultSet>>,
     pub result: Option<ResultSet>,
     pub error: Option<&'static str>,

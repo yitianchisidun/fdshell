@@ -305,6 +305,18 @@ impl Log {
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    // Dropping a stale result must also cancel any in-flight hit read.
+    // Otherwise it can reopen the page finder with a different query.
+    pub fn reset_search(&mut self) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| matches!(p.seek, Seek::Hit(_)))
+        {
+            self.pending = None;
+        }
+        self.search.reset();
+    }
     pub fn stop(&mut self) {
         if self.following {
             self.pending = None;

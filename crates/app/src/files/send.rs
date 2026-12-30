@@ -1,8 +1,10 @@
-//! One immutable batch per terminal. Replacement requires a decision for this batch.
+//! Immutable batches in a session-owned queue. Each has its own conflict policy.
+mod queue;
 use super::{
     Channel, Frame, INVALID, Result, picker,
     receive::{self, Draft},
 };
+pub(crate) use queue::{Batch, Queue};
 use std::sync::atomic::{AtomicBool, Ordering};
 enum Job {
     Upload(Vec<Vec<Item>>),
@@ -587,8 +589,10 @@ pub(crate) struct Task {
     pub name: String,
     pub directory: bool,
     pub total: u64,
+    pub count: usize,
     pub tick: Tick,
     pub result: Option<Result<()>>,
+    pub archived: bool,
 }
 pub(crate) type Tasks = Arc<std::sync::Mutex<Vec<Task>>>;
 fn group_roots(items: Vec<Item>) -> Vec<Vec<Item>> {
@@ -609,11 +613,13 @@ fn scheduled(groups: &[Vec<Item>]) -> Vec<Task> {
         .iter()
         .filter_map(|g| {
             g.first().map(|item| {
-                Task::new(
+                let mut task = Task::new(
                     &item.relative,
                     item.directory,
                     g.iter().map(|v| v.len).sum(),
-                )
+                );
+                task.count = g.len();
+                task
             })
         })
         .collect()
@@ -624,8 +630,10 @@ impl Task {
             name: name.to_owned(),
             directory,
             total,
+            count: 1,
             tick: Tick::default(),
             result: None,
+            archived: false,
         }
     }
 }
@@ -658,7 +666,7 @@ pub(crate) enum Transfer {
         paths: Vec<PathBuf>,
         until: Instant,
     },
-    Scanning(String, Worker<Plan>, bool),
+    Scanning(String, Worker<Plan>, bool, Vec<String>),
     Review(String, Plan, bool),
     Destination(Box<Draft>, picker::Selection),
     Receive(Box<Draft>),
@@ -788,12 +796,18 @@ impl Transfer {
         if !self.available() {
             return;
         }
+        let names = paths
+            .iter()
+            .take(upload::MAX_ROOTS)
+            .filter_map(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
         let (tx, rx) = oneshot::channel();
         let task = rt.spawn_blocking(move || {
             let _ = tx.send(upload::prepare(paths));
             ctx.request_repaint();
         });
-        *self = Self::Scanning(path, Worker { task, rx }, false);
+        *self = Self::Scanning(path, Worker { task, rx }, false, names);
     }
     pub fn confirm(
         &mut self,
@@ -894,7 +908,7 @@ impl Transfer {
                 } = std::mem::take(self)
                 {
                     self.scan(rt, ctx.clone(), path, paths);
-                    if let Self::Scanning(_, _, origin) = self {
+                    if let Self::Scanning(_, _, origin, _) = self {
                         *origin = shell;
                     }
                 }
@@ -943,7 +957,7 @@ impl Transfer {
                 }
                 None
             }
-            Self::Scanning(path, w, shell) => {
+            Self::Scanning(path, w, shell, _) => {
                 let result = w.poll()?;
                 *self = match result {
                     Ok(plan) => Self::Review(path.clone(), plan, *shell),
@@ -1241,8 +1255,8 @@ mod tests {
         tx.send(Some(vec![PathBuf::from("invalid"); 33]))
             .map_err(|_| FAILED)?;
         assert!(state.poll(&rt, &ctx).is_none());
-        assert!(matches!(&state,Transfer::Scanning(path,_,_) if path=="/srv/app"));
-        if let Transfer::Scanning(_, w, _) = &mut state {
+        assert!(matches!(&state,Transfer::Scanning(path,_,_,_) if path=="/srv/app"));
+        if let Transfer::Scanning(_, w, _, _) = &mut state {
             rt.block_on(&mut w.task).map_err(|_| FAILED)?;
         }
         assert!(state.poll(&rt, &ctx).is_none());
@@ -1389,7 +1403,9 @@ pub(crate) struct History {
     pub filter: usize,
 }
 impl History {
-    pub fn collect(&mut self, transfer: &mut Transfer) {
+    // A cancelled worker may still be publishing its last progress update.
+    // Keep the report intact until the next frame instead of waiting on it.
+    pub fn collect(&mut self, transfer: &mut Transfer) -> bool {
         if let Transfer::Finished {
             path,
             result,
@@ -1397,10 +1413,14 @@ impl History {
             download,
             ..
         } = transfer
-            && let Some((tasks, tick)) = report.take()
+            && let Some((tasks, tick)) = report.as_ref()
         {
-            let mut tasks = tasks.lock().unwrap_or_else(|err| err.into_inner());
-            for task in tasks.iter_mut().rev() {
+            let mut tasks = match tasks.try_lock() {
+                Ok(rows) => rows,
+                Err(std::sync::TryLockError::WouldBlock) => return false,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            };
+            for task in tasks.iter_mut().rev().filter(|t| !t.archived) {
                 let outcome = task.result.unwrap_or_else(|| {
                     if task.tick.started.is_none() && tick.started.is_some() {
                         Err("已取消")
@@ -1418,8 +1438,10 @@ impl History {
                 });
             }
             self.rows.truncate(128);
-            self.filter = 0;
+            drop(tasks);
+            *report = None;
         }
+        true
     }
 }
 

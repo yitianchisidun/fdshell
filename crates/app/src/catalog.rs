@@ -438,6 +438,32 @@ pub(crate) struct Preview {
     pub excluded: Vec<bool>,
     pub nulls: Vec<Vec<bool>>,
 }
+pub(crate) fn definition_lines(sql: &str) -> Vec<usize> {
+    let mut offsets = vec![0];
+    offsets.extend(
+        sql.match_indices('\n')
+            .map(|(n, _)| n + 1)
+            .filter(|&n| n < sql.len()),
+    );
+    offsets.push(sql.len());
+    offsets
+}
+
+impl Preview {
+    pub(crate) fn has_row_key(&self, row: usize) -> bool {
+        self.table.base
+            && !self.pk.is_empty()
+            && self.pk.iter().all(|&i| {
+                self.excluded.get(i) == Some(&false)
+                    && self.nulls.get(row).and_then(|n| n.get(i)) == Some(&false)
+                    && self
+                        .rows
+                        .get(row)
+                        .and_then(|r| r.get(i))
+                        .is_some_and(|s| s.chars().nth(256).is_none())
+            })
+    }
+}
 #[cfg(test)]
 impl Preview {
     pub(crate) fn fixture() -> Self {
@@ -1114,7 +1140,6 @@ impl Browser {
             Request::Jump(index) => {
                 let Some(v) = &self.preview else { return };
                 if v.index == index
-                    || v.pk.is_empty()
                     || index.checked_mul(v.size).is_none()
                     || index > paging::MAX_INDEX
                 {
@@ -1700,7 +1725,7 @@ fn read_error(error: &sqlx::Error) -> &'static str {
     }
 }
 macro_rules! rows {
-    ($tx:expr,$data:expr,$sql:expr,$w:expr,$persist:expr,$args:expr,$explain:expr) => {{
+    ($tx:expr,$data:expr,$sql:expr,$w:expr,$pg:expr,$persist:expr,$args:expr,$explain:expr) => {{
         // MySQL proxies can drop connections if COM_STMT_CLOSE follows EXECUTE
         // before results are drained. Use the bounded connection cache for MySQL.
         let mut q = sqlx::query(sqlx::AssertSqlSafe($sql)).persistent($persist);
@@ -1708,7 +1733,7 @@ macro_rules! rows {
             q = q.bind(arg);
         }
         if let Some(edge) = &$w.edge {
-            for value in edge.params() {
+            for value in edge.params($pg) {
                 q = q.bind(value);
             }
         }
@@ -2031,6 +2056,7 @@ impl Link {
                     data,
                     sql,
                     window,
+                    true,
                     select.is_none(),
                     select
                         .and_then(|v| v.filter.as_ref())
@@ -2058,6 +2084,7 @@ impl Link {
                     data,
                     sql,
                     window,
+                    false,
                     true,
                     select
                         .and_then(|v| v.filter.as_ref())

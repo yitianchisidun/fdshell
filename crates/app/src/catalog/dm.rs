@@ -881,7 +881,7 @@ pub(super) async fn page(
                 .collect::<Vec<_>>();
         w.dialect_sql(&mut tail, &mut v, &keys, false, true)?;
         if let Some(e) = &w.edge {
-            args.extend(e.params());
+            args.extend(e.params(false));
         }
     }
     let projection = if count {

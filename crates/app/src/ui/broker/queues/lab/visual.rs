@@ -527,8 +527,11 @@ fn mqtt_service_views() -> TestResult {
             "#mqtt-trend",
         ],
     )?;
-    assert_eq!(mqtt.history.trend.field.as_deref(), Some("voltage"));
-    assert_eq!(mqtt.history.trend.values, [212., 208.]);
+    assert_eq!(
+        mqtt.history.trend.chosen.first().map(String::as_str),
+        Some("/voltage")
+    );
+    assert_eq!(mqtt.history.trend.values(), [212., 208.]);
     let selected = mqtt.history.selected;
     steps(
         &mut mqtt,

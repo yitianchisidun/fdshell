@@ -99,15 +99,7 @@ impl Patch {
     ) -> Result<Self> {
         let values = v.rows.get(row).ok_or(INVALID)?;
         let value = values.get(col).ok_or(INVALID)?;
-        if !v.table.base
-            || v.pk.is_empty()
-            || v.pk.iter().any(|&i| {
-                v.excluded.get(i) != Some(&false)
-                    || v.nulls[row].get(i) != Some(&false)
-                    || values
-                        .get(i)
-                        .is_none_or(|key| key.chars().nth(256).is_some())
-            })
+        if !v.has_row_key(row)
             || v.excluded[col]
             || (original.is_none() && value.chars().count() > 256)
         {
@@ -251,7 +243,7 @@ fn row_sql(row: &[Change], pg: bool) -> Result<RowUpdate> {
             Ok(if pg {
                 format!("{col}=(${}::text)::{ty}", row.len() + i + 1)
             } else {
-                format!("{col}=CAST(? AS DECIMAL(20,0))")
+                format!("{col}={}", crate::catalog::paging::key_param(ty))
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -863,6 +855,86 @@ mod tests {
         assert_eq!(Patch::new(&v, 0, 1)?.old, None);
         v.pk.clear();
         assert!(Patch::new(&v, 0, 1).is_err());
+        Ok(())
+    }
+    #[test]
+    #[ignore = "isolated disposable loopback database with page_keys and page_heap"]
+    fn loopback_text_key_pages() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let engine = std::env::var("FDSHELL_SQL_FIXTURE")?;
+        let mut p = Profile::new(&engine);
+        p.host = "127.0.0.1".into();
+        p.port = std::env::var("LOOP_PORT")?.parse()?;
+        p.tls = false;
+        p.database = match engine.as_str() {
+            "mysql" => "analytics",
+            "postgres" => "postgres",
+            _ => return Err("fixture".into()),
+        }
+        .into();
+        p.user = "demo".into();
+        p.protect = false;
+        let pass = zeroize::Zeroizing::new(std::env::var("LOOP_PASS")?);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(async {
+            let mut link = crate::adapter::resume_catalog(&p, &pass).await?;
+            let schema = if engine == "postgres" {
+                "public"
+            } else {
+                "analytics"
+            };
+            let t = link.base_table(schema, "page_keys").await?;
+            let first = link.preview(t.clone(), Window::first(300), None).await?;
+            assert_eq!(first.pk, [0]);
+            assert!(first.more && first.has_row_key(0));
+            let second = link
+                .preview(
+                    t.clone(),
+                    Window::from_page(&first, false).ok_or(FAIL)?,
+                    None,
+                )
+                .await?;
+            let back = link
+                .preview(
+                    t.clone(),
+                    Window::from_page(&second, true).ok_or(FAIL)?,
+                    None,
+                )
+                .await?;
+            assert_eq!(back.rows, first.rows);
+            assert_ne!(first.rows[299][0], second.rows[0][0]);
+            let row = first.rows.iter().position(|r| r[0] == "001").ok_or(FAIL)?;
+            let patch = Patch::new(&first, row, 1)?;
+            patch.write(&mut link, Some("edited")).await?;
+            assert_eq!(patch.write(&mut link, Some("stale")).await, Err(CONFLICT));
+            let after = link.preview(t.clone(), Window::first(300), None).await?;
+            assert_eq!(after.rows[row][1], "edited");
+            assert!(after.rows.iter().any(|r| r[0] == "1" && r[1] == "original"));
+            let last = link
+                .preview(t, Window::jump(&first, 447, None, None), None)
+                .await?;
+            assert_eq!(last.rows.len(), 17);
+            assert!(!last.more);
+            let heap = link.base_table(schema, "page_heap").await?;
+            let start = link.preview(heap.clone(), Window::first(300), None).await?;
+            assert!(start.more && start.pk.is_empty());
+            assert!(Patch::new(&start, 0, 1).is_err());
+            let next = link
+                .preview(
+                    heap.clone(),
+                    Window::from_page(&start, false).ok_or(FAIL)?,
+                    None,
+                )
+                .await?;
+            assert_eq!(next.index, 1);
+            assert_eq!(next.rows.len(), 300);
+            let end = link
+                .preview(heap, Window::jump(&next, 447, None, None), None)
+                .await?;
+            assert_eq!(end.rows.len(), 17);
+            Ok::<(), &'static str>(())
+        })?;
         Ok(())
     }
     #[test]

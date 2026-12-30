@@ -17,7 +17,13 @@ use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 pub(super) const POSIX: &[u8] = b"posix-rename@openssh.com";
 pub(crate) const UNSUPPORTED: &str = "服务器不支持原子替换，仅可查看。";
 pub(super) const MISSING_FILE: &str = "远端文件不存在，未保存更改。请保留草稿。";
-const REJECTED: &str = "目标、内容或权限已变化，已停止保存。请保留草稿并刷新核对。";
+pub(super) const REJECTED: &str = "远端内容已变化，未覆盖原文件。";
+pub(super) const SHARED: &str = "所在目录允许同组或其他用户写入，无法安全替换。";
+pub(super) const OWNER: &str = "目录所有者与文件不符，无法安全替换。";
+pub(super) const RIGHTS_CHANGED: &str = "文件权限或所有者已变化，请重新打开。";
+pub(super) const CREATE_DENIED: &str = "无法创建临时文件，请检查目录写入权限。";
+const DISCONNECTED: &str = "SFTP 连接失败，未写入远端。";
+pub(super) const DENIED: &str = "服务器拒绝读写文件，请检查账号权限。";
 const FAILED: &str = "未完成保存。请核对目录中的临时文件和原文件。";
 const UNKNOWN: &str = "保存结果不明，请先核对远端内容，勿重复提交。";
 pub(crate) const INVALID: &str = "请使用 UTF-8 文本，避免控制字符和混合换行。";
@@ -43,13 +49,17 @@ pub(super) fn validate(s: &str) -> Result<()> {
         Ok(())
     }
 }
+// Only used before opening a target. Preserve specific host-key and login errors.
+pub(super) fn connection_error(error: &'static str) -> &'static str {
+    match error {
+        super::ERROR => DISCONNECTED,
+        _ => error,
+    }
+}
 impl Channel {
     pub(super) async fn properties(&mut self, kind: u8, arg: &[u8], name: &str) -> Result<Entry> {
         let r = self.packet(kind, arg, &[], 16384).await?;
-        if r[0] != 105 {
-            return Err(REJECTED);
-        }
-        Frame(&r[5..]).attributes(name)
+        Self::target_entry(&r, name)
     }
     pub(super) async fn parent_permits(&mut self, parent: &str, e: &Entry) -> Result<()> {
         self.check_parent(parent).await?;
@@ -57,29 +67,39 @@ impl Channel {
         Self::verify_parent_rights(&reply, e)
     }
     pub(super) fn verify_parent_rights(reply: &[u8], e: &Entry) -> Result<()> {
-        if reply[0] != 105 {
-            return Err(REJECTED);
+        use super::change::CHECK;
+        let dir = Self::target_entry(reply, "")?;
+        if !dir.directory {
+            return Err(CHECK);
         }
-        let dir = Frame(&reply[5..]).attributes("")?;
-        if !dir.directory
-            || !dir.mode.is_some_and(|mode| mode & 0o022 == 0)
-            || !dir
-                .owner
-                .is_some_and(|(uid, _)| uid == 0 || e.owner.is_some_and(|(owner, _)| owner == uid))
-        {
-            return Err(REJECTED);
+        if dir.mode.ok_or(CHECK)? & 0o022 != 0 {
+            return Err(SHARED);
+        }
+        let (uid, _) = dir.owner.ok_or(CHECK)?;
+        if uid != 0 && uid != e.owner.ok_or(CHECK)?.0 {
+            return Err(OWNER);
         }
         Ok(())
     }
     // The initial snapshot uses one read/write handle without CREATE or TRUNCATE.
-    async fn preflight(&mut self, s: &Source, index: u64, baseline: &str) -> Result<u64> {
+    async fn preflight(&mut self, s: &Source, index: u64, baseline: &str) -> Result<(Source, u64)> {
+        if index == 0 && s.pages() == 1 && s.size <= DOCUMENT_LIMIT as u64 {
+            let (snapshot, handle) = s.original_handle(self).await.map_err(connection_error)?;
+            let original = snapshot
+                .read_handle(self, 0, s.size as usize, handle, None)
+                .await?;
+            if original != baseline.as_bytes() {
+                return Err(REJECTED);
+            }
+            return Ok((snapshot, 0));
+        }
         let (offset, current) = s
             .read_at(self, index, super::preview::Access::Probe)
             .await?;
         if current != baseline {
             return Err(REJECTED);
         }
-        Ok(offset)
+        Ok((s.clone(), offset))
     }
     pub(super) async fn checked_reader(&mut self, s: &Source) -> Result<Vec<u8>> {
         self.verify(7, s.path.as_bytes(), &s.entry).await?;
@@ -163,9 +183,18 @@ impl Channel {
     ) -> Result<(String, Vec<u8>, Entry)> {
         let name = format!(".fdshell-{:016x}.part", RandomState::new().hash_one(target));
         let path = super::destination(parent, &name).ok_or(FAILED)?;
-        let h = self
-            .open_handle(&path, &[0, 0, 0, 42, 0, 0, 0, 4, 0, 0, 1, 128])
+        let reply = self
+            .packet(
+                3,
+                path.as_bytes(),
+                &[0, 0, 0, 42, 0, 0, 0, 4, 0, 0, 1, 128],
+                16384,
+            )
             .await?;
+        if status(&reply) == Ok(3) {
+            return Err(CREATE_DENIED);
+        }
+        let h = Self::parse_handle(&reply)?;
         let before = self.properties(8, &h, &name).await?;
         if before.size != Some(0) || before.mode != Some(0o100600) {
             return Err(FAILED);
@@ -255,23 +284,11 @@ impl Channel {
         target.continuous = s.continuous;
         Ok(target)
     }
-    async fn checksum(
-        &mut self,
-        s: &Source,
-        probe: Option<&mut Vec<[u8; 32]>>,
-    ) -> Result<[u8; 32]> {
-        use super::preview::Access;
+    async fn checksum(&mut self, s: &Source) -> Result<[u8; 32]> {
         let handle = s
-            .verified_handle(
-                self,
-                if probe.is_some() {
-                    Access::Probe
-                } else {
-                    Access::Recheck
-                },
-            )
+            .verified_handle(self, super::preview::Access::Recheck)
             .await?;
-        self.hash_reader(&handle, s, probe).await
+        self.hash_reader(&handle, s, None).await
     }
     async fn hash_reader(
         &mut self,
@@ -315,15 +332,15 @@ impl Channel {
         file: &super::archive::Archive,
     ) -> Result<Saved> {
         let mut blocks = Vec::new();
-        if !self.posix_rename
-            || !file.editable
-            || !eligible(&s.entry)
-            || self
-                .checksum(s, Some(&mut blocks))
-                .await
-                .map_err(|_| REJECTED)?
-                != file.baseline
-        {
+        if !self.posix_rename {
+            return Err(UNSUPPORTED);
+        }
+        if !file.editable || !eligible(&s.entry) {
+            return Err(READ_ONLY);
+        }
+        let (snapshot, handle) = s.original_handle(self).await.map_err(connection_error)?;
+        let s = &snapshot;
+        if self.hash_reader(&handle, s, Some(&mut blocks)).await? != file.baseline {
             return Err(REJECTED);
         }
         let mapped = self.copy_data && file.delta.available();
@@ -402,11 +419,11 @@ impl Channel {
         }
         let expected: [u8; 32] = digest.clone().finalize().into();
         let staged = self.finish_stage(s, stage, size, digest, None).await?;
-        if self.checksum(s, None).await? != file.baseline {
+        if self.checksum(s).await? != file.baseline {
             return Err(REJECTED);
         }
         let source = self.publish(s, staged).await?;
-        if self.checksum(&source, None).await.map_err(|_| UNKNOWN)? != expected {
+        if self.checksum(&source).await.map_err(|_| UNKNOWN)? != expected {
             return Err(UNKNOWN);
         }
         Ok(Saved {
@@ -443,10 +460,8 @@ impl Channel {
             return Err(INVALID);
         }
         validate(&value.replace("\r\n", "\n"))?;
-        let offset = self
-            .preflight(s, index, baseline)
-            .await
-            .map_err(|e| if e == MISSING_FILE { e } else { REJECTED })?;
+        let (snapshot, offset) = self.preflight(s, index, baseline).await?;
+        let s = &snapshot;
         let end = offset
             .checked_add(baseline.len() as u64)
             .filter(|n| *n <= s.size)
@@ -454,7 +469,7 @@ impl Channel {
         let staged = self
             .stage(s, offset..end, value, baseline)
             .await
-            .map_err(|_| FAILED)?;
+            .map_err(|e| if e == CREATE_DENIED { e } else { FAILED })?;
         let target_index = index.min(staged.pages() - 1);
         // stage already re-read and hashed every byte. For a full replacement
         // the verified bytes are exactly value. Partial edits may shift pages.
@@ -754,7 +769,9 @@ impl Draft {
         let wait = 30 + s.size.max(output) / (128 * 1024);
         let task = rt.spawn(async move {
             let result = tokio::time::timeout(Duration::from_secs(wait), async {
-                let (mut c, back) = Checkout::acquire(lease, p).await.map_err(|_| REJECTED)?;
+                let (mut c, back) = Checkout::acquire(lease, p)
+                    .await
+                    .map_err(connection_error)?;
                 let saved = if let Some(file) = archive {
                     c.replace_archive(&s, &file).await?
                 } else {
@@ -847,7 +864,10 @@ impl Draft {
             Err(e) => {
                 self.notice = Some(Err(e));
                 if pending.full && self.wide.is_none() {
-                    self.review = Some(Default::default());
+                    self.review = Some(Box::new(compare::Review {
+                        reason: Some(e),
+                        ..Default::default()
+                    }));
                 }
             }
         }
@@ -910,6 +930,31 @@ pub(crate) async fn archive_loopback(cmd: std::process::Command) -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn save_guards_distinguish_directory_and_connection_failures() -> Result<()> {
+    let e = compare::sample("draft", "remote")?.source_copy().entry;
+    let check = |uid: u32, mode: u32| {
+        let mut attr = vec![105, 0, 0, 0, 1];
+        for n in [6, uid, 1000, mode] {
+            attr.extend(n.to_be_bytes());
+        }
+        Channel::verify_parent_rights(&attr, &e)
+    };
+    assert_eq!(check(0, 0o040755), Ok(()));
+    assert_eq!(check(1000, 0o040700), Ok(()));
+    assert_eq!(check(1001, 0o040755), Err(OWNER));
+    assert_eq!(check(0, 0o040775), Err(SHARED));
+    assert_eq!(check(1000, 0o040707), Err(SHARED));
+    assert_eq!(check(1000, 0o100644), Err(super::change::CHECK));
+    assert_eq!(
+        Channel::verify_parent_rights(&[], &e),
+        Err(super::change::CHECK)
+    );
+    assert_eq!(connection_error(super::ERROR), DISCONNECTED);
+    assert_eq!(connection_error(super::INVALID), super::INVALID);
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) async fn vm_edit(c: &mut Channel, base: &str, name: &str) -> Result<()> {
     let e = c
@@ -921,9 +966,57 @@ pub(super) async fn vm_edit(c: &mut Channel, base: &str, name: &str) -> Result<(
     let text = "remote UTF-8 文件\r\n第二行\r\n";
     let changed = c.replace_text(&s, "", text).await?;
     assert_eq!(changed.read(c, 0).await?, text);
-    assert!(c.replace_text(&s, "", "stale").await.is_err());
+    assert!(matches!(
+        c.replace_text(&s, "", "stale").await,
+        Err(REJECTED)
+    ));
+    assert!(matches!(
+        c.replace_text(&changed, "wrong", "stale").await,
+        Err(REJECTED)
+    ));
     assert_eq!(changed.read(c, 0).await?, text);
-    eprintln!("SFTP VM: empty file, POSIX replace and stale-source rejection");
+    // SETSTAT in this isolated fixture exercises the actual OpenSSH server.
+    let mut stamp = 8u32.to_be_bytes().to_vec();
+    let t = changed.entry.modified.ok_or(FAILED)?.saturating_sub(60);
+    stamp.extend(t.to_be_bytes());
+    stamp.extend(t.to_be_bytes());
+    c.apply_one(9, changed.path.as_bytes(), &stamp).await?;
+    let touched = changed;
+    let mut chmod = touched.clone();
+    chmod.entry.mode = Some(touched.entry.mode.ok_or(FAILED)? ^ 0o004);
+    assert!(matches!(
+        c.replace_text(&chmod, text, "invalid").await,
+        Err(RIGHTS_CHANGED)
+    ));
+    let other = text.replacen("remote", "REMOTE", 1);
+    assert!(matches!(
+        c.replace_text(&touched, &other, "invalid").await,
+        Err(REJECTED)
+    ));
+    let conf = "server {\n    listen 8889;\n    # 配置文件\n}\n";
+    let saved = c.replace_text(&touched, text, conf).await?;
+    assert_eq!(saved.read(c, 0).await?, conf);
+    let mode = |bits: u32| [4u32.to_be_bytes(), bits.to_be_bytes()].concat();
+    c.apply_one(9, base.as_bytes(), &mode(0o775)).await?;
+    assert!(matches!(
+        c.replace_text(&saved, conf, text).await,
+        Err(SHARED)
+    ));
+    assert_eq!(c.read_revision(&saved).await?.1, conf);
+    c.apply_one(9, base.as_bytes(), &mode(0o555)).await?;
+    assert!(matches!(
+        c.replace_text(&saved, conf, text).await,
+        Err(CREATE_DENIED)
+    ));
+    assert_eq!(saved.read(c, 0).await?, conf);
+    c.apply_one(9, base.as_bytes(), &mode(0o700)).await?;
+    c.replace_text(&saved, conf, text).await?;
+    eprintln!(
+        "SFTP VM: shared folder still allows comparing, read-only folder denied staging, next explicit save verified"
+    );
+    eprintln!(
+        "SFTP VM: timestamp-only save verified, same-size content and permission conflicts refused"
+    );
     Ok(())
 }
 
@@ -939,6 +1032,12 @@ pub(crate) async fn loopback(cmd: std::process::Command) -> Result<()> {
     assert!(matches!(
         c.replace_segment(&paged, 1, "stale", "ignored").await,
         Err(REJECTED)
+    ));
+    let mut stale = paged.clone();
+    stale.entry.modified = Some(paged.entry.modified.ok_or(FAILED)?.wrapping_add(1));
+    assert!(matches!(
+        c.replace_segment(&stale, 1, &page, "ignored").await,
+        Err(super::change::STALE)
     ));
     let updated = c
         .replace_segment(&paged, 1, &page, "修改后的段落\r\n")

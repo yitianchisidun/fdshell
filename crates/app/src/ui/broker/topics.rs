@@ -1,15 +1,5 @@
 //! A broker does not expose a list of topics. Index only the bounded local history.
 use super::*;
-use egui::{Stroke, pos2};
-
-#[derive(Default)]
-pub(super) struct Trend {
-    pub(super) field: Option<String>,
-    selected: u64,
-    fields: Vec<String>,
-    cache: BTreeMap<u64, Option<f64>>,
-    pub(super) values: Vec<f64>,
-}
 
 #[test]
 fn trend_cache_tracks_pause_clear_and_message_direction() {
@@ -29,17 +19,17 @@ fn trend_cache_tracks_pause_clear_and_message_direction() {
         crate::ui::ops_lab::frame(&ctx, vec![], |ui| h.chart(ui, 180.));
     };
     draw(&mut history);
-    assert_eq!(history.trend.values.len(), 100);
-    assert_eq!(history.trend.values.first(), Some(&11.));
-    assert_eq!(history.trend.values.last(), Some(&110.));
+    assert_eq!(history.trend.values().len(), 100);
+    assert_eq!(history.trend.values().first(), Some(&11.));
+    assert_eq!(history.trend.values().last(), Some(&110.));
     history.paused = Some(10);
     draw(&mut history);
-    assert_eq!(history.trend.values.len(), 10);
+    assert_eq!(history.trend.values().len(), 10);
     history.clear_visible();
     history.paused = None;
     history.select(111, 5);
     draw(&mut history);
-    assert_eq!(history.trend.values, [202.]);
+    assert_eq!(history.trend.values(), [202.]);
 }
 
 // A frozen feed may interleave hidden deliveries with live sends. The
@@ -195,18 +185,29 @@ impl History {
             r.seq < row.seq && r.source() == row.source() && r.out == row.out && self.visible(r)
         })
     }
-    pub(super) fn compare(&self, row: &Record) -> String {
-        self.comparison(row, &self.analysis)
+    pub(super) fn update_diff(&mut self) {
+        if let Some(row) = self.current() {
+            (self.rendered, self.diff) = self.comparison(row, &self.analysis);
+        }
     }
-    pub(super) fn comparison(&self, row: &Record, a: &inspect::Analysis) -> String {
+    #[cfg(test)]
+    pub(super) fn compare(&self, row: &Record) -> String {
+        self.comparison(row, &self.analysis).0
+    }
+    pub(super) fn comparison(
+        &self,
+        row: &Record,
+        a: &inspect::Analysis,
+    ) -> (String, Option<Box<comparison::Table>>) {
         let Some(previous) = self.baseline(row, a.active_pin()) else {
-            return l("没有上一条消息").into();
+            return (l("没有上一条消息").into(), None);
         };
         let mut lines = format!("#{} → #{}\n", previous.seq, row.seq);
-        match fields::diff(&previous.msg.body, &row.msg.body, &a.ignore) {
-            Ok(s) => {
+        match fields::compare(&previous.msg.body, &row.msg.body, &a.ignore) {
+            Ok((s, mut table)) => {
                 lines.push_str(&s);
-                return lines;
+                table.ids = [previous.seq, row.seq];
+                return (lines, Some(table));
             }
             Err(e) => {
                 lines.push_str(l(e));
@@ -252,180 +253,7 @@ impl History {
         if a == b {
             lines.push_str(l("没有字段变化"));
         }
-        lines
-    }
-    pub(super) fn chart(&mut self, ui: &mut Ui, height: f32) {
-        let Some(id) = self.selected else { return };
-        let Some(r) = self.record(id) else { return };
-        if self.trend.selected != id {
-            let fields = fields::parse(&r.msg.body)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|(k, v)| {
-                    fields::number(&v)?;
-                    // Keep existing top-level labels. Nested and escaped names use JSON Pointer.
-                    if let Some(name) = k
-                        .strip_prefix('/')
-                        .filter(|s| !s.is_empty() && !s.contains(['/', '~']))
-                    {
-                        Some(name.to_owned())
-                    } else {
-                        Some(k)
-                    }
-                })
-                .take(128)
-                .collect();
-            self.trend.fields = fields;
-            self.trend.selected = id;
-        }
-        let fields = &self.trend.fields;
-        let mut key = self
-            .trend
-            .field
-            .as_ref()
-            .filter(|k| fields.contains(k))
-            .or_else(|| fields.first())
-            .map(String::as_str);
-        let title = |s: &str| {
-            let mut s = s.escape_debug().take(33).collect::<String>();
-            if s.chars().count() > 32 {
-                s.pop();
-                s.push('…');
-            }
-            if s.trim().is_empty() {
-                s = "\"\"".into();
-            }
-            s
-        };
-        let mut height = height;
-        if fields.len() > 1 {
-            let menu = theme::combo("trend-field")
-                .width(ui.available_width().min(260.))
-                .selected_text(title(key.unwrap_or_default()))
-                .show_ui(ui, |ui| {
-                    for (i, field) in fields.iter().enumerate() {
-                        ui.push_id(i, |ui| {
-                            crate::ui::theme::choice(
-                                ui,
-                                &mut key,
-                                Some(field.as_str()),
-                                title(field),
-                            )
-                            .on_hover_text(field);
-                        });
-                    }
-                });
-            height -= menu.response.rect.height() + ui.spacing().item_spacing.y;
-        }
-        let key = key.map(str::to_owned);
-        if key != self.trend.field {
-            self.trend.cache.clear();
-            self.trend.field = key;
-        }
-        let Some(key) = self.trend.field.as_deref() else {
-            self.trend.values.clear();
-            ui.weak(l("需要数值样本"));
-            return;
-        };
-        let pointer = if key.is_empty() || key.starts_with('/') {
-            key.to_owned()
-        } else {
-            format!("/{key}")
-        };
-        let Some(r) = self.record(id) else { return };
-        let rows: Vec<_> = self
-            .rows
-            .iter()
-            .rev()
-            .filter(|s| s.out == r.out && s.source() == r.source() && self.visible(s))
-            .take(100)
-            .map(|s| s.seq)
-            .collect();
-        // Cache misses too. On a busy topic, only parse the newly arrived records.
-        self.trend
-            .cache
-            .retain(|seq, _| rows.binary_search_by(|id| id.cmp(seq).reverse()).is_ok());
-        let mut ids = Vec::new();
-        self.trend.values.clear();
-        let start = Instant::now();
-        for (n, seq) in rows.iter().rev().enumerate() {
-            if let std::collections::btree_map::Entry::Vacant(slot) = self.trend.cache.entry(*seq) {
-                let Ok(i) = self.rows.binary_search_by_key(seq, |m| m.seq) else {
-                    continue;
-                };
-                if n >= 4
-                    && self.rows[i].msg.body.len() > 512
-                    && start.elapsed() > Duration::from_millis(4)
-                {
-                    ui.ctx().request_repaint();
-                    ui.weak(l("加载中…"));
-                    return;
-                }
-                slot.insert(
-                    fields::parse(&self.rows[i].msg.body)
-                        .ok()
-                        .and_then(|f| fields::number(f.get(&pointer)?)),
-                );
-            }
-            if let Some(value) = self.trend.cache[seq] {
-                ids.push(*seq);
-                self.trend.values.push(value);
-            }
-        }
-        let samples = &self.trend.values;
-        if samples.len() < 2 {
-            ui.weak(l("需要数值样本"));
-            return;
-        }
-        let lo = samples.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = samples.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let (rect, hit) = ui.allocate_exact_size(
-            vec2(ui.available_width(), height.max(54.)),
-            egui::Sense::hover(),
-        );
-        let mut area = rect.shrink2(vec2(8., 8.));
-        let origin = area.left_top();
-        area.min.y += 21.;
-        let p = ui.painter_at(rect);
-        let gap = area.width() / (samples.len() - 1) as f32;
-        let values = samples
-            .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                pos2(
-                    area.left() + gap * i as f32,
-                    area.bottom() - area.height() * ((v - lo) / (hi - lo).max(f64::EPSILON)) as f32,
-                )
-            })
-            .collect::<Vec<_>>();
-        let color = theme::colors(ui).blue;
-        p.add(egui::Shape::line(
-            values.clone(),
-            Stroke::new(1.8_f32, color),
-        ));
-        let i = hit.hover_pos().map_or(samples.len() - 1, |pos| {
-            (((pos.x - area.left()) / gap).round() as usize).min(samples.len() - 1)
-        });
-        p.circle_filled(values[i], 3.5, color);
-        let label = format!(
-            "#{}  {}  {}  ·  {}/{}",
-            ids[i],
-            if fields.len() == 1 {
-                title(&fields[0])
-            } else {
-                String::new()
-            },
-            samples[i],
-            i + 1,
-            samples.len()
-        );
-        p.text(
-            origin,
-            egui::Align2::LEFT_TOP,
-            label,
-            egui::FontId::monospace(13.),
-            ui.visuals().text_color(),
-        );
+        (lines, None)
     }
 }
 
@@ -448,6 +276,9 @@ fn nested_trend_ignores_duplicate_keys_and_preserves_sequence() {
     }
     h.select(3, 5);
     crate::ui::ops_lab::frame(&ctx, vec![], |ui| h.chart(ui, 180.));
-    assert_eq!(h.trend.field.as_deref(), Some("/a~1b/0/n"));
-    assert_eq!(h.trend.values, [3., 5.]);
+    assert_eq!(
+        h.trend.chosen.first().map(String::as_str),
+        Some("/a~1b/0/n")
+    );
+    assert_eq!(h.trend.values(), [3., 5.]);
 }

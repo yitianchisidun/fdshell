@@ -15,6 +15,20 @@ pub(crate) fn dialog_heading(ui: &mut Ui, text: impl Into<RichText>) {
     dialog_label(ui, text.into().heading());
 }
 
+pub(crate) fn inspection_heading(ui: &mut Ui, text: impl Into<RichText>) -> bool {
+    ui.horizontal(|ui| {
+        dialog_heading(ui, text);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let close = crate::ui::close_button(ui);
+            #[cfg(test)]
+            ui.data_mut(|d| d.insert_temp(Id::new("inspection-close"), close.rect));
+            close.clicked()
+        })
+        .inner
+    })
+    .inner
+}
+
 pub(crate) fn dialog_label(ui: &mut Ui, text: RichText) {
     ui.add(egui::Label::new(text).selectable(false));
 }

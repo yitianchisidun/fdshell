@@ -2,6 +2,14 @@
 
 `scripts/check.ps1` 检查依赖边界，执行 Go 校验与测试、资源一致性检查、控件清单、命令与语言校验、Rust 格式化、静态检查、工作区测试和发布构建。默认测试不自动访问外部业务服务。
 
+## SFTP 传输与远端文件保存
+
+- 在隔离 OpenSSH 虚拟机运行 `scripts/test_ssh_vm.py`。分两次拖入文件和目录，核对嵌套文件、空目录、并发、切换页面与目录刷新。确认相似前缀的其他文件仍能编辑，在扫描时打开同路径编辑窗口会阻止上传写入。用临时文件检查只改时间、同长度不同内容、权限变化、共享目录只读比较、目录拒绝创建临时文件和恢复后显式保存。
+- 运行 `scripts/test_ssh_loopback.py` 检查过期分段、暂存损坏、原子重命名拒绝、第三方并发更新及保存后回读。用 `save_failure_layout` 检查宽窄窗口的草稿操作与继续输入。
+- 用 `transfer_action_frames`、`cancel_hit_target_is_inside_the_active_row` 和 `transfer_gallery` 检查传输四栏、单条和混合列表、上传取消、下载暂停与取消、长列表和空分类。
+
+本轮复测使用 Windows 客户端、隔离 Linux 客体和本机回环服务。工作区 855 项测试通过，151 项默认跳过，另行运行的 OpenSSH 客体四项均通过。单文件和混合列表截图见[传输面板](15-hig.md#检查数据和后台任务)。调试构建在大文件回环测试中触发服务时限。按脚本使用优化构建，设置 FDSHELL_TEST_DOCUMENT、FDSHELL_TEST_NODELAY、FDSHELL_TEST_SHIFT 为 1，FDSHELL_TEST_DOCUMENT_MIB 为 17，验证全文回写和回读通过。单次保存及校验耗时 2374 毫秒，仅代表本次回环样本。未连接业务服务器。
+
 ## 0.1.86 工作区排障与恢复
 
 测试使用合成数据、回环地址和一次性客体。用户入口见[任务清单](16-troubleshooting.md#功能入口与当前边界)。

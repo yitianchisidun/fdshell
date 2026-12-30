@@ -16,6 +16,34 @@ pub(crate) const CONFLICT: &str =
     "CONFLICT: refresh the remote file or directory and check permissions before retrying.";
 pub(crate) const UNKNOWN: &str = "OUTCOME_UNKNOWN: inspect the remote target and any .fdshell-*.part before retrying. Do not replay.";
 
+// Whitelist only explicit pre-publish refusals. Never include raw server errors.
+pub(crate) fn write_error(error: &'static str) -> &'static str {
+    match error {
+        CONFLICT | text::REJECTED | text::MISSING_FILE | text::RIGHTS_CHANGED => CONFLICT,
+        text::SHARED => {
+            "CONFLICT: group- or world-writable parent directory. Safe replacement refused."
+        }
+        text::DENIED | text::CREATE_DENIED | text::OWNER | text::READ_ONLY => {
+            "CONFLICT: check file ownership and write permissions for both the file and parent directory."
+        }
+        text::UNSUPPORTED => "CONFLICT: server does not support atomic replacement.",
+        _ => UNKNOWN,
+    }
+}
+#[test]
+fn write_outcomes_do_not_expose_server_errors() {
+    for reason in [
+        text::SHARED,
+        text::DENIED,
+        text::CREATE_DENIED,
+        text::RIGHTS_CHANGED,
+        text::REJECTED,
+    ] {
+        assert!(write_error(reason).starts_with("CONFLICT:"));
+    }
+    assert_eq!(write_error("unverified transport reply"), UNKNOWN);
+}
+
 pub(crate) fn component(name: &str) -> bool {
     valid_path(name)
         && name.trim() == name
@@ -112,8 +140,11 @@ impl Session {
         self.channel.check_parent(parent).await?;
         if write {
             let dir = self.channel.properties(7, parent.as_bytes(), "").await?;
-            if !dir.directory || dir.mode.is_none_or(|m| m & 0o022 != 0) {
+            if !dir.directory || dir.mode.is_none() {
                 return Err(CONFLICT);
+            }
+            if dir.mode.is_some_and(|m| m & 0o022 != 0) {
+                return Err(text::SHARED);
             }
         }
         Ok((parent.to_owned(), name.to_owned()))

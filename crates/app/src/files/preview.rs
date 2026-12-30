@@ -155,6 +155,33 @@ impl Source {
             .map_err(|_| UNSUPPORTED)?
     }
     pub(super) async fn verified_handle(&self, c: &mut Channel, access: Access) -> Result<Vec<u8>> {
+        let entry = self.checked_target(c, access).await?;
+        if entry != self.entry {
+            return Err(super::change::STALE);
+        }
+        self.open_checked(c, access).await
+    }
+
+    // Only a caller that checks every original byte (or its complete digest)
+    // may accept an mtime-only change. Never update the live editor's baseline.
+    pub(super) async fn original_handle(&self, c: &mut Channel) -> Result<(Self, Vec<u8>)> {
+        let entry = self.checked_target(c, Access::Probe).await?;
+        if entry.owner != self.entry.owner || entry.mode != self.entry.mode {
+            return Err(super::text::RIGHTS_CHANGED);
+        }
+        if entry.size != self.entry.size {
+            return Err(super::text::REJECTED);
+        }
+        let mut current = self.clone();
+        current.entry.modified = Some(entry.modified.ok_or(super::change::CHECK)?);
+        if entry != current.entry {
+            return Err(super::change::STALE);
+        }
+        let h = current.open_checked(c, Access::Probe).await?;
+        Ok((current, h))
+    }
+
+    async fn checked_target(&self, c: &mut Channel, access: Access) -> Result<Entry> {
         // Check path and parent together. Do not open until all checks succeed.
         c.send_request(16, self.parent.as_bytes(), &[]).await?;
         c.send_request(7, self.path.as_bytes(), &[]).await?;
@@ -168,14 +195,26 @@ impl Source {
         if access != Access::View && super::send::status(&replies[1]) == Ok(2) {
             return Err(super::text::MISSING_FILE);
         }
-        Channel::verify_entry(&replies[1], &self.entry)?;
+        let entry = Channel::target_entry(&replies[1], &self.entry.name)?;
         if access != Access::View {
             Channel::verify_parent_rights(&replies[2], &self.entry)?;
         }
+        Ok(entry)
+    }
+    async fn open_checked(&self, c: &mut Channel, access: Access) -> Result<Vec<u8>> {
         let flags = if access == Access::Probe { 3 } else { 1 };
-        let handle = c
-            .open_handle(&self.path, &[0, 0, 0, flags, 0, 0, 0, 0])
+        let reply = c
+            .packet(
+                3,
+                self.path.as_bytes(),
+                &[0, 0, 0, flags, 0, 0, 0, 0],
+                16384,
+            )
             .await?;
+        if access == Access::Probe && super::send::status(&reply) == Ok(3) {
+            return Err(super::text::DENIED);
+        }
+        let handle = Channel::parse_handle(&reply)?;
         c.verify(8, &handle, &self.entry).await?;
         Ok(handle)
     }
@@ -185,9 +224,19 @@ impl Source {
         offset: u64,
         total: usize,
         access: Access,
-        mut early: Option<FirstPaint>,
+        early: Option<FirstPaint>,
     ) -> Result<Vec<u8>> {
         let handle = self.verified_handle(c, access).await?;
+        self.read_handle(c, offset, total, handle, early).await
+    }
+    pub(super) async fn read_handle(
+        &self,
+        c: &mut Channel,
+        offset: u64,
+        total: usize,
+        handle: Vec<u8>,
+        mut early: Option<FirstPaint>,
+    ) -> Result<Vec<u8>> {
         if !self.sysfs() {
             if total <= LIMIT as usize {
                 return c

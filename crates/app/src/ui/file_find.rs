@@ -50,6 +50,20 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
     let loading = v.loading();
     let logs = v.log.is_some();
     let f = &mut v.find;
+    if v.log.as_ref().is_some_and(|log| log.search.open) {
+        // A verified global result uses the same in-page highlighter.
+        // Never draw two overlapping find bars or consume a second shortcut.
+        if f.open
+            && let Some(Ok(page)) = &v.result
+        {
+            f.poll(rt, ui.ctx(), || {
+                Source::Local(std::sync::Arc::new(zeroize::Zeroizing::new(
+                    page.text.clone(),
+                )))
+            });
+        }
+        return;
+    }
     let draft = &mut v.draft;
     if let Some(d) = draft.as_mut() {
         match d.refresh_rewrite() {
@@ -81,7 +95,8 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
     if !f.open {
         return;
     }
-    let mut close = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    let composing = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+    let mut close = !composing && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     let mut step = None;
     let mut run = None;
     let field_id = id.with("find-value");
@@ -92,7 +107,7 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
     } else if super::shortcuts::Action::Next.take(ui.ctx()) {
         step = Some(false);
     }
-    if in_find || in_replace || f.focus {
+    if !composing && (in_find || in_replace || f.focus) {
         if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter)) {
             step = Some(true);
         } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
@@ -107,14 +122,20 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
     let width = (rect.width() - 22.).clamp(260., 418.);
     egui::Area::new(id.with("file-search"))
         .order(egui::Order::Foreground)
-        .pivot(egui::Align2::RIGHT_TOP)
-        .fixed_pos(rect.right_top())
+        .pivot(if f.dock_bottom {
+            egui::Align2::RIGHT_BOTTOM
+        } else {
+            egui::Align2::RIGHT_TOP
+        })
+        .fixed_pos(if f.dock_bottom {
+            rect.right_bottom()
+        } else {
+            rect.right_top()
+        })
         .movable(false)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
-            super::theme::find_panel(ui).show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = vec2(4., 5.);
+            super::theme::find_panel(ui, width, |ui| {
                 ui.horizontal(|ui| {
                     let n = f.hits.len;
                     let count = if f.query.is_empty() {
@@ -128,7 +149,21 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
                     };
                     let mut input = ui
                         .allocate_ui_with_layout(
-                            vec2((width - if writable { 170. } else { 96. }).max(74.), 28.),
+                            vec2(
+                                (width
+                                    - super::theme::FIND_STEP_WIDTH
+                                    - if writable {
+                                        super::controls::action_width(
+                                            ui,
+                                            l("替换"),
+                                            super::Role::Secondary,
+                                        ) + super::theme::FIND_GAP
+                                    } else {
+                                        0.
+                                    })
+                                .max(74.),
+                                28.,
+                            ),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 super::search_field(
@@ -166,8 +201,7 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
                     if writable && super::secondary(ui, l("替换")) {
                         f.replace = !f.replace;
                     }
-                    close |= super::icon_button(ui, "dismiss", l("关闭"), crate::ui::TOOL_BUTTON)
-                        .clicked();
+                    close |= crate::ui::close_button(ui).clicked();
                 });
                 if f.replace && writable {
                     ui.horizontal(|ui| {

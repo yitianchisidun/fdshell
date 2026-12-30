@@ -409,7 +409,16 @@ impl Desktop {
             && self.active_console.is_none()
             && self.queries.active.is_none()
             && !ctx.input(|i| i.viewport().minimized == Some(true));
+        let current = self.ssh_session();
         for (&id, t) in &mut self.terminals {
+            if current != Some(id) {
+                t.transfer.history.reveal_drop = false;
+                if let Some(popup) = t.transfer.popup.take()
+                    && egui::Popup::is_id_open(ctx, popup)
+                {
+                    egui::Popup::close_id(ctx, popup);
+                }
+            }
             t.poll_idle(
                 ctx,
                 self.book.ssh_idle_minutes(),
@@ -422,17 +431,36 @@ impl Desktop {
             {
                 t.view = Default::default();
             }
-            let was_active = !t.transfer.available();
-            let finished = t.transfer.poll(&self.runtime, ctx);
             use crate::files::send::Transfer;
-            if matches!(t.transfer, Transfer::Review(..) | Transfer::Receive(_)) {
-                if let Some(identity) = t.file_identity().cloned() {
+            // Bound filesystem scans as well as network workers. Pending
+            // batches retain their own targets and are visible immediately.
+            for i in 0..t.transfer.live.len().min(2) {
+                let b = &mut t.transfer.live[i];
+                if b.poll(&self.runtime, ctx) && current == Some(id) {
+                    t.transfer.history.reveal_drop = true;
+                    t.transfer.history.filter = 0;
+                }
+                b.check_editors(&t.previews);
+                if matches!(b.state, Transfer::Review(..) | Transfer::Receive(_)) {
+                    if t.transfer.live.iter().take(i).any(|prior| {
+                        matches!(
+                            prior.state,
+                            Transfer::Scanning(..) | Transfer::Gathering { .. }
+                        ) || t.transfer.live[i].overlaps(prior)
+                    }) {
+                        continue;
+                    }
+                    let Some(identity) = t.file_identity().cloned() else {
+                        t.transfer.live[i].cancel_preflight();
+                        continue;
+                    };
                     let files = &t.browser;
-                    let from_shell = matches!(&t.transfer, Transfer::Review(_, _, true));
-                    let destination = match &t.transfer {
+                    let destination = match &t.transfer.live[i].state {
                         Transfer::Review(_, _, true) => {
                             shell_directory(t, &identity.user).unwrap_or_default()
                         }
+                        _ if files.busy() && t.transfer.refreshing => continue,
+                        _ if files.busy() || files.read_error.is_some() => String::new(),
                         Transfer::Review(target, _, false)
                             if files.entries.iter().any(|e| {
                                 e.kind() == crate::files::Node::Directory
@@ -444,46 +472,63 @@ impl Desktop {
                         }
                         _ => files.path.clone(),
                     };
-                    t.transfer.confirm(
+                    t.transfer.live[i].state.confirm(
                         &self.runtime,
                         ctx.clone(),
                         identity,
-                        if (files.busy() && !from_shell) || t.editor.busy() {
-                            ""
-                        } else {
-                            &destination
-                        },
+                        if t.editor.busy() { "" } else { &destination },
                         self.upload_slots.clone(),
                     );
-                } else {
-                    t.transfer = Transfer::Idle;
                 }
             }
-            super::transfer::notify(ctx, &t.transfer, was_active);
-            t.transfers.collect(&mut t.transfer);
-            if let Some(ok) = finished {
-                if self.notice == "正在传输，请先取消或等待完成。" {
-                    self.notice.clear();
-                }
-                if ok
-                    && !t.transfer.downloading()
-                    && let crate::files::send::Transfer::Finished { path, .. } = &t.transfer
-                    && (t.browser.path == *path
-                        || path.rsplit_once('/').is_some_and(|(parent, _)| {
-                            parent == t.browser.path.trim_end_matches('/')
-                        }))
-                    && !t.browser.busy()
-                    && t.browser.path_input == t.browser.path
-                    && let Some(profile) = t.file_identity().cloned()
+            for b in &t.transfer.live {
+                if let Transfer::Finished {
+                    path,
+                    download,
+                    attempted,
+                    ..
+                } = &b.state
                 {
-                    t.browser.load(
-                        &self.runtime,
-                        ctx.clone(),
-                        profile,
-                        Default::default(),
-                        t.browser.path.clone(),
-                    );
+                    if current == Some(id) {
+                        super::transfer::notify(ctx, &b.state, id);
+                    }
+                    if self.notice == "正在传输，请先取消或等待完成。" {
+                        self.notice.clear();
+                    }
+                    // A partial failure can also have written earlier files.
+                    if *attempted
+                        && !download
+                        && (t.browser.path == *path
+                            || path.rsplit_once('/').is_some_and(|(parent, _)| {
+                                parent == t.browser.path.trim_end_matches('/')
+                            }))
+                    {
+                        t.transfer.refresh = Some(t.browser.path.clone());
+                    }
                 }
+            }
+            let before = t.transfer.live.len();
+            let deferred = t.transfer.archive();
+            if deferred || (before != t.transfer.live.len() && !t.transfer.available()) {
+                ctx.request_repaint();
+            }
+            if t.transfer.available()
+                && !t.browser.busy()
+                && !ctx
+                    .input(|i| !i.raw.dropped_files.is_empty() || !i.raw.hovered_files.is_empty())
+                && let Some(path) = t.transfer.refresh.take()
+                && path == t.browser.path
+                && t.browser.path_input == path
+                && let Some(profile) = t.file_identity().cloned()
+            {
+                t.browser.load(
+                    &self.runtime,
+                    ctx.clone(),
+                    profile,
+                    Default::default(),
+                    path,
+                );
+                t.transfer.refreshing = t.browser.busy();
             }
             for preview in &mut t.previews {
                 if let Some(d) = preview.draft.as_mut()
@@ -517,6 +562,7 @@ impl Desktop {
             }
             let _ = t.metrics.poll();
             if t.browser.poll().is_some() {
+                t.transfer.refreshing = false;
                 t.hints.reset();
             }
             let status = t.status();
@@ -528,12 +574,17 @@ impl Desktop {
                 t.was_live = true;
             }
             if status != Status::Interactive {
-                if matches!(t.transfer, crate::files::send::Transfer::Sending { .. }) {
-                    if t.transfer.downloading() {
-                        self.notice = "下载中断".into();
-                    } else {
-                        self.notice = "上传中断，请核对远端文件和临时文件。".into();
-                    }
+                if current == Some(id) && !t.transfer.available() {
+                    super::feedback::session(
+                        ctx,
+                        id,
+                        super::feedback::Tone::Failure,
+                        if t.transfer.front().downloading() {
+                            "下载中断"
+                        } else {
+                            "上传中断，请核对远端文件和临时文件。"
+                        },
+                    );
                 }
                 if t.editor.busy() {
                     self.notice = "无法确认操作结果，请刷新目录核对。".into();
@@ -591,11 +642,11 @@ impl Desktop {
         ui.separator();
         let files = &mut t.browser;
         let editor = &mut t.editor;
-        let writable = files.read_error.is_none()
-            && !files.busy()
-            && !editor.busy()
-            && editor.draft.is_none()
-            && t.transfer.available();
+        let ready =
+            files.read_error.is_none() && !files.busy() && !editor.busy() && editor.draft.is_none();
+        let access = ready.then_some(&t.transfer);
+        let writable = ready && t.transfer.available();
+        let uploadable = ready && t.transfer.can_upload();
         let mut menu = remote::Choice::None;
         let mut target_parent = None;
         match files.resolved() {
@@ -625,7 +676,7 @@ impl Desktop {
             && self.shell.tabs.delete.is_none()
             && self.shell.tabs.pending.is_none()
             && !egui::Popup::is_any_open(ui.ctx())
-            && !files.busy()
+            && (!files.busy() || t.transfer.refreshing)
             && !files.path.is_empty()
             && files.read_error.is_none();
         let mut busy = files.busy() || editor.busy();
@@ -670,7 +721,8 @@ impl Desktop {
                         load = Some(path);
                     }
                     if upload
-                        && let Some(kind) = ui.add_enabled_ui(writable, remote::upload_button).inner
+                        && let Some(kind) =
+                            ui.add_enabled_ui(uploadable, remote::upload_button).inner
                     {
                         menu = remote::Choice::Upload(files.path.clone(), kind);
                     }
@@ -699,7 +751,7 @@ impl Desktop {
                     }
                     let more = remote::tool(ui, "directory-menu", "更多操作");
                     egui::Popup::menu(&more)
-                        .show(|ui| remote::menu(ui, &files.path, None, writable, &mut menu));
+                        .show(|ui| remote::menu(ui, &files.path, None, access, &mut menu));
                 })
             });
         }
@@ -899,7 +951,7 @@ impl Desktop {
                             let selected = files.selected.as_ref() == Some(&e.name);
                             let (r, more) = file_row(ui, e, permissions, selected);
                             if can_drop
-                                && !busy
+                                && (!busy || t.transfer.refreshing)
                                 && load.is_none()
                                 && dragging
                                 && e.directory
@@ -940,15 +992,18 @@ impl Desktop {
                                     } else {
                                         menu = remote::Choice::View(
                                             (*e).clone(),
-                                            crate::files::preview::log::default_edit(e, writable),
+                                            crate::files::preview::log::default_edit(
+                                                e,
+                                                access.is_some_and(|q| q.can_edit(&path())),
+                                            ),
                                         );
                                     }
                                 }
                                 egui::Popup::menu(&more).show(|ui| {
-                                    remote::menu(ui, &files.path, Some(e), writable, &mut menu);
+                                    remote::menu(ui, &files.path, Some(e), access, &mut menu);
                                 });
                                 r.context_menu(|ui| {
-                                    remote::menu(ui, &files.path, Some(e), writable, &mut menu);
+                                    remote::menu(ui, &files.path, Some(e), access, &mut menu);
                                 });
                             }
                         }
@@ -967,7 +1022,7 @@ impl Desktop {
                         egui::Sense::click(),
                     );
                     blank.context_menu(|ui| {
-                        remote::menu(ui, &files.path, None, writable, &mut menu);
+                        remote::menu(ui, &files.path, None, access, &mut menu);
                     });
                 }
             }
@@ -985,7 +1040,7 @@ impl Desktop {
                 );
                 bar.spacing_mut().interact_size.y = footer.height();
                 bar.spacing_mut().item_spacing.x = 3.;
-                super::transfer::status(&mut bar, &mut t.transfer, &mut t.transfers, false);
+                super::transfer::status(&mut bar, &mut t.transfer, false);
                 if files.read_error.is_none() {
                     bar.add_space(6.);
                     bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1021,7 +1076,7 @@ impl Desktop {
                         editor.draft = Some(draft);
                     }
                 }
-                remote::Choice::Upload(path, kind) if writable && load.is_none() => {
+                remote::Choice::Upload(path, kind) if uploadable && load.is_none() => {
                     editor.result = None;
                     files.error = t.transfer.choose(ui.ctx(), path, kind).err();
                 }
@@ -1077,19 +1132,24 @@ impl Desktop {
                     .collect::<Option<Vec<_>>>()
             });
             if let Some(paths) = paths {
-                if t.transfer.gather(ui.ctx(), drop_target, false, paths) {
-                    t.transfers.reveal_drop = true;
-                    self.notice.clear();
-                } else {
-                    super::feedback::post(
-                        ui.ctx(),
-                        super::feedback::Tone::Warning,
-                        "请先处理当前传输任务。",
-                    );
+                match t.transfer.gather(ui.ctx(), drop_target, false, paths) {
+                    Ok(()) => self.notice.clear(),
+                    Err(e) => super::feedback::post(ui.ctx(), super::feedback::Tone::Warning, e),
                 }
             } else if ui.input(|i| i.raw.dropped_files.iter().any(|d| d.path.is_none())) {
                 files.error = Some("无法读取本地文件信息，请检查路径和访问权限。");
             }
+        } else if over_files && ui.input(|i| !i.raw.dropped_files.is_empty()) {
+            super::feedback::session(
+                ui.ctx(),
+                session,
+                super::feedback::Tone::Warning,
+                if files.busy() || editor.busy() {
+                    "正在处理文件，请稍候。"
+                } else {
+                    "目标目录已变化，请刷新后重新拖入。"
+                },
+            );
         }
         if !busy
             && load.is_none()
@@ -1158,6 +1218,15 @@ impl Desktop {
             && self.shell.settings.is_none()
             && self.shell.tabs.delete.is_none()
             && self.shell.tabs.pending.is_none();
+        // Only hide this session's transfer popover during an external drag.
+        // The user needs the actual directory rows visible for the next drop.
+        if available
+            && pointer_for_drop(ui).is_some()
+            && let Some(popup) = self.terminals.get(&session).and_then(|t| t.transfer.popup)
+            && egui::Popup::is_id_open(ui.ctx(), popup)
+        {
+            egui::Popup::close_id(ui.ctx(), popup);
+        }
         let enabled = available && !egui::Popup::is_any_open(ui.ctx());
         if live
             && let Some(identity) = self
@@ -1177,21 +1246,15 @@ impl Desktop {
             let workspace = ui.available_rect_before_wrap().intersect(ui.clip_rect());
             let hover = enabled
                 && !terminal.editor.busy()
-                && terminal.transfer.available()
+                && terminal.transfer.can_upload()
                 && pointer_for_drop(ui).is_some_and(|pos| workspace.contains(pos));
             // Spring-open the file pane without changing the saved layout
             // on cancellation. A successful drop keeps its progress visible.
-            let accepted = terminal.transfers.reveal_drop;
+            let accepted = terminal.transfer.history.reveal_drop;
             let reveal = hover || accepted;
             // A previously visible monitor also lives behind the folded rail.
             // Do not let it push the target out from under a multi-file drop.
-            let spring = stored_fold
-                && (hover
-                    || (accepted
-                        && matches!(
-                            terminal.transfer,
-                            crate::files::send::Transfer::Gathering { .. }
-                        )));
+            let spring = stored_fold && (hover || (accepted && terminal.transfer.gathering()));
             if stored_fold && accepted && !spring {
                 ui.data_mut(|d| d.insert_temp(fold, false));
             }
@@ -1260,7 +1323,7 @@ impl Desktop {
                                     && !path.is_empty();
                                 ui.separator();
                                 ui.add_enabled_ui(
-                                    ready && !t.editor.busy() && t.transfer.available(),
+                                    ready && !t.editor.busy() && t.transfer.can_upload(),
                                     |ui| {
                                         if let Some(kind) = remote::upload_button(ui) {
                                             t.browser.error = t
@@ -1282,12 +1345,7 @@ impl Desktop {
                                     egui::Layout::bottom_up(egui::Align::Center),
                                     |ui| {
                                         ui.add_space(6.);
-                                        super::transfer::status(
-                                            ui,
-                                            &mut t.transfer,
-                                            &mut t.transfers,
-                                            true,
-                                        );
+                                        super::transfer::status(ui, &mut t.transfer, true);
                                     },
                                 );
                             }
@@ -1353,8 +1411,10 @@ impl Desktop {
                     });
                 ui.separator();
             }
-            if let Some(t) = self.terminals.get_mut(&session) {
-                super::transfer::conflict(ui.ctx(), &identity, &mut t.transfer);
+            if let Some(t) = self.terminals.get_mut(&session)
+                && let Some(b) = t.transfer.live.iter_mut().find(|b| b.state.waiting())
+            {
+                super::transfer::conflict(ui.ctx(), &identity, &mut b.state);
             }
         }
         if let Some(t) = self.terminals.get_mut(&session)
@@ -1619,8 +1679,8 @@ impl Desktop {
                             .collect::<Option<Vec<_>>>()
                     });
                     if let (None, Some(target), Some(paths)) = (error, target, paths) {
-                        if t.transfer.gather(ui.ctx(), target, true, paths) {
-                            t.transfers.reveal_drop = true;
+                        if let Err(e) = t.transfer.gather(ui.ctx(), target, true, paths) {
+                            super::feedback::post(ui.ctx(), super::feedback::Tone::Warning, e);
                         }
                     } else {
                         super::feedback::post(

@@ -23,6 +23,7 @@ pub(super) fn separator(ui: &Ui, rect: Rect) {
 pub(super) struct Grid<'a> {
     id: Option<egui::Id>,
     hits: &'a [usize],
+    overlay: Option<(egui::Id, Rect)>,
     current: Option<usize>,
     column: Option<usize>,
     filter: Option<usize>,
@@ -277,6 +278,10 @@ pub(super) fn find<'a>(
         id: Some(id),
         ..Default::default()
     };
+    // Keep the grid's search state while DDL owns the foreground and Ctrl+F.
+    if egui::Popup::is_id_open(ui.ctx(), id.with("definition")) {
+        return grid;
+    }
     let shortcuts = super::database::shortcuts(ui);
     let focus = shortcuts && crate::ui::shortcuts::Action::Find.take(ui.ctx());
     let key = id.with("find");
@@ -301,138 +306,137 @@ pub(super) fn find<'a>(
     let mut at = opened.unwrap_or(0);
     let mut close =
         shortcuts && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    // Reserve the strip so neither the header nor a first-row hit sits under it.
-    let width = (ui.available_width() - 28.).clamp(180., 460.);
+    // Opening find must not change the grid's viewport or move its footer.
+    let bounds = ui.available_rect_before_wrap();
+    let width = (bounds.width() - 28.).clamp(180., 460.);
     let mut step = None;
-    ui.push_id(key, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.;
-        ui.add_space(5.);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.;
-            ui.add_space((ui.available_width() - width - 18.).max(0.));
-            ui.allocate_ui_with_layout(
-                vec2(width + 10., 38.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    theme::find_panel(ui).show(ui, |ui| {
-                        ui.set_width(width);
-                        ui.spacing_mut().item_spacing = vec2(3., 4.);
-                        ui.spacing_mut().interact_size.y = 28.;
-                        let field_before = *field;
-                        let choose = |ui: &mut Ui, field: &mut Option<usize>| {
-                            let title = if *field == COLUMN_NAMES {
-                                l("查找列名")
-                            } else {
-                                field
-                                    .and_then(|j| v.columns.get(j))
-                                    .map_or(l("全部字段"), |c| c.0.as_str())
-                            };
-                            theme::combo("field")
-                                .width(if width < 390. { width } else { 112. })
-                                .truncate()
-                                .selected_text(title)
-                                .show_ui(ui, |ui| {
-                                    if !filtering {
-                                        crate::ui::theme::choice(ui, field, None, l("全部字段"));
-                                        if !statement_batch(v) {
-                                            theme::choice(ui, field, COLUMN_NAMES, l("查找列名"));
-                                        }
-                                        ui.separator();
-                                    }
-                                    for (j, col) in v.columns.iter().enumerate() {
-                                        if !filtering || !v.excluded[j] {
-                                            crate::ui::theme::choice(ui, field, Some(j), &col.0);
-                                        }
-                                    }
-                                });
-                        };
-                        if width < 390. {
-                            ui.horizontal(|ui| choose(ui, field));
-                        }
-                        ui.horizontal(|ui| {
-                            if width >= 390. {
-                                choose(ui, field);
+    let header = if statement_batch(v) { ROW } else { HEADER };
+    let height = if width < 390. { 74. } else { 40. };
+    let top = bounds.top() + header + 6.;
+    let bottom = (bounds.bottom() - height - 50.).max(top);
+    let dock = key.with("dock");
+    let below = ui.data(|d| d.get_temp::<bool>(dock).unwrap_or(false));
+    egui::Area::new(key.with("overlay"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(egui::pos2(
+            bounds.right() - 9.,
+            if below { bottom } else { top },
+        ))
+        .movable(false)
+        .show(ui.ctx(), |ui| {
+            theme::find_panel(ui, width, |ui| {
+                let field_before = *field;
+                let choose = |ui: &mut Ui, field: &mut Option<usize>| {
+                    let title = if *field == COLUMN_NAMES {
+                        l("查找列名")
+                    } else {
+                        field
+                            .and_then(|j| v.columns.get(j))
+                            .map_or(l("全部字段"), |c| c.0.as_str())
+                    };
+                    theme::combo("field")
+                        .width(if width < 390. { width } else { 112. })
+                        .truncate()
+                        .selected_text(title)
+                        .show_ui(ui, |ui| {
+                            if !filtering {
+                                crate::ui::theme::choice(ui, field, None, l("全部字段"));
+                                if !statement_batch(v) {
+                                    theme::choice(ui, field, COLUMN_NAMES, l("查找列名"));
+                                }
+                                ui.separator();
                             }
-                            let n = cache.indices().len();
-                            let count = if term.is_empty() || filtering {
-                                String::new()
-                            } else if n == 0 {
-                                "0".into()
-                            } else {
-                                format!("{}/{}", (at + 1).min(n), n)
-                            };
-                            let input = ui
-                                .allocate_ui_with_layout(
-                                    vec2(
-                                        (ui.available_width() - if filtering { 34. } else { 93. })
-                                            .max(108.),
-                                        28.,
-                                    ),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        super::controls::search_input(
-                                            ui,
-                                            key.with("text"),
-                                            term,
-                                            if filtering {
-                                                l("筛选本页")
-                                            } else {
-                                                l("搜索")
-                                            },
-                                            &count,
-                                            28.,
-                                            256,
-                                        )
-                                    },
-                                )
-                                .inner;
-                            if focus || field_before != *field {
-                                input.request_focus();
-                            }
-                            if shortcuts
-                                && input.lost_focus()
-                                && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                            {
-                                step = Some(ui.input(|i| i.modifiers.shift));
-                                input.request_focus();
-                            }
-                            if shortcuts && input.has_focus() {
-                                if crate::ui::shortcuts::Action::Previous.take(ui.ctx()) {
-                                    step = Some(true);
-                                } else if crate::ui::shortcuts::Action::Next.take(ui.ctx()) {
-                                    step = Some(false);
+                            for (j, col) in v.columns.iter().enumerate() {
+                                if !filtering || !v.excluded[j] {
+                                    crate::ui::theme::choice(ui, field, Some(j), &col.0);
                                 }
                             }
-                            if cache.update(term, *field, |out| locate(v, term, *field, out)) {
-                                at = 0;
-                                grid.seek = true;
-                            }
-                            let n = cache.indices().len();
-                            at = at.min(n.saturating_sub(1));
-                            if input.changed() || field_before != *field {
-                                ui.ctx().request_repaint();
-                            }
-                            if !filtering && let Some(back) = super::search_step(ui, n > 0) {
-                                step = Some(back);
-                                input.request_focus();
-                            }
-                            close |= super::icon_button(
-                                ui,
-                                "dismiss",
-                                l("关闭"),
-                                crate::ui::TOOL_BUTTON,
-                            )
-                            .clicked();
                         });
-                    });
-                },
-            );
+                };
+                if width < 390. {
+                    ui.horizontal(|ui| choose(ui, field));
+                }
+                ui.horizontal(|ui| {
+                    if width >= 390. {
+                        choose(ui, field);
+                    }
+                    let n = cache.indices().len();
+                    let count = if term.is_empty() || filtering {
+                        String::new()
+                    } else if n == 0 {
+                        "0".into()
+                    } else {
+                        format!("{}/{}", (at + 1).min(n), n)
+                    };
+                    let input = ui
+                        .allocate_ui_with_layout(
+                            vec2(
+                                (ui.available_width()
+                                    - if filtering {
+                                        theme::FIND_SLOT
+                                    } else {
+                                        theme::FIND_STEP_WIDTH
+                                    })
+                                .max(66.),
+                                28.,
+                            ),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                super::controls::search_input(
+                                    ui,
+                                    key.with("text"),
+                                    term,
+                                    if filtering {
+                                        l("筛选本页")
+                                    } else {
+                                        l("搜索")
+                                    },
+                                    &count,
+                                    28.,
+                                    256,
+                                )
+                            },
+                        )
+                        .inner;
+                    if focus || field_before != *field {
+                        input.request_focus();
+                    }
+                    if shortcuts
+                        && input.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        step = Some(ui.input(|i| i.modifiers.shift));
+                        input.request_focus();
+                    }
+                    if shortcuts && input.has_focus() {
+                        if crate::ui::shortcuts::Action::Previous.take(ui.ctx()) {
+                            step = Some(true);
+                        } else if crate::ui::shortcuts::Action::Next.take(ui.ctx()) {
+                            step = Some(false);
+                        }
+                    }
+                    if cache.update(term, *field, |out| locate(v, term, *field, out)) {
+                        at = 0;
+                        grid.seek = true;
+                    }
+                    let n = cache.indices().len();
+                    at = at.min(n.saturating_sub(1));
+                    if input.changed() || field_before != *field {
+                        ui.ctx().request_repaint();
+                    }
+                    if !filtering && let Some(back) = super::search_step(ui, n > 0) {
+                        step = Some(back);
+                        input.request_focus();
+                    }
+                    close |= crate::ui::close_button(ui).clicked();
+                });
+            });
         });
-        ui.add_space(5.);
-    });
     if close {
         ui.data_mut(|d| {
             d.remove::<usize>(key);
+            d.remove::<bool>(dock);
             d.remove::<bool>(column_key);
         });
         if filtering {
@@ -444,6 +448,13 @@ pub(super) fn find<'a>(
     }
     ui.data_mut(|d| d.insert_temp(column_key, filtering));
     grid.hits = cache.indices();
+    grid.overlay = Some((
+        dock,
+        egui::Rect::from_min_size(
+            egui::pos2(bounds.right() - width - 19., top),
+            vec2(width + 10., height),
+        ),
+    ));
     if filtering {
         grid.filter = field.filter(|&j| j < v.columns.len() && !term.is_empty());
         grid.seek |= focus;
@@ -672,19 +683,21 @@ pub(super) fn draw(
         scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.45).max(0.));
     }
     ui.spacing_mut().item_spacing.y = 0.;
+    // The scrolled origin is rounded to pixels. Adding the fractional
+    // offset back to it would make fixed rows and columns oscillate.
+    let fixed_origin = ui.available_rect_before_wrap().min;
     scroll
         .show_viewport(ui, |ui, viewport| {
             let p = theme::colors(ui);
             let (ink, muted, blue) = (p.ink, p.muted, p.blue);
             let origin = ui.next_widget_position();
             ui.set_min_size(vec2(width, header + showing.len() as f32 * ROW));
-            let clip = ui.clip_rect().intersect(Rect::from_min_max(
-                egui::pos2(ui.clip_rect().left(), origin.y + viewport.min.y),
-                egui::pos2(ui.clip_rect().right(), origin.y + viewport.max.y),
-            ));
+            let clip = ui
+                .clip_rect()
+                .intersect(Rect::from_min_size(fixed_origin, viewport.size()));
             let first = (viewport.min.y / ROW).floor() as usize;
             let last = (((viewport.max.y - header) / ROW).ceil() as usize).min(showing.len());
-            let head = origin.y + viewport.min.y;
+            let head = fixed_origin.y;
             let mut left = fixed.max(gutter_width);
             let mut first_col = pins;
             while first_col < widths.len() && left + widths[first_col] < viewport.min.x + fixed - 5.
@@ -693,14 +706,6 @@ pub(super) fn draw(
                 first_col += 1;
             }
             let selected_id = id.with(("selected-cell", v.index, offset));
-            let inspect_id = selected_id.with("inspecting");
-            let inspecting = ui.data(|d| d.get_temp::<(usize, usize)>(inspect_id));
-            if inspecting.is_some()
-                && ui.input(|s| s.key_pressed(egui::Key::Escape) || s.pointer.any_click())
-            {
-                ui.data_mut(|d| d.remove::<(usize, usize)>(inspect_id));
-                ui.ctx().request_repaint();
-            }
             let picked = ui.data(|d| d.get_temp::<(usize, usize)>(selected_id));
             let mut labels = super::cells::GridText::default();
             let plain_click = ui.input(|s| s.modifiers.is_none());
@@ -770,7 +775,11 @@ pub(super) fn draw(
                         grid.actions.is_none() && picked.is_some_and(|(r, _)| r == i),
                     );
                 }
-                let displacement = if pins > 0 { viewport.min.x } else { 0. };
+                let displacement = if pins > 0 {
+                    fixed_origin.x - origin.x
+                } else {
+                    0.
+                };
                 let gutter = rect
                     .with_max_x(rect.min.x + gutter_width)
                     .translate(vec2(displacement, 0.));
@@ -1058,6 +1067,13 @@ pub(super) fn draw(
                         let value = draft.unwrap_or(original);
                         let n = (i - 1) * widths.len() + j;
                         let selected = grid.current == Some(n);
+                        if selected
+                            && grid.seek
+                            && let Some((dock, top)) = grid.overlay
+                        {
+                            ui.data_mut(|d| d.insert_temp(dock, top.intersects(cell)));
+                            ui.ctx().request_repaint();
+                        }
                         let matched = selected || grid.hits.binary_search(&n).is_ok();
                         if matched {
                             ui.painter().rect_filled(
@@ -1111,11 +1127,11 @@ pub(super) fn draw(
                             if grid.writable
                                 && v.table.base
                                 && !v.excluded[j]
-                                && (i > v.rows.len() || !v.pk.is_empty())
+                                && (i > v.rows.len() || v.has_row_key(i - 1))
                             {
                                 grid.edit = Some((i - 1, j));
                             } else {
-                                ui.data_mut(|d| d.insert_temp(inspect_id, (i, j)));
+                                grid.detail = Some((i - 1, j));
                             }
                             grid.anchor = Some((surface, cell));
                         }
@@ -1141,12 +1157,11 @@ pub(super) fn draw(
                         } else {
                             labels.draw(ui, cell, original, color, right)
                         };
-                        if !removed && inspecting == Some((i, j)) && picked == inspecting {
+                        if !removed && picked == Some((i, j)) {
                             let more = super::sql_value::field_button(ui, cell, (i - 1, j));
                             if more.clicked() {
                                 grid.detail = Some((i - 1, j));
                                 grid.anchor = Some((surface, cell));
-                                ui.data_mut(|d| d.insert_temp(inspect_id, (i, j)));
                             }
                         } else {
                             super::cells::overflow(&action, clipped, value);

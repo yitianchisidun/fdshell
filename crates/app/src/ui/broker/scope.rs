@@ -176,7 +176,7 @@ impl History {
             } else {
                 self.deselect();
             }
-            self.reveal_latest = true;
+            self.reveal_latest = !self.position.stopped;
         }
     }
     pub(super) fn clear_visible(&mut self) {
@@ -293,7 +293,7 @@ impl Workspace {
     pub(super) fn focus_topic(&mut self, next: Topic) {
         if self.switch_draft(&next) {
             self.history.scope = next;
-            self.history.reveal_latest = true;
+            self.history.reveal_latest = !self.history.position.stopped;
             self.history.reconcile();
         }
     }

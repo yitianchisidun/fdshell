@@ -1,7 +1,7 @@
 //! Shared appearance for the main window, native viewports and overlays.
 mod clock;
 mod dialog;
-pub(crate) use dialog::{Dialog, dialog_heading, dialog_label};
+pub(crate) use dialog::{Dialog, dialog_heading, dialog_label, inspection_heading};
 pub(crate) mod color_well;
 pub(crate) mod reading;
 pub(crate) use clock::time_columns;
@@ -762,13 +762,26 @@ pub fn popup(ui: &Ui) -> egui::Frame {
     popup_frame(ui.style())
 }
 /// Find tools share one elevated surface. Keep the list or document underneath flat.
-pub(super) fn find_panel(ui: &Ui) -> egui::Frame {
-    popup(ui).inner_margin(5).shadow(egui::epaint::Shadow {
-        blur: 12,
-        offset: [0, 2],
-        color: Color32::from_black_alpha(if ui.visuals().dark_mode { 58 } else { 27 }),
-        spread: 0,
-    })
+// One input baseline, three equal trailing hit areas and the same inset
+// in anchored, floating and inline search panels.
+pub(super) const FIND_GAP: f32 = 4.;
+pub(super) const FIND_SLOT: f32 = ICON_BUTTON + FIND_GAP;
+pub(super) const FIND_STEP_WIDTH: f32 = 3. * FIND_SLOT;
+pub(super) fn find_panel(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)) {
+    popup(ui)
+        .inner_margin(5)
+        .shadow(egui::epaint::Shadow {
+            blur: 12,
+            offset: [0, 2],
+            color: Color32::from_black_alpha(if ui.visuals().dark_mode { 58 } else { 27 }),
+            spread: 0,
+        })
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(FIND_GAP, FIND_GAP);
+            ui.spacing_mut().interact_size.y = ICON_BUTTON;
+            contents(ui);
+        });
 }
 pub(crate) fn dialog(ctx: &Context, id: egui::Id) -> Dialog {
     Dialog {
@@ -960,6 +973,17 @@ pub fn choice<T: PartialEq>(
 
 /// Reserve a row before measuring text. Otherwise an early label is centred
 /// in the menu's shorter interaction slot even when a later control is taller.
+pub(crate) fn wrapped_controls(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), CONTROL),
+        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+        |ui| {
+            ui.spacing_mut().interact_size.y = ICON_BUTTON;
+            contents(ui);
+        },
+    );
+}
+
 pub(crate) fn control_row(ui: &mut Ui, contents: impl FnOnce(&mut Ui)) {
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), CONTROL),

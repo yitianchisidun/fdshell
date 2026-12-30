@@ -15,6 +15,7 @@ struct Notice {
     tone: Tone,
     label: &'static str,
     area: Option<Rect>,
+    session: Option<u64>,
 }
 fn key(ctx: &Context) -> Id {
     Id::new(("feedback", ctx.viewport_id()))
@@ -30,12 +31,25 @@ pub(crate) fn success(ctx: &Context, label: &'static str) {
     post(ctx, Tone::Success, label);
 }
 pub(crate) fn post(ctx: &Context, tone: Tone, label: &'static str) {
-    show(ctx, tone, label, None);
+    show(ctx, tone, label, None, None);
 }
 pub(super) fn centered(ctx: &Context, area: Rect, tone: Tone, label: &'static str) {
-    show(ctx, tone, label, Some(area));
+    show(ctx, tone, label, Some(area), None);
 }
-fn show(ctx: &Context, tone: Tone, label: &'static str, area: Option<Rect>) {
+pub(super) fn session(ctx: &Context, id: u64, tone: Tone, label: &'static str) {
+    show(ctx, tone, label, None, Some(id));
+}
+pub(super) fn retain_session(ctx: &Context, current: Option<u64>) {
+    let id = key(ctx);
+    ctx.data_mut(|d| {
+        if d.get_temp::<Notice>(id)
+            .is_some_and(|n| n.session.is_some() && n.session != current)
+        {
+            d.remove::<Notice>(id);
+        }
+    });
+}
+fn show(ctx: &Context, tone: Tone, label: &'static str, area: Option<Rect>, session: Option<u64>) {
     let id = key(ctx);
     let start = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
@@ -46,6 +60,7 @@ fn show(ctx: &Context, tone: Tone, label: &'static str, area: Option<Rect>) {
                 tone,
                 label,
                 area,
+                session,
             },
         )
     });

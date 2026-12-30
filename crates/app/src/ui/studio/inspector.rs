@@ -248,9 +248,26 @@ impl Desktop {
                     ui::inline_loading(ui);
                     return;
                 }
+                if !d.editable && d.error.is_none() {
+                    let reason = match d.entry.owner.and_then(|id| self.databases.get(&id)) {
+                        None => "查询结果为只读，请打开原表编辑。",
+                        Some(b) if b.target().protect => "已开启只读保护",
+                        Some(b) if b.preview.as_ref().is_some_and(|v| !v.table.base) => {
+                            "视图为只读，请打开原表编辑。"
+                        }
+                        Some(b)
+                            if b.preview
+                                .as_ref()
+                                .is_some_and(|v| v.excluded.get(d.entry.col) == Some(&true)) =>
+                        {
+                            "生成列或不支持的字段类型，无法直接编辑。"
+                        }
+                        _ => "无法唯一定位此行，请检查表的主键。",
+                    };
+                    ui.caption(l(reason));
+                }
                 if !d.editable && !text && !d.entry.partial && d.error.is_none() {
                     ui.horizontal(|ui| {
-                        ui.caption(l("只读"));
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(if d.null { "NULL" } else { &d.text })

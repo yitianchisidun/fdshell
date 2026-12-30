@@ -476,11 +476,23 @@ pub(super) fn readonly_mark(ui: &mut Ui) {
 }
 pub(super) const TOOL_BUTTON: egui::Vec2 = vec2(28., 28.);
 
+/// Format only on demand. The confirmation uses the original button's hit box.
+pub(super) fn copy_result(ui: &mut Ui, hint: &str, make: impl FnOnce() -> String) {
+    let hit = super::icon_button(ui, "copy", hint, TOOL_BUTTON);
+    if hit.clicked() {
+        ui.ctx().copy_text(make());
+        hit.show_tooltip_text(localize("已复制"));
+    }
+}
+
 pub(super) fn search_step(ui: &mut Ui, enabled: bool) -> Option<bool> {
+    search_arrows(ui, enabled, enabled)
+}
+pub(super) fn search_arrows(ui: &mut Ui, previous: bool, next: bool) -> Option<bool> {
     let mut step = None;
-    for (icon, label, back) in [
-        ("find-prev", "上一个", true),
-        ("find-next", "下一个", false),
+    for (icon, label, back, enabled) in [
+        ("find-prev", "上一个", true, previous),
+        ("find-next", "下一个", false, next),
     ] {
         if ui
             .add_enabled_ui(enabled, |ui| {

@@ -972,6 +972,15 @@ fn database_picker(
             let previous = ui.data(|data| data.get_temp::<String>(cursor_id));
             let cursor = db_cursor(&names, &p.database, previous.as_deref(), &term, direction);
             let highlighted = cursor.map(|i| names[i]);
+            // The checkmark tracks the saved selection. Only an explicit
+            // keyboard move should compete with the pointer for the highlight.
+            let navigating = direction != 0
+                || (previous.is_some() && ui.input(|i| i.pointer.delta() == egui::Vec2::ZERO));
+            if !navigating && previous.is_some() {
+                ui.data_mut(|data| data.remove::<String>(cursor_id));
+            }
+            let row_height = super::theme::CONTROL;
+            let stride = row_height + ui.spacing().item_spacing.y;
             if direction != 0
                 && let Some(value) = highlighted
             {
@@ -990,10 +999,16 @@ fn database_picker(
                 let current = name == p.database;
                 let slide = super::theme::Slide::menu(ui);
                 let (rect, mut hit) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), 28.),
+                    vec2(ui.available_width(), row_height),
                     egui::Sense::click_and_drag(),
                 );
-                super::theme::popup_option(ui, slide, &mut hit, current, highlighted == Some(name));
+                super::theme::popup_option(
+                    ui,
+                    slide,
+                    &mut hit,
+                    current,
+                    navigating && highlighted == Some(name),
+                );
                 hit.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::SelectableLabel,
@@ -1005,7 +1020,7 @@ fn database_picker(
                 let color = ui.visuals().text_color();
                 let clipped = super::cells::cell(
                     ui,
-                    rect.with_min_x(rect.left() + 20.),
+                    rect.with_min_x(rect.left() + 23.),
                     name,
                     false,
                     color,
@@ -1014,8 +1029,9 @@ fn database_picker(
                 super::cells::overflow(&hit, clipped, name);
                 hit.clicked()
             };
-            let height = (ui.ctx().content_rect().bottom() - rect.bottom() - 74.).clamp(56., 264.);
-            if names.len() as f32 * 31. <= height {
+            let height = (ui.ctx().content_rect().bottom() - rect.bottom() - 74.)
+                .clamp(row_height * 2., stride * 5. - ui.spacing().item_spacing.y);
+            if names.len() as f32 * stride - ui.spacing().item_spacing.y <= height {
                 for name in &names {
                     if row(ui, name) {
                         chosen = Some((*name).to_owned());
@@ -1027,18 +1043,21 @@ fn database_picker(
                     && let Some(index) = cursor
                 {
                     scroll = scroll.vertical_scroll_offset(
-                        (index as f32 * 31. - (height - 31.) * 0.5).max(0.),
+                        (index as f32 * stride - (height - row_height) * 0.5).max(0.),
                     );
                 }
-                scroll
-                    .auto_shrink([false, true])
-                    .show_rows(ui, 28., names.len(), |ui, range| {
+                scroll.auto_shrink([false, true]).show_rows(
+                    ui,
+                    row_height,
+                    names.len(),
+                    |ui, range| {
                         for i in range {
                             if row(ui, names[i]) {
                                 chosen = Some(names[i].to_owned());
                             }
                         }
-                    });
+                    },
+                );
             }
             if let Some(name) = chosen {
                 if name != p.database || !d.doc.matches(p) {

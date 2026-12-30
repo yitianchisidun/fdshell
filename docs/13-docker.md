@@ -95,3 +95,7 @@ MCP 的 `fdshell_docker_logs` 保留仅传容器完整 ID 时的原始输出。�
 `fdshell_docker_hub` 以字符串 `page` 指定上游页，从 `"1"` 开始。传入 `offset: "0"` 后，按本页返回的 `nextOffset` 继续读取，直到为空再改变页码并重置偏移。保持查询条件一致。标签前缀及官方筛选会在返回前复核，某页可能没有符合条件的结果。Count 指上游总数。分页期间仓库内容变化可能造成重复或遗漏，按仓库名和标签核对。部署后同时核对容器与镜像 ID，结果不确定时先查实际状态。
 
 [引擎接口](https://docs.docker.com/reference/api/engine/version/v1.51/) 和 [仓库标签分页](https://docs.docker.com/reference/api/hub/latest/operations/ListRepositoryTags/) 分别适用于本机引擎和公共仓库。公共搜索另用现有搜索端点，该端点不在公开接口目录内。
+
+## 复制日志上下文
+
+在日志时间线按容器名或日志内容搜索，可选择同一容器的前后各两行。复制按钮只复制筛选结果，保留时间、来源和行内容。没有时间戳的行显示「—」。

@@ -32,7 +32,9 @@ pub(super) fn commands(ui: &mut Ui, b: &mut Browser, p: &Profile, rt: &Runtime) 
     let can_delete = enabled
         && selected
         && writable
-        && (!v.pk.is_empty() || a.rows.first().is_some_and(|&r| r >= v.rows.len()));
+        && a.rows
+            .iter()
+            .all(|&r| r >= v.rows.len() || v.has_row_key(r));
     let restore = selected
         && b.editor
             .as_ref()

@@ -17,7 +17,7 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
     };
     let mut close = enabled && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     let mut step = None;
-    let bounds = ui.available_rect_before_wrap().shrink(8.);
+    let bounds = ui.available_rect_before_wrap().shrink(10.);
     let width = (bounds.width() - 14.).clamp(230., 360.);
     // The counter and navigation buttons change as we type. Their layout
     // must not determine the text editor's identity or keyboard focus.
@@ -37,14 +37,12 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
         .movable(false)
         .fade_in(false)
         .show(ui.ctx(), |ui| {
-            super::theme::find_panel(ui).show(ui, |ui| {
-                ui.set_width(width);
+            super::theme::find_panel(ui, width, |ui| {
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), 28.),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.spacing_mut().item_spacing.x = 3.;
                             let count = if f.query.is_empty() || f.suspended {
                                 String::new()
                             } else if f.hits.is_empty() {
@@ -53,7 +51,7 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
                                 format!("{}/{}", f.current + 1, f.hits.len())
                             };
                             ui.allocate_ui_with_layout(
-                                vec2(width - 93., 28.),
+                                vec2(width - super::theme::FIND_STEP_WIDTH, 28.),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
                                     let mut field = super::search_field(
@@ -95,9 +93,7 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
                                 step = Some(back);
                                 ui.memory_mut(|m| m.request_focus(id.with("query")));
                             }
-                            close |=
-                                super::icon_button(ui, "dismiss", l("关闭"), super::TOOL_BUTTON)
-                                    .clicked();
+                            close |= crate::ui::close_button(ui).clicked();
                         },
                     );
                 });

@@ -41,7 +41,15 @@ pub(crate) fn file_menu(entries: &[crate::files::Entry]) -> Result<(), &'static 
     let mut draw = |ui: &mut Ui| {
         for entry in entries {
             let (row, _) = ssh::file_row(ui, entry, true, false);
-            row.context_menu(|ui| remote::menu(ui, "/srv", Some(entry), true, &mut choice));
+            row.context_menu(|ui| {
+                remote::menu(
+                    ui,
+                    "/srv",
+                    Some(entry),
+                    Some(&crate::files::send::Queue::default()),
+                    &mut choice,
+                )
+            });
         }
     };
     let out = frame(&ctx, vec![], &mut draw);

@@ -253,7 +253,7 @@ impl Link {
                 data.excluded = excluded;
                 data.size = r.limit;
                 let w = Window::first(r.limit);
-                rows!(&mut tx, data, sql, w, !$pg, args, r.explain);
+                rows!(&mut tx, data, sql, w, $pg, !$pg, args, r.explain);
                 tx.rollback().await.map_err(|e| read_error(&e))?;
                 Ok(data)
             }};

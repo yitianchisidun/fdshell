@@ -40,45 +40,60 @@ pub(super) fn panel(
     let mut export = false;
     let comparing = r.view.is_some() || r.loading.is_some();
     ui.add_enabled_ui(!busy, |ui| {
-        ui.spacing_mut().item_spacing.y = 5.;
-        ui.horizontal_wrapped(|ui| {
-            if r.loading.is_some() {
-                ui.label(l("正在读取文件…"));
-                back = secondary(ui, l("取消"));
-            } else if let Some(view) = &mut r.view {
-                back = secondary(ui, l("返回编辑"));
-                let n = view.changes.len();
-                if n > 0 {
-                    ui.label(format!("{} / {n}", view.current + 1));
-                    for (id, label, step) in [
-                        ("find-prev", "上一处差异", n - 1),
-                        ("find-next", "下一处差异", 1),
-                    ] {
-                        if icon_button(ui, id, l(label), TOOL_BUTTON).clicked() {
-                            view.current = (view.current + step) % n;
-                            view.jump = true;
+        ui.spacing_mut().item_spacing.y = 0.;
+        let strip = super::bar(ui)
+            .inner_margin(egui::Margin::symmetric(12, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                theme::wrapped_controls(ui, |ui| {
+                    if r.loading.is_some() {
+                        ui.label(l("正在读取文件…"));
+                        back = secondary(ui, l("取消"));
+                    } else if let Some(view) = &mut r.view {
+                        back = secondary(ui, l("返回编辑"));
+                        let n = view.changes.len();
+                        if n > 0 {
+                            ui.label(format!("{} / {n}", view.current + 1));
+                            for (id, label, step) in [
+                                ("find-prev", "上一处差异", n - 1),
+                                ("find-next", "下一处差异", 1),
+                            ] {
+                                if icon_button(ui, id, l(label), TOOL_BUTTON).clicked() {
+                                    view.current = (view.current + step) % n;
+                                    view.jump = true;
+                                }
+                            }
+                        } else {
+                            ui.label(l("内容相同"));
                         }
+                        adopt = ui
+                            .add_enabled_ui(live && r.export.is_none(), |ui| {
+                                secondary(ui, l("更新比较基准"))
+                            })
+                            .inner;
+                    } else {
+                        let label = ui.strong(l("草稿已保留"));
+                        if let Some(reason) = r.reason {
+                            label.on_hover_text(l(reason));
+                        }
+                        fetch = ui
+                            .add_enabled_ui(live && d.wide.is_none(), |ui| {
+                                secondary(ui, l("查看差异"))
+                            })
+                            .inner;
                     }
-                } else {
-                    ui.label(l("内容相同"));
-                }
-                adopt = ui
-                    .add_enabled_ui(live && r.export.is_none(), |ui| {
-                        secondary(ui, l("更新比较基准"))
-                    })
-                    .inner;
-            } else {
-                ui.strong(l("草稿已保留"));
-                fetch = ui
-                    .add_enabled_ui(live && d.wide.is_none(), |ui| secondary(ui, l("查看差异")))
-                    .inner;
-            }
-            export = ui
-                .add_enabled_ui(r.export.is_none() && d.wide.is_none(), |ui| {
-                    secondary(ui, l("另存草稿"))
-                })
-                .inner;
-        });
+                    export = ui
+                        .add_enabled_ui(r.export.is_none() && d.wide.is_none(), |ui| {
+                            secondary(ui, l("另存草稿"))
+                        })
+                        .inner;
+                });
+            });
+        ui.painter().hline(
+            strip.response.rect.x_range(),
+            strip.response.rect.bottom() - 0.5,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
         if let Some(view) = &mut r.view {
             ui.caption(l("更新基准仅保留草稿，下次保存会替换比较中的远端版本。"));
             ui.separator();
@@ -202,6 +217,84 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
             }
         }
     });
+}
+
+#[test]
+fn save_failure_layout() -> crate::ui::ops_lab::TestResult {
+    use crate::files::text::compare::{Review, sample};
+    let rt = Runtime::new()?;
+    let p = Profile::new("ssh");
+    let browser = crate::files::Browser::default();
+    let text = "server {\n    listen 8889;\n    server_name localhost;\n}\n";
+    let root = std::env::var_os("FDSHELL_PICKER_PREVIEW").map(std::path::PathBuf::from);
+    for (theme, width) in [(egui::Theme::Light, 960.), (egui::Theme::Dark, 410.)] {
+        let ctx = crate::ui::ops_lab::scene();
+        ctx.set_theme(theme);
+        let mut d = Draft::new("server")?;
+        d.text = text.into();
+        let src = sample(text, "server")?.source_copy();
+        let mut v = Preview::new(src, true);
+        let reason = "远端内容已变化，未覆盖原文件。";
+        d.review = Some(Box::new(Review {
+            reason: Some(reason),
+            ..Default::default()
+        }));
+        d.notice = Some(Err(reason));
+        v.draft = Some(d);
+        v.result = Some(Ok(Page::new("server".into())));
+        let mut cap = root
+            .as_ref()
+            .map(|_| crate::ui::test_frame::Capture::new(&rt, &ctx))
+            .transpose()?;
+        for f in 0..5 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 320.),
+                    )),
+                    time: Some(f as f64 * 0.1),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::central_panel(&ctx.style()).inner_margin(0))
+                        .show(ctx, |ui| {
+                            contents(ui, &p, &mut v, &mut false, true, (&rt, &browser));
+                        });
+                    feedback::finish(ctx);
+                },
+            );
+            if f == 4 {
+                let pos = |s: &str| {
+                    out.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == l(s) => {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                };
+                let title = pos("草稿已保留").ok_or("draft")?;
+                let diff = pos("查看差异").ok_or("diff")?;
+                let export = pos("另存草稿").ok_or("export")?;
+                assert!(
+                    title.x > 35.
+                        && (title.y - diff.y).abs() < 2.
+                        && (diff.y - export.y).abs() < 2.,
+                    "{title:?} {diff:?} {export:?}"
+                );
+                assert!(export.x < width - 20.);
+            }
+            if let (Some(root), Some(cap)) = (&root, &mut cap) {
+                let path = root.join(format!("draft-{width}.png"));
+                cap.push(&ctx, &out, (f == 4).then_some(path.as_path()))?;
+            }
+        }
+        let d = v.draft.as_mut().ok_or("draft")?;
+        assert!(d.can_type() && d.dirty() && d.replace(0..6, "location"));
+        assert!(!d.save_intent(false));
+    }
+    Ok(())
 }
 
 #[test]

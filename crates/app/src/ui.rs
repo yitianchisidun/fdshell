@@ -381,7 +381,7 @@ impl eframe::App for Desktop {
             || self.shell.tabs.pending.is_some()
             || self.check.access.popup()
             || self
-                .selected
+                .ssh_session()
                 .and_then(|id| self.terminals.get(&id))
                 .is_some_and(|t| t.editor.draft.is_some() || t.transfer.waiting());
         if !modal_entry {
@@ -405,10 +405,6 @@ impl eframe::App for Desktop {
             && self.saving.is_none()
             && !self.committing
             && self.shell.tabs.pending.is_none();
-        let sending = self
-            .terminals
-            .values()
-            .any(|t| matches!(t.transfer, crate::files::send::Transfer::Sending { .. }));
         // Avoid persisting the transient restored size before Windows maximizes.
         if self.layout.maximized
             && ctx.cumulative_frame_nr() > 0
@@ -511,20 +507,12 @@ impl eframe::App for Desktop {
             if close || dialog.should_close() {
                 self.notice.clear();
             }
-        } else if (!self.notice.is_empty() && self.draft.is_none()) || sending && !is_ssh {
+        } else if !self.notice.is_empty() && self.draft.is_none() {
             egui::TopBottomPanel::bottom("status")
                 .exact_height(35.)
                 .show(ctx, |ui| {
                     ui.horizontal_centered(|ui| {
                         ui.add_space(13.);
-                        if sending
-                            || self.terminals.values().any(|t| {
-                                matches!(t.transfer, crate::files::send::Transfer::Finished { .. })
-                            })
-                        {
-                            self.upload_menu(ui);
-                            ui.separator();
-                        }
                         if self.saving.is_some() {
                             inline_loading(ui);
                         } else if self.draft.is_none() {
@@ -735,6 +723,7 @@ impl eframe::App for Desktop {
             self.approval_ui(ctx, client, session, p);
         }
         folders::draw_drag(ctx, &self.book);
+        feedback::retain_session(ctx, self.ssh_session());
         feedback::finish(ctx);
     }
 }

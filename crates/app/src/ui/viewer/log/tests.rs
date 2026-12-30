@@ -253,3 +253,120 @@ fn ssh_vm_log_windows() -> Check {
     eprintln!("SFTP 2.8 GiB: stale size, append, follow, truncate and symlink rejection verified");
     Ok(())
 }
+
+#[test]
+fn file_overlay_frames() -> Check {
+    let root = std::env::var_os("FDSHELL_PICKER_PREVIEW").map(std::path::PathBuf::from);
+    let rt = Runtime::new()?;
+    let p = Profile::new("ssh");
+    let browser = Browser::default();
+    let data = (0..75)
+        .map(|i| {
+            format!(
+                "2026-12-29 11:42:{:02}   INFO   worker-{i:02}   同步完成\n",
+                i % 60
+            )
+        })
+        .collect::<String>();
+    for (name, width, scheme) in [
+        ("light", 760., egui::Theme::Light),
+        ("dark", 410., egui::Theme::Dark),
+    ] {
+        let ctx = scene();
+        ctx.set_theme(scheme);
+        ui::theme::reduce_motion(&ctx, true);
+        let mut cap = root
+            .as_ref()
+            .map(|_| ui::test_frame::Capture::new(&rt, &ctx))
+            .transpose()?;
+        let mut entry = crate::files::preview::tests::sample(5_886_335);
+        entry.name = "service.log".into();
+        let mut v = Preview::new(Source::for_view("/tmp", &entry)?, false);
+        v.result = Some(Ok(crate::files::preview::Page::new(data.clone())));
+        let log = v.log.as_mut().ok_or("log mode")?;
+        log.start = v.source.size - data.len() as u64;
+        log.end = v.source.size;
+        let mut y = None;
+        for frame in 0..13 {
+            let search = &mut v.log.as_mut().ok_or("log mode")?.search;
+            if frame == 3 {
+                search.open = true;
+                search.focus = true;
+            }
+            if frame == 7 {
+                search.query = "同步".into();
+                search.populate(data.as_bytes())?;
+            }
+            let events = match frame {
+                10 => vec![egui::Event::Text("完成".into())],
+                11 => vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                }],
+                _ => vec![],
+            };
+            let output = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 430.),
+                    )),
+                    time: Some(frame as f64 * 0.1),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
+                        .show(ctx, |ui| {
+                            super::super::contents(
+                                ui,
+                                &p,
+                                &mut v,
+                                &mut false,
+                                true,
+                                (&rt, &browser),
+                            );
+                        });
+                },
+            );
+            if let (Some(root), Some(cap)) = (&root, &mut cap) {
+                let path = root.join(format!("whole-file-{name}-{frame}.png"));
+                cap.push(
+                    &ctx,
+                    &output,
+                    matches!(frame, 6 | 9).then_some(path.as_path()),
+                )?;
+            }
+            if matches!(frame, 2 | 6 | 9 | 12) {
+                let line = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text().contains("worker-00") => {
+                            Some(t.pos.y)
+                        }
+                        _ => None,
+                    })
+                    .ok_or("log line")?;
+                assert_eq!(
+                    *y.get_or_insert(line),
+                    line,
+                    "opening find must not shift the document"
+                );
+            }
+            if frame == 10 {
+                assert!(
+                    v.log
+                        .as_ref()
+                        .is_some_and(|s| s.search.until.is_none() && s.search.open)
+                );
+            }
+        }
+        assert!(!v.find.open && v.log.as_ref().is_some_and(|s| !s.search.open));
+    }
+    Ok(())
+}

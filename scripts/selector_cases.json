@@ -14,6 +14,16 @@
     ["approval",390,"只读|所有权限","segments"],
     ["approval-time",390,"15 分钟|1 小时|4 小时|8 小时","segments"]
   ],
+  "ui/broker/comparison.rs": [
+    ["field-comparison",500,"全部  26|已修改  12|已新增  8|已移除  6","segments"]
+  ],
+  "ui/broker/trend.rs": [
+    ["trend-inline",144,"分图|叠加","segments"],
+    ["trend-narrow",288,"分图|叠加","segments"]
+  ],
+  "ui/directory/memory.rs": [
+    ["sample-breakdown",324,"键名|前缀|类型","segments"]
+  ],
   "ui/broker/options.rs": [
     ["interval",332,"单次|1 s|5 s|30 s","preset"],
     ["content",164,"JSON|文本","segments"],

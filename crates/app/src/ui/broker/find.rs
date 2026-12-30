@@ -145,9 +145,7 @@ impl History {
             }
         }
         let w = ui.available_width().min(484.);
-        theme::find_panel(ui).show(ui, |ui| {
-            ui.set_width((w - 10.).max(1.));
-            ui.spacing_mut().item_spacing.x = 3.;
+        theme::find_panel(ui, (w - 10.).max(1.), |ui| {
             ui.horizontal(|ui| {
                 let n = find.hits.len;
                 let count = if find.query.is_empty() {
@@ -159,7 +157,10 @@ impl History {
                 };
                 let input = ui
                     .allocate_ui_with_layout(
-                        vec2((w - 105.).max(82.), 28.),
+                        vec2(
+                            (ui.available_width() - theme::FIND_STEP_WIDTH).max(82.),
+                            28.,
+                        ),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             controls::search_input(
@@ -182,7 +183,7 @@ impl History {
                     step = Some(back);
                     input.request_focus();
                 }
-                close |= icon_button(ui, "dismiss", l("关闭"), crate::ui::TOOL_BUTTON).clicked();
+                close |= crate::ui::close_button(ui).clicked();
                 if let Some(back) = step {
                     find.step(back);
                 }

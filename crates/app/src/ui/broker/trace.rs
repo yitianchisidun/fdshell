@@ -240,7 +240,7 @@ impl Trace {
             )
             .changed();
         });
-        ui.horizontal_wrapped(|ui| {
+        theme::wrapped_controls(ui, |ui| {
             changed |= ui
                 .allocate_ui(vec2(186., 28.), |ui| {
                     crate::ui::search_box(ui, &mut self.source, l("主题或队列"), "", 28.)

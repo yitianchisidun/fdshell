@@ -11,6 +11,7 @@ const MAX: usize = super::super::preview::INLINE_BYTES;
 
 #[derive(Default)]
 pub(crate) struct Review {
+    pub reason: Option<&'static str>,
     pub loading: Option<Task<Comparison>>,
     pub view: Option<Comparison>,
     pub export: Option<Task<bool>>,
@@ -172,7 +173,7 @@ impl Channel {
         }
         now.continuous = true;
         let (_, bytes) = now
-            .read_at(self, 0, super::super::preview::Access::Recheck)
+            .read_at(self, 0, super::super::preview::Access::View)
             .await?;
         self.verify(7, now.path.as_bytes(), &now.entry).await?;
         Ok((now, bytes))
@@ -205,7 +206,7 @@ impl Draft {
                 let (now, bytes) = tokio::time::timeout(Duration::from_secs(15), async {
                     let (mut c, back) = Checkout::acquire(lease, profile)
                         .await
-                        .map_err(|_| UNAVAILABLE)?;
+                        .map_err(connection_error)?;
                     let result = c.read_revision(&source).await?;
                     if let Some(back) = back {
                         let _ = back.send(c);

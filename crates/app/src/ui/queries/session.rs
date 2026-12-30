@@ -12,7 +12,7 @@ pub(super) fn recover(app: &mut Desktop, ctx: &egui::Context) {
     let mut close = false;
     let dialog = theme::dialog(ctx, egui::Id::new("sql-recovery")).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 72.).clamp(230., 510.));
-        theme::dialog_heading(ui, l("恢复 SQL 草稿"));
+        close = theme::inspection_heading(ui, l("恢复 SQL 草稿"));
         ui.caption(l("只恢复编辑文本，不自动连接或执行。"));
         egui::ScrollArea::vertical()
             .max_height((ctx.content_rect().height() - 210.).clamp(70., 360.))
@@ -41,7 +41,7 @@ pub(super) fn recover(app: &mut Desktop, ctx: &egui::Context) {
                     ui.separator();
                 }
             });
-        close = secondary(ui, l("关闭"));
+        close |= secondary(ui, l("关闭"));
     });
     if close || theme::cancel_edit(&dialog) {
         w.recovery.show = false;
@@ -208,7 +208,7 @@ pub(super) fn session(app: &mut Desktop, ui: &mut Ui, key: u64) {
     }
     let dialog = theme::dialog(ctx, ui.id().with(("sql-waits", key))).show(ctx, |ui| {
         ui.set_width((ctx.content_rect().width() - 64.).clamp(220., 480.));
-        theme::dialog_heading(ui, l("锁等待"));
+        close = theme::inspection_heading(ui, l("锁等待"));
         ui.label(&label);
         ui.caption(l("仅显示同账号的可见阻塞，时长和对象以服务端信息为准。"));
         ui.caption(l(if target.driver == "dm" {
@@ -253,7 +253,7 @@ pub(super) fn session(app: &mut Desktop, ui: &mut Ui, key: u64) {
             }
         }
         ui.horizontal(|ui| {
-            close = secondary(ui, l("关闭"));
+            close |= secondary(ui, l("关闭"));
             if d.session.waits.is_some() {
                 ui.spinner();
             } else if primary(ui, l("检查锁等待")) {

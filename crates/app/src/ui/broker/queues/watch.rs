@@ -310,6 +310,10 @@ impl Workspace {
             seq: self.history.seq,
             ..Default::default()
         };
+        // A fetch can replace the entire snapshot. Retain the user's scroll
+        // choice, never an anchor from a different topic or partition.
+        next.position.stopped = self.history.position.stopped;
+        next.trend.preferences = std::mem::take(&mut self.history.trend.preferences);
         next.analysis.removed =
             self.history.analysis.pin.is_some() || self.history.analysis.removed;
         if keep_search {
@@ -606,4 +610,17 @@ mod tests {
         assert_eq!(w.recent.len(), 20);
         assert_eq!(w.recent[0], "25");
     }
+}
+
+#[test]
+fn replacing_queue_rows_keeps_the_manual_follow_preference() {
+    let mut w = Workspace::default();
+    w.history.position.stopped = true;
+    w.replace_history(true);
+    assert!(w.history.position.stopped);
+    w.reset_feed();
+    assert!(w.history.position.stopped);
+    w.history.position.stopped = false;
+    w.replace_history(true);
+    assert!(!w.history.position.detached());
 }

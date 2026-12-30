@@ -8,17 +8,7 @@ pub(crate) struct Definition {
 }
 impl From<String> for Definition {
     fn from(sql: String) -> Self {
-        // Small previews use one selectable label. Index longer definitions once.
-        let mut offsets = Vec::new();
-        if sql.len() > 16 * 1024 {
-            offsets.push(0);
-            offsets.extend(
-                sql.match_indices('\n')
-                    .map(|(n, _)| n + 1)
-                    .filter(|&n| n < sql.len()),
-            );
-            offsets.push(sql.len());
-        }
+        let offsets = super::super::definition_lines(&sql);
         Self { sql, offsets }
     }
 }
@@ -164,6 +154,9 @@ impl Delete {
             .collect::<Vec<_>>();
         let mut values = Vec::with_capacity(rows.len());
         for &i in rows {
+            if !v.has_row_key(i) {
+                return Err(INVALID);
+            }
             let row = v.rows.get(i).ok_or(CONFLICT)?;
             values.push(
                 indices
@@ -204,7 +197,7 @@ impl Delete {
                 let n = params.len();
                 let test = match (pg, pk) {
                     (true, true) => format!("{id}=(${n}::text)::{ty}"),
-                    (false, true) => format!("{id}=CAST(? AS DECIMAL(20,0))"),
+                    (false, true) => format!("{id}={}", crate::catalog::paging::key_param(ty)),
                     (true, false) => format!(
                         "LEFT({id}::text,{}) COLLATE \"C\"=${n}::text",
                         if partial { 256 } else { 257 }

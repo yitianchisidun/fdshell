@@ -9,6 +9,7 @@ const CONTEXT: u64 = 256;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Hit {
     pub at: u64,
+    pub column: usize,
     lo: u64,
     hi: u64,
     digest: [u8; 32],
@@ -20,6 +21,7 @@ impl Hit {
         let bytes = sample(raw, lo, hi)?;
         Ok(Self {
             at,
+            column: 0,
             lo,
             hi,
             digest: Sha256::digest(bytes).into(),
@@ -50,6 +52,8 @@ fn sample(raw: &Window, lo: u64, hi: u64) -> Result<&[u8]> {
 #[derive(Default)]
 pub(crate) struct Search {
     pub open: bool,
+    pub focus: bool,
+    pub expanded: bool,
     pub query: String,
     pub until: Option<u64>,
     pub previous: bool,
@@ -63,6 +67,16 @@ pub(crate) struct Results {
     pub hits: Vec<(Hit, String, String)>,
     pub start: u64,
     pub limited: bool,
+}
+
+impl Results {
+    pub(crate) fn snippets(&self) -> String {
+        self.hits
+            .iter()
+            .map(|(hit, line, _)| format!("{} B  {line}", hit.at))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 fn collect(
@@ -81,7 +95,7 @@ fn collect(
     let bytes = sample(raw, range.start, end)?;
     for i in memchr::memmem::rfind_iter(bytes, needle) {
         let at = range.start + i as u64;
-        let hit = Hit::new(raw, at, length, size)?;
+        let mut hit = Hit::new(raw, at, length, size)?;
         let block = sample(raw, hit.lo, hit.hi)?;
         let split = (at - hit.lo) as usize;
         let prefix = &block[..split];
@@ -96,6 +110,7 @@ fn collect(
                 .position(|b| *b == b'\n')
                 .unwrap_or(suffix.len());
         let line = text(&block[lo..hi], hi - lo, false).0;
+        hit.column = text(&block[lo..split], split - lo, false).0.len();
         let from = prefix
             .iter()
             .enumerate()
@@ -128,8 +143,22 @@ pub(super) fn unchanged(current: &Entry, prev: &Entry) -> bool {
         && (current.size != prev.size || current.modified == prev.modified)
 }
 impl Search {
+    #[cfg(test)]
+    pub(crate) fn populate(&mut self, data: &[u8]) -> Result<()> {
+        let size = data.len() as u64;
+        let raw = Window {
+            entry: crate::files::preview::tests::sample(size),
+            range: 0..size,
+            bytes: data.to_vec(),
+        };
+        self.until = Some(size);
+        self.expanded = true;
+        let mut results = self.results.lock().map_err(|_| CHANGED)?;
+        collect(&raw, 0..size, size, self.query.as_bytes(), &mut results)
+    }
     pub fn reset(&mut self) {
         self.job = None;
+        self.expanded = false;
         self.until = None;
         self.previous = false;
         self.selected = None;
@@ -252,6 +281,12 @@ mod tests {
         assert_eq!(
             r.hits.iter().map(|p| p.0.at).collect::<Vec<_>>(),
             [20, 11, 0]
+        );
+        assert_eq!(r.hits[0].0.column, 9);
+        assert_eq!(r.hits[1].0.column, 0);
+        assert!(
+            r.snippets()
+                .starts_with("20 B  雪人abc雪人\n11 B  雪人abc雪人")
         );
         let mut r = Results::default();
         let data = raw(&[b'x'; 1024]);

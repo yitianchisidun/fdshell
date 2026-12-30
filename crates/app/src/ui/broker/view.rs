@@ -440,7 +440,7 @@ impl Workspace {
                         .clicked()
                     {
                         h.paused = (!frozen).then_some(h.seq);
-                        h.reveal_latest = frozen;
+                        h.reveal_latest = frozen && !h.position.detached() && h.selected.is_none();
                     }
                     if h.scope != Topic::All
                         && theme::compact_option(
@@ -797,32 +797,45 @@ impl History {
         returned
     }
 
+    // Keep a stable slot for following. This only moves the viewport; freezing
+    // the MQTT feed and starting/stopping a queue listener are independent.
     pub(super) fn search_bar(&mut self, ui: &mut Ui, width: f32) {
-        // Use the end of the search slot so the other toolbar buttons keep
-        // their positions and widget IDs as the reader leaves the tail.
-        let width = width.clamp(116., 340.);
+        let follow = l("跟随");
+        let button = crate::ui::controls::action_width(ui, follow, Role::Secondary).max(46.);
+        let gap = ui.spacing().item_spacing.x;
+        let width = width.clamp(116., 340. + button + gap);
         ui.allocate_ui_with_layout(
             vec2(width, theme::CONTROL),
             Layout::left_to_right(Align::Center),
             |ui| {
-                let jump = self.position.detached();
-                let field = if jump {
-                    width - crate::ui::TOOL_BUTTON.x - ui.spacing().item_spacing.x
+                ui.allocate_ui(
+                    vec2((width - button - gap).max(52.), theme::CONTROL),
+                    |ui| {
+                        if search_box(ui, &mut self.search, l("搜索消息"), "", theme::CONTROL)
+                            .changed()
+                            && self.mode == 4
+                            && self.current().is_some_and(|r| self.visible(r))
+                        {
+                            self.update_diff();
+                        }
+                    },
+                );
+                let active = !self.position.detached() && self.selected.is_none();
+                let tip = if active {
+                    "暂停自动滚动，继续接收消息"
                 } else {
-                    width
+                    "回到列表末尾并跟随新消息"
                 };
-                ui.allocate_ui(vec2(field, theme::CONTROL), |ui| {
-                    if search_box(ui, &mut self.search, l("搜索消息"), "", theme::CONTROL).changed()
-                        && self.mode == 4
-                        && let Some(r) = self.current()
-                        && self.visible(r)
-                    {
-                        self.rendered = self.compare(r);
+                if theme::compact_option(ui, active, follow, Some([button, 28.]), false)
+                    .on_hover_text(l(tip))
+                    .clicked()
+                {
+                    self.position.stopped = active;
+                    if !active {
+                        self.deselect();
+                        self.locate = None;
+                        self.reveal_latest = true;
                     }
-                });
-                if jump && icon(ui, "find-next", "跳到列表末尾") {
-                    self.deselect();
-                    self.reveal_latest = true;
                     ui.ctx().request_repaint();
                 }
             },
@@ -1037,6 +1050,16 @@ impl History {
             .show(ui, |ui| {
                 if mode == 5 {
                     self.chart(ui, (height - 46.).max(40.));
+                    return;
+                }
+                if self.mode == 4
+                    && let Some(table) = self.diff.as_mut()
+                {
+                    if let Some(path) = table.show(ui, (height - 46.).max(146.)) {
+                        self.focus_field(seq, path);
+                        self.select(seq, 5);
+                        ui.ctx().request_repaint();
+                    }
                     return;
                 }
                 let mut text = if self.mode == 4 {

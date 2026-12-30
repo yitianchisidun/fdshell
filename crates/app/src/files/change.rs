@@ -10,10 +10,10 @@ use tokio::{runtime::Runtime, time::timeout};
 
 const REFUSED: &str = "服务器拒绝操作。请检查权限、目录内容或服务器支持。";
 const UNKNOWN: &str = "无法确认操作结果，请刷新目录核对。";
-const STALE: &str = "文件或目录已变化，请刷新后重新选择。";
+pub(super) const STALE: &str = "文件或目录已变化，请刷新后重新选择。";
 const INVALID_NAME: &str = "名称无效或已存在";
 const UNSUPPORTED: &str = "仅支持普通文件和目录，不能修改特殊权限位。";
-const CHECK: &str = "无法复核目标属性，请刷新目录。";
+pub(super) const CHECK: &str = "无法复核目标属性，请刷新目录。";
 pub(crate) const INVALID_MODE: &str = "请输入 3 位八进制数字（0–7）。";
 const REVIEW: &str = "请再次确认此操作。";
 
@@ -159,11 +159,14 @@ impl Channel {
         let reply = self.meta_packet(kind, arg, &[]).await?;
         Self::verify_entry(&reply, expected)
     }
-    pub(super) fn verify_entry(reply: &[u8], expected: &Entry) -> Result<()> {
-        if reply[0] != 105 {
+    pub(super) fn target_entry(reply: &[u8], name: &str) -> Result<Entry> {
+        if reply.first() != Some(&105) {
             return Err(CHECK);
         }
-        if Frame(&reply[5..]).attributes(&expected.name)? != *expected {
+        Frame(reply.get(5..).ok_or(CHECK)?).attributes(name)
+    }
+    pub(super) fn verify_entry(reply: &[u8], expected: &Entry) -> Result<()> {
+        if Self::target_entry(reply, &expected.name)? != *expected {
             return Err(STALE);
         }
         Ok(())

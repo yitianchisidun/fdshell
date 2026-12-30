@@ -128,7 +128,9 @@ impl Browser {
 
 fn single_key(v: &Preview) -> Option<(String, String)> {
     let [col] = v.pk.as_slice() else { return None };
-    v.columns.get(*col).cloned()
+    let key = v.columns.get(*col)?;
+    // Sparse rank samples must not retain arbitrary user text or truncated keys.
+    (!super::paging::text_key(&key.1)).then(|| key.clone())
 }
 
 // Snapshot all ranks in one transaction. Bound the number of round trips even

@@ -170,19 +170,14 @@ impl Logs {
         let rows = self.matches.indices();
         ui.horizontal(|ui| {
             ui.caption(format!("{} / {}", rows.len(), count));
-            if ui
-                .add_enabled_ui(!rows.is_empty(), |ui| {
-                    icon_button(ui, "copy", l("复制筛选结果"), vec2(24., 24.)).clicked()
-                })
-                .inner
-            {
-                ui.ctx().copy_text(
+            ui.add_enabled_ui(!rows.is_empty(), |ui| {
+                crate::ui::controls::copy_result(ui, l("复制筛选结果"), || {
                     rows.iter()
                         .map(|&i| &text[self.lines[i].0.clone()])
                         .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-            }
+                        .join("\n")
+                });
+            });
         });
         if rows.is_empty() {
             ui.caption(l("暂无数据"));

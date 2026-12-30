@@ -230,3 +230,107 @@ fn header_popup_geometry() -> TestResult {
     Language::System.activate();
     Ok(())
 }
+
+#[test]
+fn fractional_scroll_and_find_keep_headers_and_layout_fixed() -> TestResult {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let ctx = scene();
+        ctx.set_pixels_per_point(scale);
+        let v = Preview::fixture();
+        let id = egui::Id::new("scroll-find");
+        let inner = id.with(&v.columns);
+        ctx.data_mut(|d| d.insert_temp(inner.with("freeze"), 1usize));
+        let rows: Vec<_> = (0..v.rows.len()).collect();
+        let (mut term, mut field, mut cache) = (String::new(), None, Default::default());
+        let mut anchor = None;
+        for frame in 0..12 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(780., 430.))),
+                ..Default::default()
+            };
+            if frame == 4 {
+                input.events.push(Event::Key {
+                    key: egui::Key::F,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                });
+            }
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let before = ui.available_rect_before_wrap();
+                    let mut grid = find(ui, id, &v, &mut term, &mut field, &mut cache);
+                    assert_eq!(ui.available_rect_before_wrap(), before);
+                    let delta = frame as f32 * 0.17;
+                    let scroll =
+                        egui::ScrollArea::both().scroll_offset(vec2(170. + delta, 60. + delta));
+                    draw(ui, scroll, &v, &rows, 0, &mut grid);
+                });
+            });
+            let fixed = text_rect(&out, "field_0").ok_or("pinned header")?;
+            if frame > 0 {
+                assert_eq!(*anchor.get_or_insert(fixed), fixed);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn double_click_cell_opens_editor_or_readonly_details() -> TestResult {
+    for (writable, pk, edit) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let ctx = scene();
+        let mut v = Preview::fixture();
+        if !pk {
+            v.pk.clear();
+        }
+        v.rows[0][1] = "abc0123".into();
+        let rows: Vec<_> = (0..v.rows.len()).collect();
+        let mut pos = egui::Pos2::ZERO;
+        let mut activated = false;
+        for frame in 0..8 {
+            let mut input = egui::RawInput {
+                time: Some(frame as f64 * 0.05),
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(770., 432.))),
+                ..Default::default()
+            };
+            if frame == 2 {
+                input.events.push(Event::PointerMoved(pos));
+            } else if (3..=6).contains(&frame) {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: frame % 2 == 1,
+                    modifiers: Default::default(),
+                });
+            }
+            let output = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let mut grid = Grid {
+                        id: Some(ui.id()),
+                        writable,
+                        ..Default::default()
+                    };
+                    draw(ui, egui::ScrollArea::both(), &v, &rows, 0, &mut grid);
+                    if grid.edit.is_some() || grid.detail.is_some() {
+                        assert_eq!(grid.edit, edit.then_some((0, 1)));
+                        assert_eq!(grid.detail, (!edit).then_some((0, 1)));
+                        activated = true;
+                    }
+                });
+            });
+            if frame == 1 {
+                pos = text_rect(&output, "abc0123")
+                    .ok_or("missing first row")?
+                    .center();
+            }
+        }
+        assert!(activated, "writable={writable} pk={pk}");
+    }
+    Ok(())
+}

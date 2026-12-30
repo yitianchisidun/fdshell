@@ -128,6 +128,7 @@ fn ssh_vm_real() -> Result<(), Box<dyn std::error::Error>> {
     };
     d.runtime
         .block_on(crate::mcp::operation::ssh_lab::exercise(p.clone(), stats))?;
+    transfers(&mut d, &ctx, &p, images.as_deref(), capture.as_mut())?;
     d.runtime.block_on(crate::files::change::vm_files(p))?;
     let t = &d.terminals[&44];
     for cols in [86, 66, 85, 74] {
@@ -145,5 +146,152 @@ fn ssh_vm_real() -> Result<(), Box<dyn std::error::Error>> {
     }
     eprintln!("SSH VM: one login banner in screen and presentation after four resizes");
     assert!(d.terminals[&44].send(b"exit\r".to_vec()));
+    Ok(())
+}
+
+fn transfers(
+    d: &mut Desktop,
+    ctx: &egui::Context,
+    p: &Profile,
+    images: Option<&std::path::Path>,
+    mut cap: Option<&mut crate::ui::test_frame::Capture>,
+) -> crate::ui::ops_lab::TestResult {
+    use crate::files::send::Transfer;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+    let root =
+        std::env::temp_dir().join(format!("queue-{}", getrandom::u64().map_err(|_| "random")?));
+    fs::create_dir(&root)?;
+    let file = root.join("map-layer.txt");
+    let folder = root.join("map-tiles");
+    let child = folder.join("one.txt");
+    let empty = folder.join("empty");
+    fs::create_dir(&folder)?;
+    fs::create_dir(&empty)?;
+    fs::write(&child, "test")?;
+    fs::write(&file, vec![b'x'; 1_048_583])?;
+    let base = "/home/fixture";
+    let id = p.id;
+    assert_eq!(d.terminals[&id].browser.path, base);
+    let enqueue = |d: &mut Desktop, path: std::path::PathBuf| -> crate::ui::ops_lab::TestResult {
+        let q = &mut d.terminals.get_mut(&id).ok_or("session")?.transfer;
+        q.gather(ctx, base.into(), false, vec![path])?;
+        if let Transfer::Gathering { until, .. } =
+            &mut q.live.back_mut().ok_or("missing batch")?.state
+        {
+            *until = Instant::now();
+        }
+        Ok(())
+    };
+    enqueue(d, file.clone())?;
+    d.poll_terminals(ctx);
+    enqueue(d, folder.clone())?;
+    d.poll_terminals(ctx);
+    let start = Instant::now();
+    let mut overlap = false;
+    let mut frames = 0;
+    loop {
+        d.poll_terminals(ctx);
+        let t = &d.terminals[&id];
+        assert!(!t.transfer.waiting());
+        if t.transfer.live.len() == 2
+            && t.transfer
+                .live
+                .iter()
+                .all(|b| matches!(b.state, Transfer::Sending { .. }))
+        {
+            assert!(!t.transfer.can_edit("/home/fixture/map-layer.txt"));
+            assert!(!t.transfer.can_edit("/home/fixture/map-tiles/one.txt"));
+            assert!(t.transfer.can_edit("/home/fixture/map-tiles.conf"));
+            overlap = true;
+        }
+        if t.transfer.available() && !t.browser.busy() {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "SFTP queue stalled"
+        );
+        if overlap && frames < 10 {
+            let out = crate::ui::ops_lab::frame(ctx, vec![], |ui| d.ssh_workspace(ui, p.clone()));
+            if let Some(c) = cap.as_mut() {
+                let path = images
+                    .filter(|_| frames == 9)
+                    .map(|dir| dir.join("sftp-queue.png"));
+                c.push(ctx, &out, path.as_deref())?;
+            }
+            frames += 1;
+        }
+        if frames == 10 {
+            d.shell.audit = true;
+        }
+        std::thread::sleep(Duration::from_millis(6));
+    }
+    d.shell.audit = false;
+    d.poll_terminals(ctx);
+    let t = &d.terminals[&id];
+    assert!(overlap);
+    assert_eq!(t.transfer.history.rows.len(), 2);
+    for r in &t.transfer.history.rows {
+        assert_eq!(r.result, Ok(()));
+        assert_eq!(r.tick.bytes, if r.directory { 4 } else { 1_048_583 });
+        assert_eq!(r.tick.done, if r.directory { 3 } else { 1 });
+        assert!(
+            t.browser
+                .entries
+                .iter()
+                .any(|e| e.name == r.name && e.directory == r.directory)
+        );
+    }
+    // The editor can open after a drop while its local scan is in flight.
+    use crate::files::preview::{Preview, Source};
+    let entry = t
+        .browser
+        .entries
+        .iter()
+        .find(|e| e.name == "map-layer.txt")
+        .ok_or("file")?;
+    let source = Source::new(base, entry)?;
+    enqueue(d, file.clone())?;
+    let t = d.terminals.get_mut(&id).ok_or("session")?;
+    t.previews.push(Preview::new(source, true));
+    let start = Instant::now();
+    loop {
+        d.poll_terminals(ctx);
+        let q = &d.terminals[&id].transfer;
+        assert!(!q.waiting());
+        if q.available() {
+            assert_eq!(q.history.rows[0].result, Err("请先关闭对应的文件窗口。"));
+            assert!(matches!(
+                q.last,
+                Transfer::Finished {
+                    attempted: false,
+                    ..
+                }
+            ));
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(6));
+    }
+    let preview = d
+        .terminals
+        .get_mut(&id)
+        .ok_or("session")?
+        .previews
+        .pop()
+        .ok_or("missing editor")?;
+    assert!(preview.edit && preview.source.path == "/home/fixture/map-layer.txt");
+    eprintln!("SSH VM: unrelated path editable, upload blocked before replacing an open editor");
+    fs::remove_file(file)?;
+    fs::remove_file(child)?;
+    fs::remove_dir(empty)?;
+    fs::remove_dir(folder)?;
+    fs::remove_dir(root)?;
+    eprintln!(
+        "SSH VM: separate drops overlapped, file + directory with nested file and empty folder checked after refresh"
+    );
     Ok(())
 }

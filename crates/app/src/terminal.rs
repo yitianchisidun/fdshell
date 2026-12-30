@@ -74,8 +74,7 @@ pub(crate) struct Terminal {
     state: watch::Receiver<Status>,
     container_session: bool,
     task: tokio::task::JoinHandle<()>,
-    pub transfer: crate::files::send::Transfer,
-    pub transfers: crate::files::send::History,
+    pub transfer: crate::files::send::Queue,
     pub previews: Vec<crate::files::preview::Preview>,
     pub editor: crate::files::change::Editor,
     pub browser: crate::files::Browser,
@@ -211,7 +210,6 @@ impl Terminal {
             container_session,
             task,
             transfer: Default::default(),
-            transfers: Default::default(),
             editor: Default::default(),
             previews: Vec::new(),
             browser: Default::default(),
@@ -236,9 +234,7 @@ impl Terminal {
     }
     pub fn forget_identity(&mut self) {
         self.view = Default::default();
-        self.transfer.cancel_transfer();
         self.transfer = Default::default();
-        self.transfers = Default::default();
         self.editor = Default::default();
         self.previews.retain(|v| v.protected());
         self.browser = Default::default();

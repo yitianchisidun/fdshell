@@ -315,10 +315,10 @@ fn folded_file_drop_preserves_the_destination_across_frames()
         assert!(frame(false, false, Some("b.txt")));
         let t = &s.desktop.terminals[&id];
         assert!(
-            matches!(&t.transfer,Transfer::Gathering{path,paths,shell:false,..} if path=="/upload" && paths.len()==2),
+            matches!(t.transfer.front(),Transfer::Gathering{path,paths,shell:false,..} if path=="/upload" && paths.len()==2),
             "drop width {width}"
         );
-        assert!(t.transfers.reveal_drop);
+        assert!(t.transfer.history.reveal_drop);
     }
     Ok(())
 }
@@ -478,5 +478,67 @@ fn first_use_requires_an_explicit_host_choice() -> Result<(), Box<dyn std::error
         click(&ctx, l(button), &mut paint)?;
         assert_eq!(answer.get(), wanted);
     }
+    Ok(())
+}
+
+#[test]
+fn repeat_drop_dismisses_only_the_transfer_popup_and_hides_when_switching()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::files::send::Transfer;
+    let mut s = Session::closed(false)?;
+    let id = s.profile.id;
+    let t = s.desktop.terminals.get_mut(&id).ok_or("session")?;
+    t.simulate_interactive(s.profile.clone());
+    t.browser.path = "/upload".into();
+    t.browser.path_input = "/upload".into();
+    t.metrics.visible = Some(false);
+    let frame = |s: &mut Session, path: Option<&str>| {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1050., 650.),
+            )),
+            events: vec![Event::PointerMoved(pos2(990., 310.))],
+            ..Default::default()
+        };
+        if let Some(path) = path {
+            input.dropped_files.push(egui::DroppedFile {
+                path: Some(path.into()),
+                ..Default::default()
+            });
+        }
+        let _ = s.ctx.run(input, |ctx| {
+            egui::CentralPanel::default()
+                .show(ctx, |ui| s.desktop.ssh_workspace(ui, s.profile.clone()));
+        });
+    };
+    frame(&mut s, Some("first.bin"));
+    let expire = |s: &mut Session| -> Result<(), Box<dyn std::error::Error>> {
+        let t = s.desktop.terminals.get_mut(&id).ok_or("session")?;
+        let b = t.transfer.live.back_mut().ok_or("batch")?;
+        if let Transfer::Gathering { until, .. } = &mut b.state {
+            *until = std::time::Instant::now();
+        }
+        Ok(())
+    };
+    expire(&mut s)?;
+    frame(&mut s, None);
+    assert!(egui::Popup::is_any_open(&s.ctx));
+    frame(&mut s, Some("next-folder"));
+    let q = &s.desktop.terminals[&id].transfer;
+    assert_eq!(q.live.len(), 2);
+    assert_eq!(q.live[1].names, ["next-folder"]);
+    expire(&mut s)?;
+    frame(&mut s, None);
+    assert!(egui::Popup::is_any_open(&s.ctx));
+    s.desktop.shell.audit = true;
+    assert_eq!(s.desktop.ssh_session(), None);
+    s.desktop.poll_terminals(&s.ctx);
+    assert!(!egui::Popup::is_any_open(&s.ctx));
+    assert_eq!(s.desktop.terminals[&id].transfer.live.len(), 2);
+    s.desktop.shell.audit = false;
+    assert_eq!(s.desktop.ssh_session(), Some(id));
+    s.desktop.active_console = Some(713);
+    assert_eq!(s.desktop.ssh_session(), None);
     Ok(())
 }

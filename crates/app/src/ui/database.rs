@@ -430,15 +430,14 @@ fn catalog_find(ui: &mut Ui, id: egui::Id, term: &mut String, hint: &str) -> (bo
         .fixed_pos(ui.available_rect_before_wrap().right_top() - vec2(8., 34.))
         .movable(false)
         .show(ui.ctx(), |ui| {
-            theme::find_panel(ui).show(ui, |ui| {
-                ui.set_width(width);
+            theme::find_panel(ui, width, |ui| {
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
-                        vec2(width - 38., 30.),
+                        vec2(width - theme::FIND_SLOT, 28.),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            ui.set_width(width - 38.);
-                            let r = super::search_box(ui, term, l(hint), "", 30.);
+                            ui.set_width(width - theme::FIND_SLOT);
+                            let r = super::search_box(ui, term, l(hint), "", 28.);
                             enter = keys
                                 && r.lost_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -447,7 +446,7 @@ fn catalog_find(ui: &mut Ui, id: egui::Id, term: &mut String, hint: &str) -> (bo
                             }
                         },
                     );
-                    close |= super::icon_button(ui, "dismiss", l("关闭"), BUTTON).clicked();
+                    close |= crate::ui::close_button(ui).clicked();
                 });
             });
         });
@@ -701,10 +700,10 @@ impl Desktop {
             let mut target = find.edit;
             let mut detail = find.detail;
             if let Some((r, c)) = target
-                && (p.protect
+                && (!writable
                     || v.excluded[c]
                     || (r < v.rows.len()
-                        && (v.pk.is_empty() || v.rows[r][c].chars().count() > 256)))
+                        && (!v.has_row_key(r) || v.rows[r][c].chars().nth(256).is_some())))
             {
                 detail = target.take();
             }
@@ -760,7 +759,7 @@ impl Desktop {
                         )
                     };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if turn(ui, false, active && v.more && !v.pk.is_empty()) {
+                        if turn(ui, false, active && v.more) {
                             request = Some(Request::Turn(false));
                         }
                         let total = if v.index > 0 && v.rows.is_empty() {
@@ -768,39 +767,23 @@ impl Desktop {
                         } else {
                             Total::rows(v.index, v.size, v.more, b.total(), b.estimate(&v.table))
                         };
-                        if v.pk.is_empty() && v.more {
-                            let label = total.label(v.index);
-                            if b.total().is_none() && !b.counting() {
-                                if ui
-                                    .add_enabled(active, super::plain(label))
-                                    .on_hover_text(l("统计精确总数"))
-                                    .clicked()
-                                {
-                                    request = Some(Request::Count);
-                                }
-                            } else {
-                                ui.caption(label)
-                                    .on_hover_text(l(crate::catalog::paging::SINGLE));
-                            }
-                        } else {
-                            let seek = ui
-                                .push_id(("page-jump", p.id, b.scope()), |ui| {
-                                    ui.add_enabled_ui(active, |ui| {
-                                        jump(
-                                            ui,
-                                            v.index,
-                                            total,
-                                            v.more && b.total().is_none() && !b.counting(),
-                                        )
-                                    })
-                                    .inner
+                        let seek = ui
+                            .push_id(("page-jump", p.id, b.scope()), |ui| {
+                                ui.add_enabled_ui(active, |ui| {
+                                    jump(
+                                        ui,
+                                        v.index,
+                                        total,
+                                        v.more && b.total().is_none() && !b.counting(),
+                                    )
                                 })
-                                .inner;
-                            if seek.count {
-                                request = Some(Request::Count);
-                            } else if let Some(index) = seek.page {
-                                request = Some(Request::Jump(index));
-                            }
+                                .inner
+                            })
+                            .inner;
+                        if seek.count {
+                            request = Some(Request::Count);
+                        } else if let Some(index) = seek.page {
+                            request = Some(Request::Jump(index));
                         }
                         if turn(ui, true, active && v.index > 0) {
                             request = Some(Request::Turn(true));
@@ -833,9 +816,10 @@ impl Desktop {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             if b.counting() {
                                 ui.caption(format!("{summary}   ·   {}…", l("统计总行数")));
-                            } else if v.pk.is_empty() && v.more {
-                                ui.caption(summary)
-                                    .on_hover_text(l(crate::catalog::paging::SINGLE));
+                            } else if v.pk.is_empty() && (v.more || v.index > 0) {
+                                ui.caption(summary).on_hover_text(l(
+                                    "无可用主键，按偏移量分页。数据变化时可能重复或遗漏行。",
+                                ));
                             } else {
                                 ui.caption(summary);
                             }

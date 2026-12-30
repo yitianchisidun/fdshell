@@ -149,27 +149,28 @@ impl Editor {
         }
     }
     fn code(&mut self, ui: &mut Ui, editable: bool, d: &mut Draft) {
+        if self.preview || !editable {
+            let text = if self.preview {
+                &d.doc.text
+            } else {
+                &self.body
+            };
+            ui::sql_ddl::preview(
+                ui,
+                ui.id().with(("object-body", text)),
+                &self.object.name,
+                text,
+                None,
+                ui.available_height(),
+            );
+            return;
+        }
         egui::Frame::NONE.inner_margin(14).show(ui, |ui| {
             let size = ui.available_size();
             egui::ScrollArea::both()
                 .auto_shrink([false, false])
                 .id_salt(("body", self.preview))
                 .show(ui, |ui| {
-                    if self.preview || !editable {
-                        let text = if self.preview {
-                            &d.doc.text
-                        } else {
-                            &self.body
-                        };
-                        let job = ui::viewer::syntax_job(
-                            text,
-                            "sql",
-                            ui.visuals().dark_mode,
-                            theme::colors(ui).ink,
-                        );
-                        ui.add(egui::Label::new(job).selectable(true).extend());
-                        return;
-                    }
                     if self.new && self.object.kind != Kind::View {
                         let prefix = self
                             .object
@@ -383,12 +384,14 @@ impl Editor {
                 } else {
                     ui.weak(l("只读"));
                 }
-                if ui
-                    .add_enabled_ui(valid, |ui| {
-                        ui::icon_button(ui, "copy-ddl", l("复制 SQL"), crate::ui::TOOL_BUTTON)
-                            .clicked()
-                    })
-                    .inner
+                if editable
+                    && !self.preview
+                    && ui
+                        .add_enabled_ui(valid, |ui| {
+                            ui::icon_button(ui, "copy-path", l("复制 SQL"), crate::ui::TOOL_BUTTON)
+                                .clicked()
+                        })
+                        .inner
                 {
                     ui.ctx().copy_text(d.doc.text.clone());
                 }

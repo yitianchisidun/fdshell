@@ -534,6 +534,7 @@ fn render(
             0.
         });
     }
+    let reveal = search.jump;
     if search.jump
         && let Some(byte) = search.selected()
     {
@@ -598,8 +599,24 @@ fn render(
                                 };
                                 let a = pos(start);
                                 let b = pos((start + search.query.len()).min(line.len()));
+                                let mark = a.union(b).translate(hit.rect.min.to_vec2());
+                                if n == search.current {
+                                    let clip = ui.clip_rect();
+                                    if reveal
+                                        && (mark.right() > clip.right()
+                                            || mark.left() < clip.left())
+                                    {
+                                        ui.scroll_to_rect(mark, Some(egui::Align::Center));
+                                    }
+                                    let bottom = mark.center().y
+                                        < clip.top() + clip.height().min(140.) * 0.5;
+                                    if search.dock_bottom != bottom {
+                                        search.dock_bottom = bottom;
+                                        ui.ctx().request_repaint();
+                                    }
+                                }
                                 ui.painter().rect_filled(
-                                    a.union(b).translate(hit.rect.min.to_vec2()),
+                                    mark,
                                     2.,
                                     super::file_find::ink(ui, n == search.current),
                                 );

@@ -472,6 +472,16 @@ impl Desktop {
     fn tab_environment(&self, tab: Tab) -> Option<crate::model::Environment> {
         self.tab_profile(tab)?.environment
     }
+    pub(super) fn ssh_session(&self) -> Option<u64> {
+        if self.shell.settings.is_some() {
+            return None;
+        }
+        match self.selected_tab() {
+            Some(Tab::Connection(id)) if self.terminals.contains_key(&id) => Some(id),
+            _ => None,
+        }
+    }
+
     fn selected_tab(&self) -> Option<Tab> {
         if self.shell.audit {
             return Some(Tab::Audit);

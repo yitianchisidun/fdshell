@@ -2,7 +2,23 @@
 use super::{FAIL, Preview, Result, ident};
 pub(crate) const SIZES: [usize; 3] = [300, 500, 1000];
 pub(crate) const DEFAULT: usize = 300;
-pub(crate) const SINGLE: &str = "缺少可用的分页主键，仅显示首批。";
+// Text identifiers must stay text. A numeric cast can collapse distinct keys
+// such as "001" and "1" and defeat an indexed comparison.
+pub(super) fn text_key(ty: &str) -> bool {
+    matches!(
+        ty,
+        "varchar" | "text" | "char" | "bpchar" | "varchar2" | "nvarchar" | "nvarchar2" | "nchar"
+    )
+}
+
+pub(super) fn key_param(ty: &str) -> &'static str {
+    if text_key(ty) {
+        "?"
+    } else {
+        "CAST(? AS DECIMAL(20,0))"
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Order {
     pub column: usize,
@@ -49,15 +65,14 @@ pub(super) struct Edge {
     keys: Vec<usize>,
     values: Vec<String>,
     boundary: Option<String>,
-    pg: bool,
     pub reverse: bool,
     columns: Vec<(String, String)>,
 }
 impl Edge {
-    pub fn params(&self) -> impl Iterator<Item = &str> {
+    pub fn params(&self, pg: bool) -> impl Iterator<Item = &str> {
         let extra = self.boundary.as_deref().into_iter();
-        let keys = self.values.iter().enumerate().flat_map(|(i, _)| {
-            let start = if self.pg { i } else { 0 };
+        let keys = self.values.iter().enumerate().flat_map(move |(i, _)| {
+            let start = if pg { i } else { 0 };
             self.values[start..=i].iter().map(String::as_str)
         });
         // PostgreSQL references the same numbered parameter twice. MySQL
@@ -65,8 +80,8 @@ impl Edge {
         let before = extra
             .clone()
             .chain(extra.clone())
-            .take(if self.pg { 0 } else { 2 });
-        before.chain(keys).chain(extra.take(usize::from(self.pg)))
+            .take(if pg { 0 } else { 2 });
+        before.chain(keys).chain(extra.take(usize::from(pg)))
     }
 }
 pub(crate) const MAX_INDEX: usize = u32::MAX as usize - 1;
@@ -87,14 +102,19 @@ impl Window {
         if reverse && page.index == 0 || !reverse && !page.more {
             return None;
         }
-        if page.pk.is_empty() {
-            return None;
-        }
-        if reverse && page.rows.is_empty() {
-            // No last key exists after a jump past EOF. Resume at the previous offset.
+        // Offset navigation is independent of whether this row can safely be
+        // updated. It also handles a truncated sort key or a jump past EOF.
+        let offset = || {
             let mut w = Self::ordered(page.size, page.order.clone());
-            w.index = page.index.checked_sub(1)?;
-            return Some(w);
+            w.index = if reverse {
+                page.index.checked_sub(1)?
+            } else {
+                page.index.checked_add(1)?
+            };
+            Some(w)
+        };
+        if page.pk.is_empty() || (reverse && page.rows.is_empty()) {
+            return offset();
         }
         let row = if reverse {
             page.rows.first()
@@ -102,12 +122,14 @@ impl Window {
             page.rows.last()
         }?;
         let mut values = Vec::with_capacity(page.pk.len());
-        let mut pg = false;
         for &column in &page.pk {
             let value = row.get(column)?;
             let ty = page.columns.get(column)?.1.as_str();
-            pg = matches!(ty, "uuid" | "int2" | "int4" | "int8");
-            if ty == "uuid" {
+            if text_key(ty) {
+                if value.chars().nth(256).is_some() {
+                    return offset();
+                }
+            } else if ty == "uuid" {
                 if value.len() != 36
                     || !value.bytes().enumerate().all(|(i, b)| {
                         if matches!(i, 8 | 13 | 18 | 23) {
@@ -133,8 +155,8 @@ impl Window {
             let i = if reverse { 0 } else { page.rows.len() - 1 };
             if !*page.nulls.get(i)?.get(order.column)? {
                 let text = row.get(order.column)?;
-                if text.chars().count() > 256 {
-                    return None;
+                if text.chars().nth(256).is_some() {
+                    return offset();
                 }
                 boundary = Some(text.clone());
             }
@@ -152,7 +174,6 @@ impl Window {
                 keys: page.pk.clone(),
                 boundary,
                 values,
-                pg,
                 reverse,
                 columns: page.columns.clone(),
             }),
@@ -190,6 +211,10 @@ impl Window {
                 });
                 w = near;
             }
+        }
+        // Reverse scans only make sense with a stable tiebreaker.
+        if v.pk.is_empty() {
+            return w;
         }
         let Some(p) = positions else { return w };
         let Ok(rows) = usize::try_from(p.rows) else {
@@ -245,10 +270,6 @@ impl Window {
             w.edge = Some(Edge {
                 keys: v.pk.clone(),
                 values: vec![key.clone()],
-                pg: matches!(
-                    v.columns[*col].1.as_str(),
-                    "uuid" | "int2" | "int4" | "int8"
-                ),
                 reverse: backwards,
                 boundary: None,
                 columns: v.columns.clone(),
@@ -301,12 +322,24 @@ impl Window {
                 data.columns.iter().enumerate().position(|(i, (name, ty))| {
                     name == key
                         && !data.excluded[i]
-                        && if pg {
-                            matches!(ty.as_str(), "int2" | "int4" | "int8" | "uuid")
+                        && if dm && text_key(ty) {
+                            true
+                        } else if pg {
+                            matches!(
+                                ty.as_str(),
+                                "int2" | "int4" | "int8" | "uuid" | "varchar" | "text" | "bpchar"
+                            )
                         } else {
                             matches!(
                                 ty.as_str(),
-                                "int" | "integer" | "bigint" | "tinyint" | "smallint" | "mediumint"
+                                "int"
+                                    | "integer"
+                                    | "bigint"
+                                    | "tinyint"
+                                    | "smallint"
+                                    | "mediumint"
+                                    | "varchar"
+                                    | "char"
                             )
                         }
                 })
@@ -314,7 +347,7 @@ impl Window {
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
         if let Some(edge) = &self.edge
-            && (data.pk != edge.keys || pg != edge.pg || edge.columns != data.columns)
+            && (data.pk != edge.keys || edge.columns != data.columns)
         {
             return Err(FAIL);
         }
@@ -373,9 +406,10 @@ impl Window {
                     // MySQL can use all index parts for explicit range branches.
                     let mut prefix = String::new();
                     let mut ranges = Vec::with_capacity(ids.len());
-                    for id in &ids {
-                        ranges.push(format!("({prefix}{id} {cmp} CAST(? AS DECIMAL(20,0)))"));
-                        prefix.push_str(&format!("{id} = CAST(? AS DECIMAL(20,0)) AND "));
+                    for (id, &i) in ids.iter().zip(&data.pk) {
+                        let marker = key_param(&data.columns[i].1);
+                        ranges.push(format!("({prefix}{id} {cmp} {marker})"));
+                        prefix.push_str(&format!("{id} = {marker} AND "));
                     }
                     keys.push_str(&ranges.join(" OR "));
                 }
@@ -436,6 +470,19 @@ impl Window {
                 }
             }
         }
+        if data.pk.is_empty() {
+            // Use the native key for ordering even when its type cannot be
+            // round-tripped through a cell. Never invent a writable identity.
+            for key in keys {
+                let id = ident(key, pg || dm)?;
+                if Some(&id) != sort.as_ref() {
+                    ordering.push(format!("{id} {dir}"));
+                }
+            }
+            if keys.is_empty() && pg && data.table.base {
+                ordering.push(format!("ctid {dir}"));
+            }
+        }
         if !ordering.is_empty() {
             sql.push_str(&format!(" ORDER BY {}", ordering.join(", ")));
         }
@@ -445,10 +492,7 @@ impl Window {
             .filter(|s| s.backwards)
             .map_or(data.size + 1, |s| s.take);
         sql.push_str(&format!(" LIMIT {take}"));
-        if self.index > MAX_INDEX
-            || (self.index != 0
-                && data.table.base
-                && (data.pk.is_empty() || self.size != data.size))
+        if self.index > MAX_INDEX || (self.index != 0 && data.table.base && self.size != data.size)
         {
             return Err(FAIL);
         }
@@ -539,5 +583,59 @@ fn sparse_rank_seeks_and_partial_tail_use_bounded_ranges() -> Result<()> {
     p.key = Some(("not_the_key".into(), "int4".into()));
     let w = Window::jump(&data, 10050, None, Some(&p));
     assert!(w.edge.is_none());
+    Ok(())
+}
+
+#[test]
+fn text_keys_remain_bound_as_text_and_keyless_rows_can_turn() -> Result<()> {
+    for (pg, dm, ty) in [
+        (true, false, "varchar"),
+        (false, false, "char"),
+        (false, true, "varchar2"),
+    ] {
+        let mut data = Preview::fixture();
+        data.columns[0].1 = ty.into();
+        data.rows[99][0] = "0001'".into();
+        data.more = true;
+        let keys = ["field_0".into()];
+        let mut sql = String::new();
+        Window::first(100).dialect_sql(&mut sql, &mut data, &keys, pg, dm)?;
+        assert!(data.has_row_key(99));
+        let next = Window::from_page(&data, false).ok_or(FAIL)?;
+        let mut page = Preview::fixture();
+        page.columns.clone_from(&data.columns);
+        sql.clear();
+        next.dialect_sql(&mut sql, &mut page, &keys, pg, dm)?;
+        assert!(!sql.contains("DECIMAL") && !sql.contains("0001") && !sql.contains("OFFSET"));
+        assert_eq!(
+            next.edge
+                .as_ref()
+                .ok_or(FAIL)?
+                .params(pg)
+                .collect::<Vec<_>>(),
+            ["0001'"]
+        );
+        data.rows[99][0] = "文".repeat(257);
+        assert!(!data.has_row_key(99));
+        assert!(Window::from_page(&data, false).ok_or(FAIL)?.edge.is_none());
+        data.pk.clear();
+        let w = Window::from_page(&data, false).ok_or(FAIL)?;
+        sql.clear();
+        w.dialect_sql(&mut sql, &mut page, &[], pg, dm)?;
+        assert!(page.pk.is_empty() && sql.ends_with("LIMIT 101 OFFSET 100"));
+        assert_eq!(Window::from_page(&page, true).ok_or(FAIL)?.index, 0);
+        assert!(
+            !Window::jump(
+                &data,
+                447,
+                None,
+                Some(&super::counts::Positions {
+                    rows: 44701,
+                    ..Default::default()
+                })
+            )
+            .reverse()
+        );
+    }
     Ok(())
 }

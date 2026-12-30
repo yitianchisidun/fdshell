@@ -12,10 +12,12 @@ use std::{
 use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
 pub(super) mod archive;
+mod comparison;
 mod details;
 mod feed;
 mod fields;
 mod find;
+mod graph;
 mod inspect;
 mod options;
 mod panes;
@@ -27,6 +29,7 @@ mod settings;
 mod tests;
 mod topics;
 mod trace;
+mod trend;
 use scope::Topic;
 mod view;
 pub(in crate::ui) use settings::settings;
@@ -189,7 +192,8 @@ struct History {
     folded: std::collections::BTreeSet<String>,
     mode: usize,
     rendered: String,
-    trend: topics::Trend,
+    diff: Option<Box<comparison::Table>>,
+    trend: Box<trend::Trend>,
     analysis: inspect::Analysis,
 }
 impl History {
@@ -235,6 +239,7 @@ impl History {
         self.selected = None;
         self.find = None;
         self.rendered = String::new();
+        self.diff = None;
     }
     fn current(&self) -> Option<&Record> {
         self.record(self.selected?)
@@ -262,9 +267,13 @@ impl History {
     fn select(&mut self, seq: u64, mode: usize) {
         self.selected = Some(seq);
         self.mode = mode;
+        self.diff = None;
+        if mode == 4 {
+            self.update_diff();
+            return;
+        }
         if let Some(r) = self.current() {
             self.rendered = match mode {
-                4 => self.compare(r),
                 5 => String::new(),
                 2 => STANDARD.encode(&r.msg.body),
                 3 => {

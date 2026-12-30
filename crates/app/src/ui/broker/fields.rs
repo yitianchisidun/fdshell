@@ -88,7 +88,17 @@ pub(super) fn pointer(data: &[u8], key: &str) -> Result<Option<String>, &'static
     Ok(parse(data)?.remove(key).filter(|v| scalar(v)))
 }
 
-pub(super) fn diff(a: &[u8], b: &[u8], ignored: &str) -> Result<String, &'static str> {
+#[cfg(test)]
+fn diff(a: &[u8], b: &[u8], ignored: &str) -> Result<String, &'static str> {
+    compare(a, b, ignored).map(|(s, _)| s)
+}
+
+pub(super) fn compare(
+    a: &[u8],
+    b: &[u8],
+    ignored: &str,
+) -> Result<(String, Box<comparison::Table>), &'static str> {
+    let mut table = Box::<comparison::Table>::default();
     use std::fmt::Write;
     let a = parse(a)?;
     let b = parse(b)?;
@@ -100,8 +110,24 @@ pub(super) fn diff(a: &[u8], b: &[u8], ignored: &str) -> Result<String, &'static
     let mut s = String::new();
     let mut skipped = 0;
     for k in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
-        if a.get(k) == b.get(k) {
+        let (old, new) = (a.get(k), b.get(k));
+        if old == new {
             continue;
+        }
+        // An added/removed nonempty branch already has rows for its
+        // children. Never render a second, misleading empty object for it.
+        if (old.is_none() || new.is_none())
+            && matches!(old.or(new).map(String::as_str), Some("{}" | "[]"))
+        {
+            let prefix = format!("{k}/");
+            let map = if old.is_none() { &b } else { &a };
+            if map
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|(path, _)| path.starts_with(&prefix))
+            {
+                continue;
+            }
         }
         if ignore
             .iter()
@@ -110,10 +136,9 @@ pub(super) fn diff(a: &[u8], b: &[u8], ignored: &str) -> Result<String, &'static
             skipped += 1;
             continue;
         }
-        let get = |map: &Fields| map.get(k).cloned().unwrap_or_else(|| "∅".to_owned());
-        let delta = a
-            .get(k)
-            .zip(b.get(k))
+        table.add(k, old, new);
+        let delta = old
+            .zip(new)
             .and_then(|(x, y)| y.parse::<i128>().ok()?.checked_sub(x.parse::<i128>().ok()?))
             .map_or_else(String::new, |n| format!("  ({n:+})"));
         let _ = writeln!(
@@ -124,8 +149,8 @@ pub(super) fn diff(a: &[u8], b: &[u8], ignored: &str) -> Result<String, &'static
             } else {
                 k.escape_debug().to_string()
             },
-            get(&a),
-            get(&b)
+            old.map_or("∅", String::as_str),
+            new.map_or("∅", String::as_str)
         );
         if s.len() > 256 * 1024 {
             return Err("内容超过对比上限，显示原文。");
@@ -138,7 +163,8 @@ pub(super) fn diff(a: &[u8], b: &[u8], ignored: &str) -> Result<String, &'static
     if !ignore.is_empty() {
         s.insert_str(0, &format!("{} {skipped}\n", l("已忽略")));
     }
-    Ok(s)
+    table.skipped = skipped;
+    Ok((s, table))
 }
 pub(super) fn number(s: &str) -> Option<f64> {
     // Limit the chart to numbers whose integer part can be represented safely.

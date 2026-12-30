@@ -131,11 +131,12 @@ fn message_layout_tracks_filter_wrap_pause_and_eviction() {
 pub(super) struct Position {
     anchor: Option<(u64, f32)>,
     following: bool,
+    pub(super) stopped: bool,
 }
 
 impl Position {
     pub(super) fn detached(&self) -> bool {
-        self.anchor.is_some() && !self.following
+        self.stopped || (self.anchor.is_some() && !self.following)
     }
 
     pub(super) fn target(
@@ -147,19 +148,19 @@ impl Position {
         reveal: bool,
         live: bool,
     ) -> f32 {
-        let Some((seq, local)) = self.anchor else {
-            return bottom;
-        };
         if reveal {
             return bottom;
         }
+        let Some((seq, local)) = self.anchor else {
+            return if self.stopped { 0. } else { bottom };
+        };
         let offsets = &layout.offsets;
         let y = match layout.indices.binary_search_by_key(&seq, |&i| rows[i].seq) {
             Ok(i) => offsets[i] + local,
             Err(i) => offsets[i],
         }
         .min(bottom);
-        if !live || !self.following {
+        if !live || self.detached() {
             return y;
         }
         let backlog = bottom - y;
@@ -722,13 +723,23 @@ mod tests {
         assert!(h.selected.is_none());
         assert_eq!(h.search, "included");
         assert_eq!(h.layout.indices.last(), Some(&20));
+        click(&mut h, pos);
+        assert!(h.position.stopped);
+        let stopped = h.position.anchor;
+        h.push(msg("included"), false);
+        draw(&mut h, 0., vec![]);
+        assert_eq!(stopped, h.position.anchor);
+        click(&mut h, pos);
+        assert!(!h.position.detached());
+        assert_ne!(stopped, h.position.anchor);
+        h.remove_local(h.seq);
         h.paused = Some(h.seq);
         draw(&mut h, 0., vec![Event::PointerMoved(wheel_pos)]);
         draw(&mut h, 280., vec![Event::PointerMoved(wheel_pos)]);
         h.push(msg("included"), false);
         draw(&mut h, 0., vec![]);
         assert!(h.position.detached());
-        assert_eq!(h.paused, Some(22));
+        assert_eq!(h.paused, Some(23));
         assert_eq!(h.layout.indices.last(), Some(&20));
     }
 

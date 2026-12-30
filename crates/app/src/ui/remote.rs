@@ -4,6 +4,7 @@ use crate::files::{
     Browser, Entry, Node,
     change::{Draft, Editor, Kind, parse_mode},
     picker::Pick,
+    send::Queue,
 };
 use crate::ui::theme::Caption as _;
 use eframe::egui::{self, Stroke, StrokeKind, Ui, vec2};
@@ -149,9 +150,11 @@ pub(super) fn menu(
     ui: &mut Ui,
     parent: &str,
     entry: Option<&Entry>,
-    writable: bool,
+    access: Option<&Queue>,
     choice: &mut Choice,
 ) {
+    let writable = access.is_some_and(Queue::available);
+    let uploadable = access.is_some_and(Queue::can_upload);
     let path = entry.map_or_else(
         || parent.to_string(),
         |e| format!("{}/{}", parent.trim_end_matches('/'), e.name),
@@ -169,7 +172,7 @@ pub(super) fn menu(
     }
     if let Some(file) = entry.filter(|e| e.kind() == Node::Regular) {
         let log = crate::files::preview::log::matches(file);
-        let edit = writable
+        let edit = access.is_some_and(|q| q.can_edit(&path))
             && crate::files::text::eligible(file)
             && (!log
                 || file
@@ -200,9 +203,30 @@ pub(super) fn menu(
         *choice = Choice::Load(parent.to_owned());
         ui.close();
     }
+    if let Some(e) = entry
+        && menu_item(
+            ui,
+            "copy",
+            l(if e.directory {
+                "复制目录名"
+            } else {
+                "复制文件名"
+            }),
+        )
+        .clicked()
+    {
+        ui.ctx().copy_text(e.name.clone());
+        ui.close();
+    }
     if menu_item(ui, "copy-path", l("复制路径")).clicked() {
         ui.ctx().copy_text(path.clone());
         ui.close();
+    }
+    if !writable && uploadable && entry.is_none_or(|e| e.kind() == Node::Directory) {
+        ui.separator();
+        if let Some(kind) = upload_options(ui) {
+            *choice = Choice::Upload(path.clone(), kind);
+        }
     }
     if !writable || entry.is_some_and(|e| !matches!(e.kind(), Node::Directory | Node::Regular)) {
         return;

@@ -93,7 +93,7 @@ SFTP 仅在保存失败后提供差异工具栏，两个文本栏共用滚动位
 
 ### 局部查找与表格固定列
 
-终端、文件、数据库对象清单、表数据和消息正文查找共用 `theme::find_panel` 与搜索输入控件。材质只应用于控件组。命中下标放在输入框末端，前后跳转和关闭分别保留独立命中区。表格为查找条留出空间，窄窗把范围选择器移到上行，避免覆盖表头和第一条命中。输入法组字时不要以回车触发消息跳转。
+终端、文件、数据库对象清单、表数据和消息正文查找共用 `theme::find_panel` 与搜索输入控件。材质只应用于控件组。命中下标放在输入框末端，前后跳转和关闭分别保留独立命中区。表格查找条浮在数据区，窄窗把范围选择器移到上行。命中项位于浮层下方时移到另一端，保持表头位置和可用行数。打开 DDL 后，查找与 Esc 先交给定义面板，退出后恢复表格查找。验证小数滚动偏移和多档缩放下冻结列与表头不跳动。输入法组字时不要以回车触发消息跳转。
 
 固定区和滚动区复用行背景、编辑器与列索引。用单条中性分隔线标明边界，避免重复图层。列名命中使用低饱和底色与下划线，数字截断不能留下容易被当成完整值的片段。窗口收窄时滚动区至少保留 144 点，空间不足就暂时减少固定列。
 
@@ -159,3 +159,9 @@ SSH 主机指纹冲突在原窗口核对。显示记录来源、目标地址、�
 文件窗口、日志和对比视图用等宽数字测量行号。数字靠右，分隔线两侧各留 12 个逻辑像素。行号不参与复制和编辑。SSH 与容器终端共用[上下文菜单](https://developer.apple.com/design/human-interface-guidelines/context-menus)。[Vim 行号](https://vimhelp.org/options.txt.html#%27number%27)交给编辑器处理折叠和换行，不写启动文件。[BusyBox vi](https://github.com/mirror/busybox/blob/master/editors/vi.c) 的状态行可用于计算本地行号。状态不完整、换行不确定或滚回历史时不推测行号。
 
 终端以 VT 单元格为准。遇到占两格的汉字时，前一格给出样式，后一格只标记延续。按行合并相邻同色背景，在选区和字形之前绘制，保留单元格对应关系。下划线跟随字符实际宽度。SSH 和容器交互终端使用同一绘制路径。依据 [vt100 0.18.1 单元格语义](https://docs.rs/vt100/0.18.1/vt100/struct.Cell.html#method.is_wide_continuation)，复测见[终端示例](controls/terminal-wide-light.png)。
+
+## 检查数据和后台任务
+
+参考 Apple 的[搜索框](https://developer.apple.com/design/human-interface-guidelines/search-fields)、[图表](https://developer.apple.com/design/human-interface-guidelines/charts)、[弹出面板](https://developer.apple.com/design/human-interface-guidelines/popovers)与[进度指示](https://developer.apple.com/design/human-interface-guidelines/progress-indicators)。搜索浮层不推挤正文，窄窗优先保留输入和导航。趋势标出所选路径与采样时间。内存采样将单位放在数值旁，允许窄窗换行。传输弹层只在对应 SSH 页出现，固定四个分类。行内合并文件名、目标、进度和操作。取消与关闭面板分开，预检和排队阶段不展示虚构的百分比。
+
+原生界面示例见[单文件上传](controls/transfer-single.png)、[浅色上传与历史记录](controls/transfer-queue-light.png)、[深色上传与历史记录](controls/transfer-queue-dark.png)和[远端草稿工具栏](controls/remote-draft.png)。草稿操作共用一条水平中线，窄窗允许操作换行。错误提示在编辑区中央短暂显示，可将指针停在草稿标题上再次核对。

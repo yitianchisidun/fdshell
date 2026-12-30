@@ -64,11 +64,29 @@ impl Snapshot {
         }
         self.lines[start..].reverse();
     }
+    fn copy_lines(&self, shown: &[usize]) -> String {
+        let mut result = String::new();
+        for row in shown.iter().filter_map(|i| self.lines.get(*i)) {
+            if !result.is_empty() {
+                result.push('\n');
+            }
+            result.push_str(row.time.as_deref().unwrap_or("—"));
+            result.push_str("  ");
+            result.push_str(&row.name);
+            result.push_str("   ");
+            result.push_str(&row.text);
+        }
+        result
+    }
     fn matching(&self, filter: &str, context: bool) -> Vec<usize> {
         if filter.is_empty() {
             return (0..self.lines.len()).collect();
         }
-        let matches = |line: &Line| line.text.contains(filter) || line.name.contains(filter);
+        let query = filter.to_lowercase();
+        let matches = |line: &Line| {
+            crate::search::contains(&line.text, &query)
+                || crate::search::contains(&line.name, &query)
+        };
         if !context {
             return self
                 .lines
@@ -166,30 +184,32 @@ impl Workspace {
         }
         let dialog = theme::dialog(ctx, ui.id().with("timeline")).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 66.).clamp(230., 880.));
-            theme::dialog_heading(ui, l("日志时间线"));
+            ui.set_max_height((ctx.content_rect().height() - 64.).max(140.));
+            close = theme::inspection_heading(ui, l("日志时间线"));
             ui.caption(l(
                 "最多 6 个容器，每个最近 200 行。时间为 UTC，无时间戳的行按来源单列。",
             ));
             ui.add_enabled_ui(t.task.is_none(), |ui| {
+                let columns = (ui.available_width() / 200.).floor().clamp(1., 3.) as usize;
                 egui::ScrollArea::vertical()
                     .max_height(84.)
                     .id_salt("sources")
-                    .show_rows(ui, 28., self.rows.len().div_ceil(3), |ui, range| {
-                        let width = (ui.available_width() - 16.) / 3.;
+                    .show_rows(ui, 28., self.rows.len().div_ceil(columns), |ui, range| {
+                        let width = (ui.available_width() - 8.) / columns as f32
+                            - ui.spacing().item_spacing.x;
                         for index in range {
                             ui.horizontal(|ui| {
-                                for row in self.rows.iter().skip(index * 3).take(3) {
+                                for row in self.rows.iter().skip(index * columns).take(columns) {
                                     ui.allocate_ui(vec2(width, 26.), |ui| {
                                         let on = t.sources.contains_key(&row.key);
                                         if ui
                                             .add_enabled_ui(on || t.sources.len() < 6, |ui| {
-                                                theme::option(
+                                                theme::compact_option(
                                                     ui,
                                                     on,
-                                                    row.name
-                                                        .chars()
-                                                        .take(((width / 9.) as usize).max(6))
-                                                        .collect::<String>(),
+                                                    &row.name,
+                                                    Some([width, 28.]),
+                                                    true,
                                                 )
                                                 .on_hover_text(&row.name)
                                             })
@@ -210,7 +230,7 @@ impl Workspace {
                         }
                     });
             });
-            ui.horizontal_wrapped(|ui| {
+            theme::wrapped_controls(ui, |ui| {
                 ui.label(l("最近分钟数，0 不限"));
                 if ui
                     .add_enabled(
@@ -243,10 +263,32 @@ impl Workspace {
                     update = true;
                 }
             });
-            if crate::ui::search_box(ui, &mut t.filter, l("搜索日志"), "", 28.).changed() || update
-            {
-                t.shown = t.data.matching(&t.filter, t.context);
-            }
+            theme::control_row(ui, |ui| {
+                let w =
+                    (ui.available_width() - crate::ui::TOOL_BUTTON.x - ui.spacing().item_spacing.x)
+                        .max(1.);
+                let changed = ui
+                    .allocate_ui(vec2(w, 28.), |ui| {
+                        ui.set_width(w);
+                        crate::ui::search_box(
+                            ui,
+                            &mut t.filter,
+                            l("搜索日志"),
+                            &t.shown.len().to_string(),
+                            28.,
+                        )
+                        .changed()
+                    })
+                    .inner;
+                if changed || update {
+                    t.shown = t.data.matching(&t.filter, t.context);
+                }
+                ui.add_enabled_ui(!t.shown.is_empty(), |ui| {
+                    crate::ui::controls::copy_result(ui, l("复制筛选后的日志"), || {
+                        t.data.copy_lines(&t.shown)
+                    });
+                });
+            });
             for e in &t.data.errors {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
@@ -254,6 +296,7 @@ impl Workspace {
                 .id_salt("merged")
                 .max_height((ctx.content_rect().height() - 360.).clamp(60., 410.))
                 .show_rows(ui, 22., t.shown.len(), |ui, range| {
+                    ui.spacing_mut().interact_size.y = 22.;
                     for i in range {
                         let row = &t.data.lines[t.shown[i]];
                         let s = format!(
@@ -275,8 +318,6 @@ impl Workspace {
                         }
                     }
                 });
-            ui.separator();
-            close = secondary(ui, l("关闭"));
         });
         if close || theme::cancel_edit(&dialog) || jump.is_some() {
             self.timeline = None;
@@ -301,9 +342,15 @@ fn simultaneous_and_untimed_lines_have_stable_sources() {
         ["2", "1", "stack", "line"]
     );
     assert!(s.lines[2].time.is_none());
+    assert_eq!(s.matching("STACK", false), [2]);
+    assert_eq!(s.matching("API", true), [0]);
     assert_eq!(s.matching("stack", false), [2]);
     assert_eq!(s.matching("stack", true), [1, 2, 3]);
     assert_eq!(s.matching("api", true), [0]);
+    assert_eq!(
+        s.copy_lines(&s.matching("stack", true)),
+        format!("{stamp}  db   1\n—  db   stack\n—  db   line")
+    );
     assert!(s.matching("no-such-id", true).is_empty());
     assert_eq!(s.matching("", true), [0, 1, 2, 3]);
 }
