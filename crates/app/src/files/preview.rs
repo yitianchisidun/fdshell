@@ -155,7 +155,7 @@ impl Source {
             .map_err(|_| UNSUPPORTED)?
     }
     pub(super) async fn verified_handle(&self, c: &mut Channel, access: Access) -> Result<Vec<u8>> {
-        let entry = self.checked_target(c, access).await?;
+        let (entry, _) = self.checked_target(c, access).await?;
         if entry != self.entry {
             return Err(super::change::STALE);
         }
@@ -164,8 +164,8 @@ impl Source {
 
     // Only a caller that checks every original byte (or its complete digest)
     // may accept an mtime-only change. Never update the live editor's baseline.
-    pub(super) async fn original_handle(&self, c: &mut Channel) -> Result<(Self, Vec<u8>)> {
-        let entry = self.checked_target(c, Access::Probe).await?;
+    pub(super) async fn original_handle(&self, c: &mut Channel) -> Result<(Self, Vec<u8>, bool)> {
+        let (entry, isolate) = self.checked_target(c, Access::Probe).await?;
         if entry.owner != self.entry.owner || entry.mode != self.entry.mode {
             return Err(super::text::RIGHTS_CHANGED);
         }
@@ -178,10 +178,10 @@ impl Source {
             return Err(super::change::STALE);
         }
         let h = current.open_checked(c, Access::Probe).await?;
-        Ok((current, h))
+        Ok((current, h, isolate))
     }
 
-    async fn checked_target(&self, c: &mut Channel, access: Access) -> Result<Entry> {
+    async fn checked_target(&self, c: &mut Channel, access: Access) -> Result<(Entry, bool)> {
         // Check path and parent together. Do not open until all checks succeed.
         c.send_request(16, self.parent.as_bytes(), &[]).await?;
         c.send_request(7, self.path.as_bytes(), &[]).await?;
@@ -196,10 +196,8 @@ impl Source {
             return Err(super::text::MISSING_FILE);
         }
         let entry = Channel::target_entry(&replies[1], &self.entry.name)?;
-        if access != Access::View {
-            Channel::verify_parent_rights(&replies[2], &self.entry)?;
-        }
-        Ok(entry)
+        let isolate = access != Access::View && c.destination_policy(&replies[2], &self.entry)?;
+        Ok((entry, isolate))
     }
     async fn open_checked(&self, c: &mut Channel, access: Access) -> Result<Vec<u8>> {
         let flags = if access == Access::Probe { 3 } else { 1 };

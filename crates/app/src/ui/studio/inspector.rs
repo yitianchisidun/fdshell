@@ -322,23 +322,33 @@ impl Desktop {
                         .max_height(height)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            if d.null {
-                                ui.monospace("NULL");
-                            } else if d.editable {
+                            if d.editable {
+                                // Preserve the draft behind the NULL checkbox until the user types.
+                                ui.visuals_mut().selection.bg_fill = theme::text_selection(ui);
+                                let mut empty = String::new();
+                                let body = if d.null { &mut empty } else { &mut d.text };
                                 let hit = ui.add(
-                                    egui::TextEdit::multiline(&mut d.text)
+                                    egui::TextEdit::multiline(body)
                                         .id_salt("field-body")
                                         .layouter(&mut ui::value_format::layout)
                                         .code_editor()
                                         .desired_width((width - 4.).max(1.))
                                         .desired_rows(1)
+                                        .min_size(vec2(0., height))
                                         .frame(false),
                                 );
                                 if hit.changed() {
+                                    if d.null {
+                                        d.null = false;
+                                        d.text = empty;
+                                        d.php_decoded = false;
+                                    }
                                     d.error = None;
                                     d.typed = true;
                                     d.dirty = true;
                                 }
+                            } else if d.null {
+                                ui.monospace("NULL");
                             } else {
                                 ui.add(
                                     egui::Label::new(ui::value_format::styled(

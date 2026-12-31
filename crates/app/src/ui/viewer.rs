@@ -35,7 +35,7 @@ pub(super) fn windows(
                 if v.draft.as_ref().is_some_and(Draft::dirty) {
                     label = label.color(super::theme::palette(ctx.style().visuals.dark_mode).warn);
                 }
-                egui::Window::new(label)
+                super::theme::document_window(ctx, label)
                     .id(id.0)
                     .default_pos(placement::fit(ctx.content_rect(), ctx.content_rect()).min)
                     .default_size(placement::fit(ctx.content_rect(), ctx.content_rect()).size())
@@ -180,7 +180,19 @@ fn contents(
                                         rt.handle(),
                                     );
                                 } else {
-                                    let response = editor(ui, id, d, lang);
+                                    let row =
+                                        v.find.selected().filter(|_| v.find.jump).and_then(|at| {
+                                            d.text.as_bytes().get(..at as usize).map(|prefix| {
+                                                prefix
+                                                    .iter()
+                                                    .filter(|&&b| b == b'\n')
+                                                    .take(4)
+                                                    .count()
+                                            })
+                                        });
+                                    let leading =
+                                        super::file_find::leading_rows(&mut v.find, row, false);
+                                    let response = editor_with_inset(ui, id, d, lang, leading);
                                     if response.inner.response.changed() {
                                         d.note_edit();
                                         v.find.invalidate();
@@ -452,11 +464,22 @@ pub(super) fn syntax_job(value: &str, lang: &str, dark: bool, ink: Color32) -> L
     }
     job
 }
+#[cfg(test)]
 pub(super) fn editor(
     ui: &mut Ui,
     id: egui::Id,
     d: &mut Draft,
     lang: &str,
+) -> egui::scroll_area::ScrollAreaOutput<egui::text_edit::TextEditOutput> {
+    editor_with_inset(ui, id, d, lang, 0)
+}
+
+fn editor_with_inset(
+    ui: &mut Ui,
+    id: egui::Id,
+    d: &mut Draft,
+    lang: &str,
+    leading: usize,
 ) -> egui::scroll_area::ScrollAreaOutput<egui::text_edit::TextEditOutput> {
     // Keep padding outside TextEdit. Its automatic scroll-to-caret includes
     // its own margin, which otherwise pushes a visible first row downward.
@@ -466,7 +489,7 @@ pub(super) fn editor(
     let padding = egui::Margin {
         left: rows.left as i8,
         right: 14,
-        top: 12,
+        top: 12 + 20 * leading as i8,
         bottom: 12,
     };
     let area = (ui.available_size() - padding.sum()).max(egui::Vec2::splat(1.));
@@ -475,8 +498,7 @@ pub(super) fn editor(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             rows.clip(ui);
-            let slot = rows.reserve();
-            let response = egui::Frame::NONE
+            egui::Frame::NONE
                 .inner_margin(padding)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -494,12 +516,10 @@ pub(super) fn editor(
                         .font(egui::FontId::monospace(super::theme::BODY))
                         .cursor_at_end(false)
                         .layouter(&mut layouter);
-                    ui.add_enabled_ui(active, |ui| super::caret::code_edit(ui, edit))
+                    ui.add_enabled_ui(active, |ui| rows.edit(ui, edit, 0, usize::MAX))
                         .inner
                 })
-                .inner;
-            rows.text(slot, &response, 0, usize::MAX);
-            response
+                .inner
         });
     super::chrome::protect_scroll(ui.ctx(), &output);
     output
@@ -535,95 +555,100 @@ fn render(
         });
     }
     let reveal = search.jump;
-    if search.jump
-        && let Some(byte) = search.selected()
-    {
+    let selected = search.selected().map(|at| body.row_at(at as usize));
+    // Give a hit at the start of the page enough scroll room to clear the
+    // fixed search panel. Synthetic rows never enter the gutter or copy text.
+    let leading = super::file_find::leading_rows(
+        search,
+        selected,
+        log.as_ref().is_some_and(|s| s.search.open),
+    );
+    if reveal && let Some(row) = selected {
         scroll = scroll.vertical_scroll_offset(
-            (body.row_at(byte as usize) as f32 * 22. - ui.available_height() * 0.5).max(0.),
+            ((row + leading) as f32 * 22. - ui.available_height() * 0.5).max(0.),
         );
         search.jump = false;
     }
-    let output =
-        scroll
-            .auto_shrink([false, false])
-            .show_rows(ui, 20., body.len() + 1, |ui, range| {
-                rows.clip(ui);
-                let slot = rows.reserve();
-                let first = range.start;
-                let origin = ui.cursor().min.y + 11.;
-                rows.draw(
-                    slot,
-                    range.clone().take_while(|i| *i < body.len()).map(|i| {
-                        let top = origin + 22. * (i - first) as f32;
-                        (i, top, top + 22.)
-                    }),
-                );
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin {
-                        left: rows.left as i8,
-                        right: 14,
-                        top: 12,
-                        bottom: 0,
-                    })
-                    .show(ui, |ui| {
-                        for i in range.take_while(|i| *i < body.len()) {
-                            // When pinned to the log tail, the viewport height
-                            // need not be an integer number of text rows.
-                            if log.is_some() && ui.cursor().min.y < ui.clip_rect().min.y {
-                                ui.allocate_space(egui::vec2(0., 20.));
-                                continue;
-                            }
-                            let line = body.line(i);
-                            let job = highlight(
-                                line,
-                                lang,
-                                ui.visuals().dark_mode,
-                                ui.visuals().text_color(),
-                            );
-                            let galley = ui.fonts_mut(|f| f.layout_job(job));
-                            let hit =
-                                ui.add(egui::Label::new(galley.clone()).extend().selectable(true));
-                            let base = body.offset(i);
-                            for n in search.hits.lower(base as u64)..search.hits.len {
-                                let Some(at) = search.hits.get(n) else {
-                                    break;
-                                };
-                                let start = at as usize - base;
-                                if start >= line.len() {
-                                    break;
-                                }
-                                let pos = |byte| {
-                                    galley.pos_from_cursor(egui::text::CCursor::new(
-                                        line[..byte].chars().count(),
-                                    ))
-                                };
-                                let a = pos(start);
-                                let b = pos((start + search.query.len()).min(line.len()));
-                                let mark = a.union(b).translate(hit.rect.min.to_vec2());
-                                if n == search.current {
-                                    let clip = ui.clip_rect();
-                                    if reveal
-                                        && (mark.right() > clip.right()
-                                            || mark.left() < clip.left())
-                                    {
-                                        ui.scroll_to_rect(mark, Some(egui::Align::Center));
-                                    }
-                                    let bottom = mark.center().y
-                                        < clip.top() + clip.height().min(140.) * 0.5;
-                                    if search.dock_bottom != bottom {
-                                        search.dock_bottom = bottom;
-                                        ui.ctx().request_repaint();
-                                    }
-                                }
-                                ui.painter().rect_filled(
-                                    mark,
-                                    2.,
-                                    super::file_find::ink(ui, n == search.current),
-                                );
-                            }
+    let output = scroll.auto_shrink([false, false]).show_rows(
+        ui,
+        20.,
+        body.len() + 1 + leading,
+        |ui, range| {
+            if range.start < leading {
+                ui.add_space((leading - range.start) as f32 * 22.);
+            }
+            let range = range.start.saturating_sub(leading)..range.end.saturating_sub(leading);
+            rows.clip(ui);
+            let slot = rows.reserve();
+            let first = range.start;
+            let origin = ui.cursor().min.y + 11.;
+            rows.draw(
+                slot,
+                range.clone().take_while(|i| *i < body.len()).map(|i| {
+                    let top = origin + 22. * (i - first) as f32;
+                    (i, top, top + 22.)
+                }),
+            );
+            egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: rows.left as i8,
+                    right: 14,
+                    top: 12,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    for i in range.take_while(|i| *i < body.len()) {
+                        // When pinned to the log tail, the viewport height
+                        // need not be an integer number of text rows.
+                        if log.is_some() && ui.cursor().min.y < ui.clip_rect().min.y {
+                            ui.allocate_space(egui::vec2(0., 20.));
+                            continue;
                         }
-                    });
-            });
+                        let line = body.line(i);
+                        let job = highlight(
+                            line,
+                            lang,
+                            ui.visuals().dark_mode,
+                            ui.visuals().text_color(),
+                        );
+                        let galley = ui.fonts_mut(|f| f.layout_job(job));
+                        let hit =
+                            ui.add(egui::Label::new(galley.clone()).extend().selectable(true));
+                        let base = body.offset(i);
+                        for n in search.hits.lower(base as u64)..search.hits.len {
+                            let Some(at) = search.hits.get(n) else {
+                                break;
+                            };
+                            let start = at as usize - base;
+                            if start >= line.len() {
+                                break;
+                            }
+                            let pos = |byte| {
+                                galley.pos_from_cursor(egui::text::CCursor::new(
+                                    line[..byte].chars().count(),
+                                ))
+                            };
+                            let a = pos(start);
+                            let b = pos((start + search.query.len()).min(line.len()));
+                            let mark = a.union(b).translate(hit.rect.min.to_vec2());
+                            if n == search.current {
+                                let clip = ui.clip_rect();
+                                if reveal
+                                    && (mark.right() > clip.right() || mark.left() < clip.left())
+                                {
+                                    ui.scroll_to_rect(mark, Some(egui::Align::Center));
+                                }
+                            }
+                            ui.painter().rect_filled(
+                                mark,
+                                2.,
+                                super::file_find::ink(ui, n == search.current),
+                            );
+                        }
+                    }
+                });
+        },
+    );
     if let Some(state) = log
         && state.following
         && output.state.offset.y + output.inner_rect.height() + 2. < output.content_size.y

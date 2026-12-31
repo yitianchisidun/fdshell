@@ -1,4 +1,7 @@
 //! Linux host counters over a single read-only SFTP channel. No shell commands.
+pub(crate) use super::mounts::Disk;
+#[cfg(test)]
+pub(crate) use super::mounts::Space;
 use super::{Channel, Frame, INVALID, Result};
 use crate::{Profile, egui};
 use std::{
@@ -16,7 +19,7 @@ const WARMUP: Duration = Duration::from_millis(250);
 const PERIOD: Duration = Duration::from_secs(1);
 const HISTORY_LIMIT: usize = 64;
 
-fn counter_text(data: &[u8], limit: u32) -> Result<Option<String>> {
+fn counter_bytes(data: &[u8], limit: u32) -> Result<Option<&[u8]>> {
     if data.first() == Some(&101) {
         return Ok(None);
     }
@@ -28,9 +31,24 @@ fn counter_text(data: &[u8], limit: u32) -> Result<Option<String>> {
     if bytes.len() > limit as usize || !frame.0.is_empty() {
         return Err(INVALID);
     }
+    Ok(Some(bytes))
+}
+
+fn counter_text(data: &[u8], limit: u32) -> Result<Option<String>> {
+    let Some(bytes) = counter_bytes(data, limit)? else {
+        return Ok(None);
+    };
     // Ignore incomplete trailing records, including a cut UTF-8 character.
     let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     Ok(std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned))
+}
+
+// Ignore undecodable and partial rows without losing unrelated mounts.
+fn mount_text(data: &[u8]) -> String {
+    data.split_inclusive(|&b| b == b'\n')
+        .filter(|line| line.ends_with(b"\n"))
+        .filter_map(|line| std::str::from_utf8(line).ok())
+        .collect()
 }
 
 impl Channel {
@@ -44,7 +62,33 @@ impl Channel {
         Ok((baseline, next))
     }
 
-    // Three bounded SFTP rounds for all fixed paths. No outstanding read
+    // procfs can return short chunks even before EOF. Bound both round
+    // trips and bytes so a long mount table cannot starve other metrics.
+    async fn mount_table(&mut self, handle: &[u8], first: &[u8]) -> Result<Option<String>> {
+        let Some(first) = counter_bytes(first, 16384)? else {
+            return Ok(None);
+        };
+        let mut table = first.to_vec();
+        for _ in 1..16 {
+            if table.is_empty() {
+                break;
+            }
+            let mut tail = [0_u8; 12];
+            tail[..8].copy_from_slice(&(table.len() as u64).to_be_bytes());
+            tail[8..].copy_from_slice(&16384_u32.to_be_bytes());
+            let data = self.packet(5, handle, &tail, 16384 + 9).await?;
+            let Some(bytes) = counter_bytes(&data, 16384)? else {
+                break;
+            };
+            if bytes.is_empty() {
+                break;
+            }
+            table.extend_from_slice(bytes);
+        }
+        Ok(Some(mount_text(&table)))
+    }
+
+    // Batch all fixed paths. No outstanding read
     // remains when we close the handles. On error the channel is discarded.
     async fn counters<const N: usize>(
         &mut self,
@@ -83,8 +127,14 @@ impl Channel {
         let reads = self.read_batch(handles.len(), 16384 + 9).await?;
         let mut values = std::array::from_fn(|_| None);
         for (&(i, handle), data) in handles.iter().zip(reads) {
+            values[i] = if !self.agent && specs[i].0 == "/proc/self/mountinfo" {
+                self.mount_table(handle, &data).await?
+            } else {
+                counter_text(&data, specs[i].1)?
+            };
+        }
+        for &(_, handle) in &handles {
             self.send_request(4, handle, &[]).await?;
-            values[i] = counter_text(&data, specs[i].1)?;
         }
         for close in self.read_batch(handles.len(), 4096).await? {
             if super::send::status(&close)? != 0 {
@@ -325,7 +375,7 @@ fn network(counters: &Counters) -> Option<(u64, u64)> {
 #[derive(Clone)]
 pub(crate) struct Sample {
     pub loading_details: bool,
-    pub disks: Arc<[super::mounts::Disk]>,
+    pub disks: Arc<[Disk]>,
     pub at: Instant,
     cpus: Vec<Cpu>,
     pub memory: Option<(u64, u64)>,
@@ -411,7 +461,10 @@ impl Details {
         let [ips, info] = c
             .counters([
                 ("/proc/net/if_inet6", 8192),
-                ("/proc/self/mountinfo", if c.statvfs { 16384 } else { 0 }),
+                (
+                    "/proc/self/mountinfo",
+                    if c.statvfs || !c.agent { 16384 } else { 0 },
+                ),
             ])
             .await?;
         // Leave at least five seconds for the entire statvfs batch.
@@ -493,6 +546,7 @@ pub(crate) struct Monitor {
     painted: bool,
     pub processes: super::processes::Processes,
     pub visible: Option<bool>,
+    pub local_mounts: bool,
     pub history: VecDeque<Arc<Sample>>,
     task: Option<Task>,
     pub error: Option<&'static str>,
@@ -579,9 +633,13 @@ pub(crate) async fn loopback(cmd: std::process::Command) -> Result<()> {
         first.addresses.get("eth0").map(String::as_str),
         Some("2001:db8::1")
     );
-    assert_eq!(first.disks.len(), 2);
-    assert_eq!(first.disks[0].available, 58 << 30);
-    assert_eq!(first.disks[1].used, 9 << 30);
+    assert_eq!(first.disks.len(), 3);
+    assert!(first.disks[2].space.is_none());
+    assert_eq!(
+        first.disks[0].space.as_ref().ok_or(ERROR)?.available,
+        58 << 30
+    );
+    assert_eq!(first.disks[1].space.as_ref().ok_or(ERROR)?.used, 9 << 30);
     assert_eq!(first.disks[1].mount, "/home");
     assert_eq!(first.cores(), 4);
     assert_eq!(first.system, "Ubuntu 22.04 LTS");
@@ -599,6 +657,18 @@ pub(crate) async fn loopback(cmd: std::process::Command) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mount_table_keeps_complete_utf8_paths_beyond_first_chunk() {
+        let mut data = b"1 1 1:1 / /mnt/\xff rw - ext4 /dev/sda1 rw\n".to_vec();
+        data.extend("12345678\n".repeat(2048).as_bytes());
+        let row = "2 1 1:2 / /data/磁盘 rw - xfs /dev/user rw\n";
+        data.extend(row.as_bytes());
+        data.extend(b"3 1 1:3 / /other rw - xfs /dev/partial rw");
+        let text = mount_text(&data);
+        assert!(text.ends_with(row));
+        assert!(!text.contains("/dev/sda1"));
+    }
+
     #[test]
     fn warmup_precedes_details_and_slow_rounds_never_catch_up() {
         assert_eq!(next_delay(true, DEADLINE), Duration::from_millis(250));

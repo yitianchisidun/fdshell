@@ -23,7 +23,7 @@ pub(super) fn separator(ui: &Ui, rect: Rect) {
 pub(super) struct Grid<'a> {
     id: Option<egui::Id>,
     hits: &'a [usize],
-    overlay: Option<(egui::Id, Rect)>,
+    overlay: Option<Rect>,
     current: Option<usize>,
     column: Option<usize>,
     filter: Option<usize>,
@@ -38,7 +38,6 @@ pub(super) struct Grid<'a> {
     pub leave_editor: bool,
     pub detail: Option<(usize, usize)>,
     pub anchor: Option<(egui::Id, Rect)>,
-    pub search_offset: usize,
     pub viewport_height: Option<f32>,
     pub stepping: bool,
 }
@@ -312,17 +311,13 @@ pub(super) fn find<'a>(
     let mut step = None;
     let header = if statement_batch(v) { ROW } else { HEADER };
     let height = if width < 390. { 74. } else { 40. };
-    let top = bounds.top() + header + 6.;
-    let bottom = (bounds.bottom() - height - 50.).max(top);
-    let dock = key.with("dock");
-    let below = ui.data(|d| d.get_temp::<bool>(dock).unwrap_or(false));
-    egui::Area::new(key.with("overlay"))
+    // Anchor to the grid, never to the matching row. On very short panes
+    // keep enough room for a whole result below the find controls.
+    let top = bounds.top() + (bounds.height() - height - ROW - 52.).clamp(0., header + 6.);
+    let panel = egui::Area::new(key.with("overlay"))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::RIGHT_TOP)
-        .fixed_pos(egui::pos2(
-            bounds.right() - 9.,
-            if below { bottom } else { top },
-        ))
+        .fixed_pos(egui::pos2(bounds.right() - 9., top))
         .movable(false)
         .show(ui.ctx(), |ui| {
             theme::find_panel(ui, width, |ui| {
@@ -436,7 +431,6 @@ pub(super) fn find<'a>(
     if close {
         ui.data_mut(|d| {
             d.remove::<usize>(key);
-            d.remove::<bool>(dock);
             d.remove::<bool>(column_key);
         });
         if filtering {
@@ -448,13 +442,7 @@ pub(super) fn find<'a>(
     }
     ui.data_mut(|d| d.insert_temp(column_key, filtering));
     grid.hits = cache.indices();
-    grid.overlay = Some((
-        dock,
-        egui::Rect::from_min_size(
-            egui::pos2(bounds.right() - width - 19., top),
-            vec2(width + 10., height),
-        ),
-    ));
+    grid.overlay = Some(panel.response.rect);
     if filtering {
         grid.filter = field.filter(|&j| j < v.columns.len() && !term.is_empty());
         grid.seek |= focus;
@@ -645,6 +633,37 @@ pub(super) fn draw(
             (start - fixed - previous).max(0.)
         }
     };
+    let fixed_origin = ui.available_rect_before_wrap().min;
+    let height = grid
+        .viewport_height
+        .unwrap_or_else(|| ui.available_height());
+    let target = grid.current.and_then(|cell| {
+        let row = cell.checked_div(widths.len())?;
+        Some((showing.binary_search(&row).ok()?, cell % widths.len()))
+    });
+    // Only add scrollable leading space when the first results would
+    // otherwise be hidden behind the panel. The header and footer never move.
+    let clearance = grid.overlay.map_or(0., |panel| {
+        let covered = (panel.bottom() + 6. - fixed_origin.y - header).max(0.);
+        if grid.filter.is_some() && !showing.is_empty() {
+            return covered;
+        }
+        let Some((row, col)) = target else { return 0. };
+        if row as f32 * ROW < covered {
+            let x = if col < pins {
+                0.
+            } else {
+                seek_column(col).min((width - ui.available_width()).max(0.))
+            };
+            let right = fixed_origin.x + gutter_width + widths[..=col].iter().sum::<f32>() - x;
+            if right + 5. <= panel.left() {
+                return 0.;
+            }
+        }
+        covered
+    });
+    let inset = (clearance - target.map_or(0., |(row, _)| row as f32 * ROW)).max(0.);
+    let data_top = header + inset;
     if let Some(e) = grid.editor.as_mut()
         && std::mem::take(&mut e.reveal)
         && e.position().1 < widths.len()
@@ -655,10 +674,9 @@ pub(super) fn draw(
         }
         if r >= v.rows.len() {
             scroll = scroll.vertical_scroll_offset(
-                (header + (showing.iter().position(|&row| row == r).unwrap_or(r) + 1) as f32 * ROW
-                    - grid
-                        .viewport_height
-                        .unwrap_or_else(|| ui.available_height())
+                (data_top
+                    + (showing.iter().position(|&row| row == r).unwrap_or(r) + 1) as f32 * ROW
+                    - height
                     + 10.)
                     .max(0.),
             );
@@ -671,32 +689,29 @@ pub(super) fn draw(
     {
         scroll = scroll.horizontal_scroll_offset(seek_column(col));
     } else if grid.seek
-        && let Some(cell) = grid.current
-        && !widths.is_empty()
+        && let Some((row, col)) = target
     {
-        let col = cell % widths.len();
         if col >= pins {
             scroll = scroll.horizontal_scroll_offset(seek_column(col));
         }
-        let y =
-            header + ROW * ((cell / widths.len()).saturating_sub(grid.search_offset) as f32 + 0.5);
-        scroll = scroll.vertical_scroll_offset((y - ui.available_height() * 0.45).max(0.));
+        let free = (height - header - clearance - ROW).max(0.);
+        scroll = scroll
+            .vertical_scroll_offset((inset + row as f32 * ROW - clearance - free * 0.45).max(0.));
     }
     ui.spacing_mut().item_spacing.y = 0.;
     // The scrolled origin is rounded to pixels. Adding the fractional
     // offset back to it would make fixed rows and columns oscillate.
-    let fixed_origin = ui.available_rect_before_wrap().min;
     scroll
         .show_viewport(ui, |ui, viewport| {
             let p = theme::colors(ui);
             let (ink, muted, blue) = (p.ink, p.muted, p.blue);
             let origin = ui.next_widget_position();
-            ui.set_min_size(vec2(width, header + showing.len() as f32 * ROW));
+            ui.set_min_size(vec2(width, data_top + showing.len() as f32 * ROW));
             let clip = ui
                 .clip_rect()
                 .intersect(Rect::from_min_size(fixed_origin, viewport.size()));
-            let first = (viewport.min.y / ROW).floor() as usize;
-            let last = (((viewport.max.y - header) / ROW).ceil() as usize).min(showing.len());
+            let first = ((viewport.min.y - inset).max(0.) / ROW).floor() as usize;
+            let last = (((viewport.max.y - data_top) / ROW).ceil() as usize).min(showing.len());
             let head = fixed_origin.y;
             let mut left = fixed.max(gutter_width);
             let mut first_col = pins;
@@ -706,7 +721,20 @@ pub(super) fn draw(
                 first_col += 1;
             }
             let selected_id = id.with(("selected-cell", v.index, offset));
-            let picked = ui.data(|d| d.get_temp::<(usize, usize)>(selected_id));
+            let stored = ui.data(|d| d.get_temp::<(usize, usize)>(selected_id));
+            // Tab and keyboard editing can move the active cell without a click.
+            let editing = grid.editor.as_ref().filter(|e| e.inline).map(|e| {
+                let (row, col) = e.position();
+                (row + 1, col)
+            });
+            let picked = editing.or_else(|| {
+                stored.filter(|&(row, _)| {
+                    grid.actions
+                        .as_ref()
+                        .is_none_or(|a| a.rows.contains(&(row - 1)))
+                })
+            });
+            let mut next_pick = picked;
             let mut labels = super::cells::GridText::default();
             let plain_click = ui.input(|s| s.modifiers.is_none());
             // The header shares the horizontal offset, but never scrolls off vertically.
@@ -716,7 +744,7 @@ pub(super) fn draw(
                 } else {
                     (
                         showing[visible - 1] + 1,
-                        origin.y + header + (visible - 1) as f32 * ROW,
+                        origin.y + data_top + (visible - 1) as f32 * ROW,
                     )
                 };
                 ui.set_clip_rect(if i == 0 {
@@ -733,10 +761,11 @@ pub(super) fn draw(
                 }
                 let hit = ui.interact(rect, id.with(("grid-row", i)), egui::Sense::hover());
                 let marked = i != 0
-                    && grid
-                        .actions
-                        .as_ref()
-                        .is_some_and(|a| a.rows.contains(&(i - 1)));
+                    && (picked.is_some_and(|(row, _)| row == i)
+                        || grid
+                            .actions
+                            .as_ref()
+                            .is_some_and(|a| a.rows.contains(&(i - 1))));
                 let removed = i > 0
                     && grid
                         .editor
@@ -748,10 +777,6 @@ pub(super) fn draw(
                         0.,
                         muted.gamma_multiply(if marked { 0.24 } else { 0.13 }),
                     );
-                    if marked {
-                        ui.painter()
-                            .rect_filled(rect.with_max_x(rect.left() + 2.), 0., p.focus);
-                    }
                 } else if i == 0 {
                     ui.painter().rect_filled(rect, 0., super::rail_color(ui));
                 } else if marked {
@@ -764,15 +789,15 @@ pub(super) fn draw(
                             ui.visuals().selection.bg_fill
                         },
                     );
-                    ui.painter()
-                        .rect_filled(rect.with_max_x(rect.left() + 2.), 0., p.focus);
                 } else {
                     super::theme::band(ui, rect, offset + visible - 1);
-                    super::theme::table_row(
-                        ui,
-                        rect,
-                        &hit,
-                        grid.actions.is_none() && picked.is_some_and(|(r, _)| r == i),
+                    super::theme::table_row(ui, rect, &hit, false);
+                }
+                if marked {
+                    ui.painter().rect_filled(
+                        rect.with_min_x(clip.left()).with_max_x(clip.left() + 2.),
+                        0.,
+                        p.focus,
                     );
                 }
                 let displacement = if pins > 0 {
@@ -793,6 +818,7 @@ pub(super) fn draw(
                     if grid.filter.is_some() {
                         a.rows.retain(|r| showing.binary_search(r).is_ok());
                     }
+                    next_pick = None;
                     grid.leave_editor = true;
                 }
                 let text = if removed {
@@ -1054,7 +1080,7 @@ pub(super) fn draw(
                             }
                             continue;
                         }
-                        let draft = grid.editor.as_ref().and_then(|e| e.staged(i - 1, j));
+                        let draft = grid.editor.as_ref().and_then(|e| e.pending_cell(i - 1, j));
                         let original = v.rows.get(i - 1).map_or_else(
                             || {
                                 v.info
@@ -1064,16 +1090,9 @@ pub(super) fn draw(
                             },
                             |row| row[j].as_str(),
                         );
-                        let value = draft.unwrap_or(original);
+                        let value = draft.map_or(original, |v| v.unwrap_or("NULL"));
                         let n = (i - 1) * widths.len() + j;
                         let selected = grid.current == Some(n);
-                        if selected
-                            && grid.seek
-                            && let Some((dock, top)) = grid.overlay
-                        {
-                            ui.data_mut(|d| d.insert_temp(dock, top.intersects(cell)));
-                            ui.ctx().request_repaint();
-                        }
                         let matched = selected || grid.hits.binary_search(&n).is_ok();
                         if matched {
                             ui.painter().rect_filled(
@@ -1107,17 +1126,16 @@ pub(super) fn draw(
                                     a.rows.retain(|r| showing.binary_search(r).is_ok());
                                 }
                             }
-                            ui.data_mut(|d| d.insert_temp(selected_id, (i, j)));
+                            next_pick = grid
+                                .actions
+                                .as_ref()
+                                .is_none_or(|a| a.rows.contains(&(i - 1)))
+                                .then_some((i, j));
                             ui.ctx().request_repaint();
                         }
-                        if picked == Some((i, j)) {
-                            // Keep the active column legible without boxing in the cell.
-                            let edge = cell.shrink2(vec2(3., 0.));
-                            ui.painter().rect_filled(
-                                edge.with_min_y(edge.bottom() - 2.),
-                                1.,
-                                if marked { p.current_ink } else { p.indicator },
-                            );
+                        let active = !removed && picked == Some((i, j));
+                        if active {
+                            super::sql_value::active_cell(ui, cell, matched);
                         }
                         if !removed
                             && grid.editor.as_ref().is_none_or(|e| !e.saving())
@@ -1152,12 +1170,28 @@ pub(super) fn draw(
                         } else {
                             ink
                         };
-                        let clipped = if removed || draft.is_some() {
+                        // Use the typed null flag: the actual text "NULL" remains visible.
+                        let hide_null = active
+                            && draft.map_or_else(
+                                || {
+                                    if i <= v.rows.len() {
+                                        !v.excluded[j] && v.nulls[i - 1][j]
+                                    } else {
+                                        v.info.get(j).and_then(Option::as_ref).is_some_and(|info| {
+                                            info.nullable && info.default.is_none()
+                                        })
+                                    }
+                                },
+                                |v| v.is_none(),
+                            );
+                        let clipped = if hide_null {
+                            false
+                        } else if removed || draft.is_some() {
                             super::cells::styled(ui, cell, value, true, color, right, removed)
                         } else {
                             labels.draw(ui, cell, original, color, right)
                         };
-                        if !removed && picked == Some((i, j)) {
+                        if active {
                             let more = super::sql_value::field_button(ui, cell, (i - 1, j));
                             if more.clicked() {
                                 grid.detail = Some((i - 1, j));
@@ -1166,7 +1200,10 @@ pub(super) fn draw(
                         } else {
                             super::cells::overflow(&action, clipped, value);
                         }
-                        if !removed && draft.is_some() {
+                        if active && draft.is_some() {
+                            ui.painter()
+                                .circle_filled(cell.left_top() + vec2(4., 4.), 2.5, p.warn);
+                        } else if !removed && draft.is_some() {
                             ui.painter().hline(
                                 cell.x_range(),
                                 cell.bottom() - 1.5,
@@ -1185,6 +1222,13 @@ pub(super) fn draw(
                 }
                 line(ui, rect);
             }
+            if next_pick != stored {
+                ui.data_mut(|d| match next_pick {
+                    Some(pos) => d.insert_temp(selected_id, pos),
+                    None => d.remove::<(usize, usize)>(selected_id),
+                });
+                ui.ctx().request_repaint();
+            }
             ui.set_clip_rect(clip);
             if rows.is_empty() {
                 ui.painter().text(
@@ -1201,6 +1245,8 @@ pub(super) fn draw(
 
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod selection_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

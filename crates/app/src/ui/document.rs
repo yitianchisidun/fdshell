@@ -40,8 +40,11 @@ impl Section<'_> {
         } else {
             String::new()
         };
-        let origin =
-            ui.max_rect().min + vec2(ruling.left, PAD + ROW * (self.offset + start) as f32);
+        let origin = ui.max_rect().min
+            + vec2(
+                ruling.left,
+                PAD + ROW * (search.leading_rows + self.offset + start) as f32,
+            );
         let size = vec2(
             (ui.max_rect().width() - ruling.left - 14.).max(20.),
             ROW * (end - start) as f32,
@@ -87,9 +90,7 @@ impl Section<'_> {
             .font(egui::FontId::monospace(super::theme::BODY))
             .cursor_at_end(false)
             .layouter(&mut layout);
-        let slot = ruling.reserve();
-        let output = super::caret::code_edit(&mut sub, edit);
-        ruling.text(slot, &output, self.offset + start, self.rows - start);
+        let output = ruling.edit(&mut sub, edit, self.offset + start, self.rows - start);
         ui.expand_to_include_rect(rect.union(output.response.rect));
         if output.response.changed() && self.editable {
             let (range, inserted) = window.diff(&value);
@@ -121,10 +122,11 @@ pub(super) fn editor(
         .animated(false)
         .id_salt(id);
     let mut locating = false;
+    let mut selected = None;
     if search.jump
         && let Some(at) = search.selected()
     {
-        let row = if let Some(view) = &mut d.wide {
+        selected = if let Some(view) = &mut d.wide {
             let i = view
                 .offsets
                 .partition_point(|&(p, _)| p <= at)
@@ -140,10 +142,12 @@ pub(super) fn editor(
         } else {
             d.lines.as_ref().map(|lines| lines.row(at as usize))
         };
-        if let Some(row) = row {
-            area = area
-                .vertical_scroll_offset((row as f32 * ROW - ui.available_height() * 0.48).max(0.));
-        }
+    }
+    let top = super::file_find::leading_rows(search, selected, false) as f32 * ROW;
+    if let Some(row) = selected {
+        area = area.vertical_scroll_offset(
+            (top + row as f32 * ROW - ui.available_height() * 0.48).max(0.),
+        );
     }
     let total = d
         .wide
@@ -154,7 +158,8 @@ pub(super) fn editor(
     let ruling = super::viewer::ruling::Ruling::new(ui, total, false);
     let output = area.show_viewport(ui, |ui, viewport| {
         ruling.clip(ui);
-        ui.set_min_height(total as f32 * ROW + 2. * PAD);
+        let viewport = viewport.translate(vec2(0., -top));
+        ui.set_min_height(top + total as f32 * ROW + 2. * PAD);
         if let Some(view) = &mut d.wide {
             let first = ((viewport.top() - PAD) / ROW).max(0.) as usize;
             let i = view.offsets[..view.data.len()]

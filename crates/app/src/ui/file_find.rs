@@ -8,6 +8,32 @@ use crate::files::{
 use egui::{Key, Modifiers, Ui, vec2};
 use tokio::runtime::Handle;
 
+/// Keep the text field anchored while hits are collected or the scope changes.
+pub(super) fn overlay(ui: &Ui, id: egui::Id) -> (egui::Area, f32, f32) {
+    let rect = ui.available_rect_before_wrap().shrink(10.);
+    let width = (rect.width() - 12.).clamp(260., 460.);
+    let area = egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(rect.right_top())
+        .movable(false)
+        .fade_in(false);
+    (area, width, rect.height())
+}
+
+/// A hit on one of the first rows cannot scroll to the middle. Keep its
+/// clearance while the worker matches the next keystroke, so typing does not
+/// alternate between a displaced first line and the normal layout.
+pub(super) fn leading_rows(f: &mut Find, row: Option<usize>, full: bool) -> usize {
+    if !f.open || f.query.is_empty() {
+        f.leading_rows = 0;
+    } else if let Some(row) = row {
+        let covered: usize = if full || f.replace { 4 } else { 2 };
+        f.leading_rows = covered.saturating_sub(row);
+    }
+    f.leading_rows
+}
+
 fn replace(f: &mut Find, d: &mut Draft, all: bool, rt: &Handle, ctx: &egui::Context) {
     let Some(at) = f.selected() else { return };
     if d.saving() || d.confirm != Confirm::None || f.query.is_empty() {
@@ -91,6 +117,7 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
         f.open = true;
         f.focus = true;
         f.replace = writable && change;
+        f.jump = f.selected().is_some();
     }
     if !f.open {
         return;
@@ -118,118 +145,101 @@ pub(super) fn bar(ui: &mut Ui, id: egui::Id, v: &mut Preview, rt: &Handle) {
             }
         }
     }
-    let rect = ui.available_rect_before_wrap().shrink(10.);
-    let width = (rect.width() - 22.).clamp(260., 418.);
-    egui::Area::new(id.with("file-search"))
-        .order(egui::Order::Foreground)
-        .pivot(if f.dock_bottom {
-            egui::Align2::RIGHT_BOTTOM
-        } else {
-            egui::Align2::RIGHT_TOP
-        })
-        .fixed_pos(if f.dock_bottom {
-            rect.right_bottom()
-        } else {
-            rect.right_top()
-        })
-        .movable(false)
-        .fade_in(false)
-        .show(ui.ctx(), |ui| {
-            super::theme::find_panel(ui, width, |ui| {
-                ui.horizontal(|ui| {
-                    let n = f.hits.len;
-                    let count = if f.query.is_empty() {
-                        String::new()
-                    } else if blocked || f.busy() || loading {
-                        "…".into()
-                    } else if n == 0 {
-                        "0".into()
-                    } else {
-                        format!("{}/{}", f.current + 1, n)
-                    };
-                    let mut input = ui
-                        .allocate_ui_with_layout(
-                            vec2(
-                                (width
-                                    - super::theme::FIND_STEP_WIDTH
-                                    - if writable {
-                                        super::controls::action_width(
-                                            ui,
-                                            l("替换"),
-                                            super::Role::Secondary,
-                                        ) + super::theme::FIND_GAP
-                                    } else {
-                                        0.
-                                    })
-                                .max(74.),
+    let (area, width, _) = overlay(ui, id.with("file-search"));
+    area.default_width(width + 12.).show(ui.ctx(), |ui| {
+        super::theme::find_panel(ui, width, |ui| {
+            ui.horizontal(|ui| {
+                let n = f.hits.len;
+                let count = if f.query.is_empty() {
+                    String::new()
+                } else if blocked || f.busy() || loading {
+                    "…".into()
+                } else if n == 0 {
+                    "0".into()
+                } else {
+                    format!("{}/{}", f.current + 1, n)
+                };
+                let mut input = ui
+                    .allocate_ui_with_layout(
+                        vec2(
+                            (width
+                                - super::theme::FIND_STEP_WIDTH
+                                - if writable {
+                                    super::controls::action_width(
+                                        ui,
+                                        l("替换"),
+                                        super::Role::Secondary,
+                                    ) + super::theme::FIND_GAP
+                                } else {
+                                    0.
+                                })
+                            .max(74.),
+                            28.,
+                        ),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            super::search_field(
+                                ui,
+                                field_id,
+                                &mut f.query,
+                                l(if logs { "在当前页查找" } else { "查找" }),
+                                &count,
                                 28.,
-                            ),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                super::search_field(
-                                    ui,
-                                    field_id,
-                                    &mut f.query,
-                                    l(if logs { "在当前页查找" } else { "查找" }),
-                                    &count,
-                                    28.,
-                                    512,
-                                )
-                            },
-                        )
-                        .inner;
-                    if std::mem::take(&mut f.focus) {
-                        input.response.request_focus();
-                        input
-                            .state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(f.query.chars().count()),
-                            )));
-                        input.state.store(ui.ctx(), field_id);
-                    }
-                    if input.response.changed() {
-                        f.anchor = 0;
-                        f.changed();
-                        run = None;
-                    }
-                    if let Some(back) = super::search_step(ui, f.hits.len > 0 && !blocked) {
-                        step = Some(back);
-                        input.response.request_focus();
-                    }
-                    if writable && super::secondary(ui, l("替换")) {
-                        f.replace = !f.replace;
-                    }
-                    close |= crate::ui::close_button(ui).clicked();
-                });
-                if f.replace && writable {
-                    ui.horizontal(|ui| {
-                        ui.add(crate::ui::theme::entry(
-                            crate::ui::theme::line_edit(&mut f.replacement)
-                                .id(replacement_id)
-                                .char_limit(2048)
-                                .desired_width((width - 196.).max(60.))
-                                .hint_text(l("替换")),
-                        ));
-                        ui.add_enabled_ui(
-                            !blocked && !loading && !f.busy() && f.hits.len > 0,
-                            |ui| {
-                                if super::secondary(ui, l("替换")) {
-                                    run = Some(false);
-                                }
-                                if super::secondary(ui, l("全部替换")) {
-                                    run = Some(true);
-                                }
-                            },
-                        );
-                    });
+                                512,
+                            )
+                        },
+                    )
+                    .inner;
+                if std::mem::take(&mut f.focus) {
+                    input.response.request_focus();
+                    input
+                        .state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(f.query.chars().count()),
+                        )));
+                    input.state.store(ui.ctx(), field_id);
                 }
-                if let Some(error) = f.error {
-                    ui.colored_label(ui.visuals().error_fg_color, l(error));
+                if input.response.changed() {
+                    f.anchor = 0;
+                    f.changed();
+                    run = None;
                 }
+                if let Some(back) = super::search_step(ui, f.hits.len > 0 && !blocked) {
+                    step = Some(back);
+                    input.response.request_focus();
+                }
+                if writable && super::secondary(ui, l("替换")) {
+                    f.replace = !f.replace;
+                    f.jump = f.selected().is_some();
+                }
+                close |= crate::ui::close_button(ui).clicked();
             });
+            if f.replace && writable {
+                ui.horizontal(|ui| {
+                    ui.add(crate::ui::theme::entry(
+                        crate::ui::theme::line_edit(&mut f.replacement)
+                            .id(replacement_id)
+                            .char_limit(2048)
+                            .desired_width((width - 196.).max(60.))
+                            .hint_text(l("替换")),
+                    ));
+                    ui.add_enabled_ui(!blocked && !loading && !f.busy() && f.hits.len > 0, |ui| {
+                        if super::secondary(ui, l("替换")) {
+                            run = Some(false);
+                        }
+                        if super::secondary(ui, l("全部替换")) {
+                            run = Some(true);
+                        }
+                    });
+                });
+            }
+            if let Some(error) = f.error {
+                ui.colored_label(ui.visuals().error_fg_color, l(error));
+            }
         });
+    });
     if close {
         *f = Find::default();
         ui.memory_mut(|m| m.request_focus(id));

@@ -28,6 +28,7 @@ impl Drop for Pending {
 pub(crate) struct Workspace {
     pub(crate) link: crate::storage::topics::Link,
     opening: bool,
+    pub(crate) connection_time: Option<crate::task::Opening>,
     inspect_next: Option<u64>,
     recent: Vec<String>,
     restore_recent: bool,
@@ -65,7 +66,7 @@ pub(crate) struct Workspace {
 const TEMPLATE: &str = "{\n  \"message\": \"hello\"\n}";
 const DRAFT_LIMIT: usize = 128;
 const DRAFT_BYTES: usize = 16 * 1024 * 1024;
-const PAYLOAD_BYTES: usize = 1 << 20;
+pub(super) const PAYLOAD_BYTES: usize = 1 << 20;
 fn resource_label(item: &Item, exchanges: bool) -> &str {
     // Keep the empty AMQP exchange distinct from a literal "(default)".
     if exchanges && item.name.is_empty() {
@@ -238,6 +239,9 @@ impl Workspace {
         if req.op == "read" {
             self.stop_current();
         }
+        if req.op == "list" {
+            self.connection_time = Some(crate::task::Opening::start());
+        }
         self.pending = Some(self.launch(ui.ctx(), p, rt, req));
     }
     fn launch(&self, ctx: &egui::Context, p: &Profile, rt: &Runtime, req: Request) -> Pending {
@@ -246,6 +250,7 @@ impl Workspace {
         let r = req.clone();
         let ctx = ctx.clone();
         let (tx, rx) = oneshot::channel();
+        let timing = self.connection_time.clone().filter(|_| req.op == "list");
         let task = rt.spawn(async move {
             let result = async {
                 let secret = if password.is_empty() {
@@ -256,6 +261,9 @@ impl Workspace {
                 queue::run(&profile, &secret, &r).await
             }
             .await;
+            if let Some(clock) = timing {
+                clock.finish(result.is_ok());
+            }
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -539,7 +547,29 @@ impl Workspace {
         self.reset_route();
         true
     }
+    fn can_reuse(&self, p: &Profile) -> bool {
+        !p.protect && self.pending.is_none() && self.confirm.is_none() && self.replay.is_none()
+    }
+    fn resolve_reuse(&mut self, ctx: &egui::Context, p: &Profile) {
+        if self.history.pending_reuse.is_none() {
+            return;
+        }
+        let allowed = self.can_reuse(p);
+        let edited = !self.request.payload.is_empty() && self.request.payload != TEMPLATE;
+        let Some(msg) = self.history.reuse_message(ctx, p, allowed, edited) else {
+            return;
+        };
+        let Ok(body) = std::str::from_utf8(&msg.body) else {
+            return;
+        };
+        self.request.payload = body.to_owned();
+        self.format = serde_json::from_str::<serde::de::IgnoredAny>(body).is_ok();
+        self.valid_json = Some(self.format);
+        self.compose = true;
+        ctx.request_repaint();
+    }
     fn reset_route(&mut self) {
+        self.history.pending_reuse = None;
         self.request.broker.clear();
         self.request.partition = 0;
         self.request.offset = -1;
@@ -1098,16 +1128,9 @@ impl Workspace {
                     if !r.msg.body.is_empty() && icon(ui, "copy", r.copy_label()) {
                         r.copy_body(ui);
                     }
-                    if !p.protect
-                        && self.replay.is_none()
-                        && !r.preview.binary
-                        && icon(ui, "paste", "填入发布区")
-                        && let Ok(body) = std::str::from_utf8(&r.msg.body)
+                    if self.can_reuse(p) && r.reusable(&p.driver) && icon(ui, "paste", "填入发布区")
                     {
-                        self.request.payload = body.to_owned();
-                        self.format = serde_json::from_str::<serde_json::Value>(body).is_ok();
-                        self.valid_json = Some(self.format);
-                        self.compose = true;
+                        self.history.pending_reuse = Some(r.seq);
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1261,7 +1284,11 @@ impl Workspace {
             if blocked && self.pending.is_some() && self.history.rows.is_empty() {
                 loading_panel(ui, log, false);
             } else {
-                match self.history.list(ui, log.height().max(1.), &p.driver) {
+                let reuse = self.can_reuse(p);
+                match self
+                    .history
+                    .message_list(ui, log.height().max(1.), &p.driver, reuse)
+                {
                     feed::Change::Selected => {
                         self.inspect_next = self.history.selected;
                         ui.ctx().request_repaint();
@@ -1274,9 +1301,10 @@ impl Workspace {
                 }
             }
         });
-        if !cmd.is_empty() {
+        if !cmd.is_empty() && self.history.pending_reuse.is_none() {
             self.start(ui, p, rt, cmd);
         }
+        self.resolve_reuse(ui.ctx(), p);
     }
 }
 

@@ -579,9 +579,6 @@ impl Editor {
         }
         self.other.get(&(row, col)).map(|v| v.as_deref())
     }
-    pub fn staged(&self, row: usize, col: usize) -> Option<&str> {
-        self.pending_cell(row, col).map(|v| v.unwrap_or("NULL"))
-    }
     fn collect(&self) -> Changes {
         let mut changes = self.other.clone();
         if self.changed() {
@@ -1111,7 +1108,7 @@ mod tests {
             b.edit_cell(&p,1,1)?;
             let e=b.editor.as_mut().ok_or(FAIL)?;
             assert!(e.dirty() && !e.changed());
-            assert_eq!(e.staged(0,1),Some(value));
+            assert_eq!(e.pending_cell(0,1),Some(Some(value)));
             e.value="Updated".into();
             b.edit_cell(&p,1,3)?;
             b.editor.as_mut().ok_or(FAIL)?.value="East".into();

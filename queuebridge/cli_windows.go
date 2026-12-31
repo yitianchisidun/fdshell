@@ -37,7 +37,7 @@ func localEndpoint(ctx context.Context, e *engine) (string, error) {
 	if !ok {
 		return "", invalid
 	}
-	if tr.TLSClientConfig == nil {
+	if tr.TLSClientConfig == nil && strings.HasPrefix(e.base, "http://local/") {
 		return "npipe:////./pipe/docker_engine", nil
 	}
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
@@ -64,7 +64,10 @@ func localEndpoint(ctx context.Context, e *engine) (string, error) {
 		return "", err
 	}
 	endpoint := strings.SplitN(strings.TrimPrefix(e.base, "https://"), "/", 2)[0]
-	dial := &tls.Dialer{Config: tr.TLSClientConfig}
+	connect := tr.DialContext
+	if tr.TLSClientConfig != nil {
+		connect = (&tls.Dialer{Config: tr.TLSClientConfig}).DialContext
+	}
 	go func() {
 		for ctx.Err() == nil {
 			event, ex := windows.CreateEvent(nil, 1, 0, nil)
@@ -84,7 +87,7 @@ func localEndpoint(ctx context.Context, e *engine) (string, error) {
 			f := os.NewFile(uintptr(h), name)
 			go func() {
 				defer f.Close()
-				peer, ex := dial.DialContext(ctx, "tcp", endpoint)
+				peer, ex := connect(ctx, "tcp", endpoint)
 				if ex != nil {
 					return
 				}

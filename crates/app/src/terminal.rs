@@ -1,6 +1,8 @@
-//! Interactive system SSH. No transcript, local shell expansion, or automatic trust.
+//! Embedded terminals. Only authenticated OpenSSH sessions receive an SFTP identity.
 mod close;
 mod container;
+mod local;
+pub(crate) use local::LocalShell;
 pub(crate) mod location;
 pub(crate) mod trust;
 pub(crate) mod view;
@@ -59,7 +61,21 @@ impl Idle {
     }
 }
 
+struct Remote {
+    profile: Profile,
+    secret: Zeroizing<String>,
+    container: Option<crate::docker::Command>,
+    approved: Option<String>,
+}
+
+enum Launch {
+    Remote(Box<Remote>),
+    Local(LocalShell, String),
+}
+
 pub(crate) struct Terminal {
+    pub(crate) local: bool,
+    pub(crate) opening: Option<crate::task::Opening>,
     idle: Idle,
     visible: Arc<AtomicBool>,
     pub view: view::View,
@@ -129,18 +145,50 @@ impl Terminal {
         container: Option<crate::docker::Command>,
         approved: Option<String>,
     ) -> Self {
+        Self::launch(
+            runtime,
+            ctx,
+            Launch::Remote(Box::new(Remote {
+                profile: p,
+                secret,
+                container,
+                approved,
+            })),
+        )
+    }
+    pub(crate) fn local(
+        runtime: &tokio::runtime::Runtime,
+        ctx: egui::Context,
+        shell: LocalShell,
+        title: String,
+    ) -> Self {
+        Self::launch(runtime, ctx, Launch::Local(shell, title))
+    }
+    fn launch(runtime: &tokio::runtime::Runtime, ctx: egui::Context, launch: Launch) -> Self {
+        let local = matches!(launch, Launch::Local(..));
+        let (host, paste_target, password_attempted, container_session) = match &launch {
+            Launch::Local(_, title) => ("", title.clone(), false, false),
+            Launch::Remote(remote) => {
+                let p = &remote.profile;
+                let target = if let Some(cmd) = &remote.container {
+                    format!("{} · {}", p.name, cmd.target)
+                } else {
+                    format!("{}@{}", p.user, p.target())
+                };
+                (
+                    p.host.as_str(),
+                    target,
+                    p.has_password() || !remote.secret.is_empty(),
+                    remote.container.is_some(),
+                )
+            }
+        };
         let screen = Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
             vt100::Parser::DEFAULT_ROWS,
             vt100::Parser::DEFAULT_COLS,
             500,
-            location::Location::new(&p.host),
+            location::Location::new(host),
         )));
-        let paste_target = if let Some(cmd) = &container {
-            format!("{} · {}", p.name, cmd.target)
-        } else {
-            format!("{}@{}", p.user, p.target())
-        };
-        let password_attempted = p.has_password() || !secret.is_empty();
         let output = screen.clone();
         let visible = Arc::new(AtomicBool::new(true));
         let wake = visible.clone();
@@ -148,9 +196,25 @@ impl Terminal {
         let (resize, sizes) = watch::channel((24, 80));
         let (state, rx) = watch::channel(Status::Connecting);
         let (login, files) = tokio::sync::oneshot::channel();
-        let container_session = container.is_some();
         let (review, trust) = trust::Pending::new();
+        let opening = (!local && !container_session).then(crate::task::Opening::start);
+        let clock = opening.clone();
         let task = runtime.spawn(async move {
+            let Remote {
+                profile: p,
+                secret,
+                container,
+                approved,
+            } = match launch {
+                Launch::Local(shell, _) => {
+                    let result =
+                        run(Pty::Local(shell), input, sizes, output, &state, &ctx, &wake).await;
+                    state.send_replace(result.map_or_else(Status::Failed, |()| Status::Closed));
+                    ctx.request_repaint();
+                    return;
+                }
+                Launch::Remote(remote) => *remote,
+            };
             if let Some(cmd) = container {
                 let result =
                     container::run((p, cmd), input, sizes, output, &state, &ctx, &wake).await;
@@ -182,7 +246,8 @@ impl Terminal {
             let result = match prepared {
                 Ok(((cmd, lease), profile)) => {
                     let _ = login.send(profile.clone());
-                    let result = run(cmd, input, sizes, output, &state, &ctx, &wake).await;
+                    let pty = Pty::Ssh(&cmd, clock.as_ref());
+                    let result = run(pty, input, sizes, output, &state, &ctx, &wake).await;
                     drop(lease);
                     if result == Err(UNTRUSTED) && *state.borrow() == Status::Connecting {
                         trust::inspect(profile, review, approved.as_deref()).await
@@ -196,6 +261,8 @@ impl Terminal {
             ctx.request_repaint();
         });
         Self {
+            local,
+            opening,
             view: Default::default(),
             paste_target,
             zoom: Default::default(),
@@ -224,7 +291,7 @@ impl Terminal {
         }
     }
     pub fn file_identity(&mut self) -> Option<&Profile> {
-        if self.status() != Status::Interactive {
+        if self.local || self.status() != Status::Interactive {
             return None;
         }
         if self.identity.is_none() {
@@ -247,7 +314,7 @@ impl Terminal {
         self.idle.expired
     }
     pub fn poll_idle(&mut self, ctx: &egui::Context, minutes: u64, user_input: bool) {
-        if self.status() != Status::Interactive {
+        if self.local || self.status() != Status::Interactive {
             return;
         }
         let protected = !self.transfer.available()
@@ -278,7 +345,7 @@ impl Terminal {
         }
         let status = *self.state.borrow();
         if matches!(status, Status::Connecting | Status::Interactive) && self.task.is_finished() {
-            return Status::Failed(FAILURE);
+            return Status::Failed(if self.local { local::FAILURE } else { FAILURE });
         }
         status
     }
@@ -393,15 +460,14 @@ fn resized(result: Result<(), processkit::Error>) -> Result<bool, &'static str> 
     }
 }
 
-async fn run(
-    cmd: Command,
-    mut input: mpsc::Receiver<Bytes>,
-    mut sizes: watch::Receiver<(u16, u16)>,
-    out: Arc<Mutex<vt100::Parser<location::Location>>>,
-    state: &watch::Sender<Status>,
-    ctx: &egui::Context,
-    visible: &AtomicBool,
-) -> Result<(), &'static str> {
+enum Pty<'a> {
+    Ssh(&'a Command, Option<&'a crate::task::Opening>),
+    Local(LocalShell),
+}
+
+fn ssh_command(
+    cmd: &Command,
+) -> Result<(processkit::Command, &str, u16, &'static str), &'static str> {
     // ConPTY makes ssh.exe forward window changes without writing shell commands.
     // Preserve the strict OpenSSH arguments and one-use askpass environment.
     let args: Vec<_> = cmd.get_args().collect();
@@ -442,6 +508,25 @@ async fn run(
             command.env_remove(k)
         };
     }
+    Ok((command, target, port, method))
+}
+
+async fn run(
+    pty: Pty<'_>,
+    mut input: mpsc::Receiver<Bytes>,
+    mut sizes: watch::Receiver<(u16, u16)>,
+    out: Arc<Mutex<vt100::Parser<location::Location>>>,
+    state: &watch::Sender<Status>,
+    ctx: &egui::Context,
+    visible: &AtomicBool,
+) -> Result<(), &'static str> {
+    let (command, login, failure) = match pty {
+        Pty::Local(shell) => (shell.command()?, None, local::FAILURE),
+        Pty::Ssh(cmd, clock) => {
+            let (command, target, port, method) = ssh_command(cmd)?;
+            (command, Some((target, port, method, clock)), FAILURE)
+        }
+    };
     let (raw, mut stream) = tokio::io::duplex(64 * 1024);
     let (rows, cols) = *sizes.borrow_and_update();
     let mut child = command
@@ -452,18 +537,34 @@ async fn run(
         .output_buffer(processkit::OutputBufferPolicy::bounded(2).with_max_bytes(64))
         .start()
         .await
-        .map_err(|_| "无法启动 Windows 伪终端，请检查 OpenSSH 和系统版本。")?;
-    let _events = child.events().map_err(|_| FAILURE)?;
-    let mut stdin = child.take_stdin().ok_or(FAILURE)?;
-    let fit = |r: u16, c: u16| -> Result<(), &'static str> {
-        let mut parser = out.lock().map_err(|_| FAILURE)?;
+        .map_err(|_| {
+            if login.is_none() {
+                local::START_FAILURE
+            } else {
+                "无法启动 Windows 伪终端，请检查 OpenSSH 和系统版本。"
+            }
+        })?;
+    let _events = child.events().map_err(|_| failure)?;
+    let mut stdin = child.take_stdin().ok_or(failure)?;
+    let remote = login.is_some();
+    let fit = |r: u16, c: u16| -> Result<Duration, &'static str> {
+        let mut parser = out.lock().map_err(|_| failure)?;
         viewport::resize(
             &mut parser,
-            r.try_into().map_err(|_| FAILURE)?,
-            c.try_into().map_err(|_| FAILURE)?,
+            r.try_into().map_err(|_| failure)?,
+            c.try_into().map_err(|_| failure)?,
         );
         ctx.request_repaint();
-        Ok(())
+        // Remote line editors repaint a wrapped prompt after every SIGWINCH.
+        // Let one redraw finish during a drag. Full-screen apps and local
+        // shells still track the next frame, and the final size is always sent.
+        Ok(Duration::from_millis(
+            if remote && !parser.screen().alternate_screen() {
+                75
+            } else {
+                16
+            },
+        ))
     };
     fit(rows, cols)?;
     let closing = tokio::sync::Notify::new();
@@ -480,7 +581,7 @@ async fn run(
             let mut running = [&mut child];
             tokio::select! {
                 changed=async{
-                    sizes.changed().await.map_err(|_|FAILURE)?;
+                    sizes.changed().await.map_err(|_|failure)?;
                     // Apply the first resize immediately, then coalesce only during a drag.
                     if tokio::time::Instant::now()<next_fit{tokio::time::sleep_until(next_fit).await;}
                     Ok::<_,&'static str>(())
@@ -488,9 +589,9 @@ async fn run(
                     changed?;
                     let (r,c)=*sizes.borrow_and_update();
                     if current!=(r,c)&&resized(child.resize_pty(c,r))? {
-                        fit(r,c)?;
+                        let interval = fit(r,c)?;
                         current=(r,c);
-                        next_fit=tokio::time::Instant::now()+Duration::from_millis(16);
+                        next_fit=tokio::time::Instant::now()+interval;
                     }
                 }
                 // Some Win32 OpenSSH builds can wait on console input after
@@ -505,10 +606,10 @@ async fn run(
                     }
                 }
                 exit=processkit::wait_any(&mut running)=>{
-                    let (_,outcome)=exit.map_err(|_|FAILURE)?;
+                    let (_,outcome)=exit.map_err(|_|failure)?;
                     #[cfg(test)]
                     eprintln!("PTY child exit observed");
-                    let _=child.wait().await.map_err(|_|FAILURE)?;
+                    let _=child.wait().await.map_err(|_|failure)?;
                     #[cfg(test)]
                     eprintln!("PTY child drained");
                     return Ok::<_,&'static str>(matches!(outcome,processkit::Outcome::Exited(0)));
@@ -518,12 +619,26 @@ async fn run(
     };
     let write = async {
         while let Some(packet) = input.recv().await {
-            stdin.write(&packet).await.map_err(|_| FAILURE)?;
+            stdin.write(&packet).await.map_err(|_| failure)?;
         }
         Ok(())
     };
     let read = async {
         let mut buf = Zeroizing::new([0u8; 8192]);
+        let Some((target, port, method, clock)) = login else {
+            state.send_replace(Status::Interactive);
+            ctx.request_repaint();
+            loop {
+                let n = stream.read(&mut *buf).await.map_err(|_| failure)?;
+                if n == 0 {
+                    return Ok(());
+                }
+                viewport::feed(&mut *out.lock().map_err(|_| failure)?, &buf[..n]);
+                if visible.load(Ordering::Relaxed) {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+            }
+        };
         // ConPTY combines diagnostic and screen bytes. Do not expose either
         // stream or enable input based merely on a title, banner or login error.
         let mut prelude = vt100::Parser::default();
@@ -532,8 +647,8 @@ async fn run(
         let (mut redraw, mut close, offset, n) = 'auth: loop {
             let n = tokio::time::timeout_at(expiry, stream.read(&mut *buf))
                 .await
-                .map_err(|_| FAILURE)?
-                .map_err(|_| FAILURE)?;
+                .map_err(|_| failure)?
+                .map_err(|_| failure)?;
             count += n;
             if n == 0 || count > 16384 {
                 return Err(diagnosis(
@@ -547,6 +662,9 @@ async fn run(
                 }
                 let line = prelude.screen().contents().replace(['\r', '\n'], "");
                 if adapter::authenticated(&line, target, port, method) {
+                    if let Some(clock) = clock {
+                        clock.finish(true);
+                    }
                     state.send_replace(Status::Interactive);
                     ctx.request_repaint();
                     let close = close::CloseLine::new(&line);
@@ -572,11 +690,11 @@ async fn run(
                         clean.clear();
                         close.flush(&mut clean);
                         redraw.feed(&clean, &mut page);
-                        viewport::feed(&mut *out.lock().map_err(|_| FAILURE)?, &page);
+                        viewport::feed(&mut *out.lock().map_err(|_| failure)?, &page);
                         break;
                     }
                     Some(Ok(n)) => Some(0..n),
-                    Some(Err(_)) => return Err(FAILURE),
+                    Some(Err(_)) => return Err(failure),
                     None => None,
                 }
             };
@@ -586,7 +704,7 @@ async fn run(
                 continue;
             }
             redraw.feed(data, &mut page);
-            viewport::feed(&mut *out.lock().map_err(|_| FAILURE)?, &page);
+            viewport::feed(&mut *out.lock().map_err(|_| failure)?, &page);
             // Hidden tabs still drain and parse every byte. Only redraw the active viewport.
             if visible.load(Ordering::Relaxed) {
                 ctx.request_repaint_after(Duration::from_millis(16));
@@ -598,7 +716,7 @@ async fn run(
         r=write=>r,
         result=async{tokio::try_join!(manage,read)}=>{
             let (ok,())=result?;
-            if ok{Ok(())}else{Err(FAILURE)}
+            if ok{Ok(())}else{Err(failure)}
         }
     }
 }
@@ -625,9 +743,12 @@ fn diagnosis(msg: &str) -> &'static str {
 mod tests {
     use super::*;
     impl Terminal {
-        pub(crate) fn simulate_interactive(&mut self, p: Profile) {
+        pub(crate) fn simulate_live(&mut self) {
             self.task.abort();
             self.state = watch::channel(Status::Interactive).1;
+        }
+        pub(crate) fn simulate_interactive(&mut self, p: Profile) {
+            self.simulate_live();
             self.identity = Some(p);
         }
         pub(crate) fn capture_input(&mut self) -> mpsc::Receiver<Bytes> {
@@ -811,7 +932,7 @@ mod tests {
                 // Dropping the running future mirrors Terminal::drop aborting its task.
                 // The fixture must observe EOF without an injected shell command.
                 tokio::select! {
-                    result = run(cmd, rx, sizes, screen.clone(), &state, &ctx, &visible) => {
+                    result = run(Pty::Ssh(&cmd, None), rx, sizes, screen.clone(), &state, &ctx, &visible) => {
                         return Err(result.err().unwrap_or(FAILURE).into());
                     }
                     ready = tokio::time::timeout(Duration::from_secs(8), prompt) => {
@@ -884,7 +1005,15 @@ mod tests {
             };
             let (r, ()) = tokio::time::timeout(Duration::from_secs(10), async {
                 tokio::join!(
-                    run(cmd, rx, sizes, screen.clone(), &state, &ctx, &visible),
+                    run(
+                        Pty::Ssh(&cmd, None),
+                        rx,
+                        sizes,
+                        screen.clone(),
+                        &state,
+                        &ctx,
+                        &visible
+                    ),
                     drive
                 )
             })

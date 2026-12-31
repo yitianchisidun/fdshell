@@ -57,6 +57,16 @@ pub(crate) fn activate() -> Result<u16, &'static str> {
     Ok(port)
 }
 
+pub(crate) fn identity() -> Result<String, &'static str> {
+    LAB.get()
+        .ok_or(ERROR)?
+        .root
+        .join("identity")
+        .into_os_string()
+        .into_string()
+        .map_err(|_| ERROR)
+}
+
 pub(super) fn secure(command: &mut Command, p: &Profile) -> Result<(), &'static str> {
     let Some(lab) = LAB.get() else { return Ok(()) };
     if p.host != "127.0.0.1" || p.user != "fixture" || p.port != lab.port || now()? >= lab.until {
@@ -73,8 +83,14 @@ pub(super) fn secure(command: &mut Command, p: &Profile) -> Result<(), &'static 
         "IdentitiesOnly=yes",
         "-o",
         "IdentityAgent=none",
-        "-i",
-        "identity",
     ]);
+    match &p.ssh_settings().auth {
+        crate::model::SshAuth::Auto => {
+            command.args(["-i", "identity"]);
+        }
+        // Exercise the real profile option without also supplying a fallback.
+        crate::model::SshAuth::IdentityFile(path) if *path == identity()? => {}
+        _ => return Err(ERROR),
+    }
     Ok(())
 }

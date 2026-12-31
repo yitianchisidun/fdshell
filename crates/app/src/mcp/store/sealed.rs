@@ -207,7 +207,11 @@ impl Keys {
             }
         }
         let [ms, client, session, target, service, action, command, ok] = fields;
-        let name = label(CLIENTS, client as usize)?;
+        let name = if (super::TAG_BASE as i64..2 * super::TAG_BASE as i64).contains(&client) {
+            format!("MCP-{:06X}", client - super::TAG_BASE as i64)
+        } else {
+            label(CLIENTS, client as usize)?.to_owned()
+        };
         Ok((
             id,
             Entry {
@@ -217,7 +221,7 @@ impl Keys {
                 client: if session > 0 {
                     format!("{name} #{session}")
                 } else {
-                    name.to_owned()
+                    name
                 },
                 target: (target > 0).then_some(target as u64),
                 service: label(SERVICES, service as usize)?,

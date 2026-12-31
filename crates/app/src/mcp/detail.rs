@@ -123,12 +123,18 @@ pub(super) fn describe(tool: &str, line: &str) -> String {
     let hide_id = credential_selector(fields.get("primaryKey"));
     let mut changed = false;
     for (key, val) in &mut fields {
+        if tool == "fdshell_sql_manage" && key == "value" {
+            *val = Value::String(MASK.into());
+            changed = true;
+            continue;
+        }
         let Some(s) = val.as_str() else {
             return protected(line.len());
         };
         if matches!(
             key.as_str(),
             "payload"
+                | "filterText"
                 | "headers"
                 | "messageKey"
                 | "properties"
@@ -139,8 +145,7 @@ pub(super) fn describe(tool: &str, line: &str) -> String {
                 | "authorization"
                 | "fileContent"
                 | "privateKey"
-        ) || (tool == "fdshell_docker_logs" && key == "filterText")
-            || (hide_values && matches!(key.as_str(), "expected" | "value"))
+        ) || (hide_values && matches!(key.as_str(), "expected" | "value"))
             || (hide_id && key == "id")
             || sensitive(s)
             || !displayable(s)
@@ -163,6 +168,14 @@ pub(super) fn describe(tool: &str, line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{super::providers::EXEC, *};
+    #[test]
+    fn ddl_literals_are_masked_independently_of_column_names() {
+        for value in [r#""private""#, "67890", r#"["private", "hidden"]"#] {
+            let line = format!(r#"{{"field":"status","value":{value}}}"#);
+            let text = describe("fdshell_sql_manage", &line);
+            assert_eq!(text, format!(r#"{{"field":"status","value":"{MASK}"}}"#));
+        }
+    }
     #[test]
     fn log_search_redacts_the_needle_only() {
         let shown = describe(

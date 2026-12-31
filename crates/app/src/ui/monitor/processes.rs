@@ -1,4 +1,5 @@
 //! The first snapshot starts with the panel. Sorting preserves remote row IDs.
+use crate::files::processes::{UNAVAILABLE, UNSUPPORTED, UNVERIFIED};
 use crate::ui::theme::Caption as _;
 use crate::{Profile, files::processes::Processes, locale::localize as l, ui};
 use eframe::egui::{self, Sense, Ui, vec2};
@@ -21,6 +22,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut Processes, rt: &Runtime, p: &Profile
             }));
         }
     });
+    if state.notice.is_none() && !state.rows.is_empty() && !state.rows.iter().any(|r| r.allowed) {
+        let reason = state.rows[0]
+            .reason
+            .filter(|r| matches!(*r, UNSUPPORTED | UNVERIFIED))
+            .unwrap_or("当前没有可停止的进程。点击锁图标查看原因。");
+        ui.caption(l(reason));
+    }
     if let Some(notice) = state.notice {
         ui.horizontal_wrapped(|ui| {
             ui.label(l(notice));
@@ -106,7 +114,7 @@ fn process_list(ui: &mut Ui, state: &mut Processes, id: egui::Id) {
 fn table(ui: &mut Ui, state: &mut Processes, reset: bool) {
     let count = state.sorted_indices().len();
     let width = (ui.available_width() - 8.).max(205.);
-    let widths = [width - 154., 52., 56., 46.];
+    let widths = [width - 160., 52., 56., 52.];
     let metric = if state.by_memory { "MiB" } else { "CPU %" };
     egui::ScrollArea::horizontal()
         .id_salt("process_columns")
@@ -148,7 +156,7 @@ fn table(ui: &mut Ui, state: &mut Processes, reset: bool) {
                     let allowed = state.can_stop(i);
                     let busy = state.busy();
                     let r = &state.rows[i];
-                    ui.push_id(r.pid, |ui| {
+                    ui.push_id((r.pid, r.start_ticks), |ui| {
                         ui.horizontal(|ui| {
                             let name = ui
                                 .add_sized(
@@ -168,17 +176,31 @@ fn table(ui: &mut Ui, state: &mut Processes, reset: bool) {
                             for (w, text) in widths[1..3].iter().zip([r.pid.to_string(), value]) {
                                 ui.add_sized([*w, 25.], egui::Label::new(&text).truncate());
                             }
+                            let copy = ui::icon_button(ui, "copy", l("复制 PID"), vec2(26., 25.));
+                            if copy.clicked() {
+                                ui.ctx().copy_text(r.pid.to_string());
+                                copy.show_tooltip_text(l("已复制"));
+                            }
                             if allowed {
-                                if stop_button(ui, widths[3], r.pid) {
+                                if stop_button(ui, 26., r.pid) {
                                     state.review = Some(i);
                                 }
                             } else {
-                                ui.add_sized([widths[3], 25.], egui::Label::new("—"))
-                                    .on_hover_text(l(if busy {
-                                        "加载中…"
-                                    } else {
-                                        "进程受保护、权限不足或主机不支持 pidfd。"
-                                    }));
+                                let reason = r.reason.unwrap_or(if busy {
+                                    "加载中…"
+                                } else {
+                                    UNAVAILABLE
+                                });
+                                let lock =
+                                    ui::icon_button(ui, "read-only", l(reason), vec2(26., 25.));
+                                if lock.clicked() {
+                                    lock.show_tooltip_text(format!(
+                                        "{} · PID {}\n{}",
+                                        r.name,
+                                        r.pid,
+                                        l(reason)
+                                    ));
+                                }
                             }
                         });
                     });
@@ -203,6 +225,7 @@ mod tests {
                 tenths,
                 rss,
                 allowed: false,
+                reason: Some(UNAVAILABLE),
             });
         }
         assert_eq!(state.sorted_indices(), [2, 0, 1]);
@@ -230,6 +253,7 @@ mod tests {
             start_ticks: 1,
             name: "worker".into(),
             allowed: false,
+            reason: Some(UNAVAILABLE),
             tenths: 5,
             rss: 200,
         }));
@@ -295,6 +319,7 @@ mod tests {
             start_ticks: 1,
             name: "编译任务".repeat(12),
             allowed: false,
+            reason: Some(UNAVAILABLE),
             tenths: 2000,
             rss: 8_123_456,
         }));

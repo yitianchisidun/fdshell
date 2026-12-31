@@ -17,7 +17,6 @@ mod details;
 mod feed;
 mod fields;
 mod find;
-mod graph;
 mod inspect;
 mod options;
 mod panes;
@@ -29,7 +28,6 @@ mod settings;
 mod tests;
 mod topics;
 mod trace;
-mod trend;
 use scope::Topic;
 mod view;
 pub(in crate::ui) use settings::settings;
@@ -107,9 +105,18 @@ impl Composer {
         self.response.clear();
         self.correlation.clear();
         self.content_type.clear();
-        if let Ok(s) = std::str::from_utf8(&m.body) {
+        if let Ok(s) = std::str::from_utf8(&m.body)
+            && !s.trim().is_empty()
+            && !s
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
             self.body = s.into();
-            self.format = usize::from(value_format::language(s) == "json");
+            // A leading '[' is also common in device logs. Check that
+            // the JSON editor can actually submit these bytes.
+            self.format = usize::from(
+                value_format::language(s) == "json" && value_format::json(s, true).is_some(),
+            );
         } else {
             self.body = STANDARD.encode(&m.body);
             self.format = 2;
@@ -151,6 +158,17 @@ struct Record {
     preview: feed::Preview,
 }
 impl Record {
+    fn reusable(&self, driver: &str) -> bool {
+        !self.msg.body.is_empty()
+            && if self.queue {
+                matches!(driver, "kafka" | "rocketmq" | "rabbitmq")
+                    && !self.preview.binary
+                    && self.msg.body.len() <= queues::PAYLOAD_BYTES
+                    && self.msg.body.iter().any(|c| !c.is_ascii_whitespace())
+            } else {
+                driver == "mqtt"
+            }
+    }
     fn detail_mode(&self) -> usize {
         if self.preview.binary || std::str::from_utf8(&self.msg.body).is_err() {
             3
@@ -173,6 +191,7 @@ struct History {
     seq: u64,
     selected: Option<u64>,
     menu_row: Option<u64>,
+    pending_reuse: Option<u64>,
     last_console: Option<u64>,
     paused: Option<u64>,
     // Hidden arrivals never invalidate the virtual list unless they evict a row.
@@ -185,6 +204,7 @@ struct History {
     search_field: scope::SearchField,
     search_cache: std::cell::RefCell<scope::SearchCache>,
     scope: Topic,
+    before_isolation: Option<Topic>,
     reveal_latest: bool,
     position: feed::Position,
     layout: feed::Layout,
@@ -193,7 +213,6 @@ struct History {
     mode: usize,
     rendered: String,
     diff: Option<Box<comparison::Table>>,
-    trend: Box<trend::Trend>,
     analysis: inspect::Analysis,
 }
 impl History {
@@ -274,7 +293,6 @@ impl History {
         }
         if let Some(r) = self.current() {
             self.rendered = match mode {
-                5 => String::new(),
                 2 => STANDARD.encode(&r.msg.body),
                 3 => {
                     use std::fmt::Write;
@@ -339,6 +357,7 @@ impl ErrorNotice {
 pub(crate) struct Workspace {
     file: Option<crate::task::Task<archive::Batch>>,
     session: Option<mqtt::Session>,
+    pub(crate) connection_time: Option<crate::task::Opening>,
     ready: bool,
     pending: Option<Action>,
     submitted: Option<Instant>,
@@ -415,9 +434,11 @@ impl Workspace {
             }
         };
         let ctx = ctx.clone();
-        self.session = Some(mqtt::start(rt, p.clone(), secret, will, move || {
+        let session = mqtt::start(rt, p.clone(), secret, will, move || {
             ctx.request_repaint_after(Duration::from_millis(25))
-        }));
+        });
+        self.connection_time = Some(session.opening.clone());
+        self.session = Some(session);
     }
     fn plan_restore(&mut self, p: &Profile) {
         self.restore = self

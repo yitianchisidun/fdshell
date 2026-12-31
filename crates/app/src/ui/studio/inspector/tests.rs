@@ -107,8 +107,7 @@ impl Grid {
     }
 }
 
-#[test]
-fn formatted_value_closes_and_manual_notes_stay_with_their_table() -> Result {
+fn sample(null: bool) -> Result<Grid> {
     let ctx = crate::ui::ops_lab::scene();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -137,10 +136,15 @@ fn formatted_value_closes_and_manual_notes_stay_with_their_table() -> Result {
     );
     let mut v = Preview::fixture();
     v.columns[1] = ("req_param".into(), "varchar".into());
-    v.rows[0][1] = r#"{"key":"demo","items":[1,2]}"#.into();
+    v.nulls[0][1] = null;
+    v.rows[0][1] = if null {
+        "NULL".into()
+    } else {
+        r#"{"key":"demo","items":[1,2]}"#.into()
+    };
     b.display_fixture(v);
     app.databases.insert(p.id, Box::new(b));
-    let mut g = Grid {
+    Ok(Grid {
         app,
         ctx,
         id: p.id,
@@ -148,7 +152,44 @@ fn formatted_value_closes_and_manual_notes_stay_with_their_table() -> Result {
         visible: true,
         request: false,
         result: false,
-    };
+    })
+}
+
+#[test]
+fn null_can_be_edited_from_the_blank_field_without_unchecking_it() -> Result {
+    let mut g = sample(true)?;
+    g.open()?;
+    let out = g.paint(vec![], "null")?;
+    let d = g.app.studio.detail.as_ref().ok_or("editor")?;
+    assert!(d.null && d.text.is_empty() && !d.dirty && d.editable);
+    assert!(d.nullable);
+    let tab = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "JSON" => Some(t.pos),
+            _ => None,
+        })
+        .ok_or("field format")?;
+    // The entire visible field, not only its first line, accepts a click.
+    g.click(tab + vec2(0., 108.))?;
+    let d = g.app.studio.detail.as_ref().ok_or("focused")?;
+    assert!(d.null && !d.dirty);
+    g.paint(vec![Event::Text("NULL".into())], "")?;
+    g.paint(vec![], "literal")?;
+    let d = g.app.studio.detail.as_ref().ok_or("typed")?;
+    assert!(!d.null && d.dirty && d.typed);
+    assert_eq!(d.text, "NULL");
+    assert!(!g.app.databases[&g.id].dirty());
+    g.button(l("应用"))?;
+    let e = g.app.databases[&g.id].editor.as_ref().ok_or("draft")?;
+    assert_eq!(e.pending_cell(0, 1), Some(Some("NULL")));
+    Ok(())
+}
+
+#[test]
+fn formatted_value_closes_and_manual_notes_stay_with_their_table() -> Result {
+    let mut g = sample(false)?;
     g.open()?;
     g.button("JSON")?;
     g.button(l("格式化"))?;
@@ -157,7 +198,7 @@ fn formatted_value_closes_and_manual_notes_stay_with_their_table() -> Result {
     g.paint(vec![], "format")?;
     g.click(pos2(1000., 600.))?;
     assert!(g.app.studio.detail.is_none());
-    assert!(g.app.databases[&p.id].scratch.cells.is_empty());
+    assert!(g.app.databases[&g.id].scratch.cells.is_empty());
     g.paint(vec![], "outside")?;
     g.open()?;
     let d = g.app.studio.detail.as_mut().ok_or("editor")?;
@@ -167,13 +208,13 @@ fn formatted_value_closes_and_manual_notes_stay_with_their_table() -> Result {
     g.visible = false;
     g.paint(vec![], "switched")?;
     assert!(g.app.studio.detail.is_none());
-    assert!(!g.app.databases[&p.id].dirty());
+    assert!(!g.app.databases[&g.id].dirty());
     g.open()?;
     assert_eq!(g.app.studio.detail.as_ref().ok_or("reopen")?.text, "manual");
     g.paint(vec![], "restored")?;
     g.button(l("取消"))?;
     assert!(g.app.studio.detail.is_none());
-    assert!(g.app.databases[&p.id].scratch.cells.is_empty());
+    assert!(g.app.databases[&g.id].scratch.cells.is_empty());
     g.result = true;
     g.open()?;
     g.visible = false;

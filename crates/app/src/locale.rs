@@ -110,19 +110,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Paste into the log timeline or whole-file search",
         ],
         "前后各 2 行" => ["前後各 2 行", "前後 2 行", "2 lines of context"],
-        "最近一次取值" => ["最近一次取值", "直近の値", "Last sample"],
-        "此消息没有数值字段" => [
-            "此訊息沒有數值欄位",
-            "このメッセージに数値フィールドはありません",
-            "No numeric fields in this message",
-        ],
-        "查看字段趋势" => ["檢視欄位趨勢", "フィールドの推移を表示", "View field trend"],
-        "返回对比" => ["返回比較", "比較に戻る", "Back to comparison"],
-        "复制趋势数据为 CSV" => [
-            "複製趨勢資料為 CSV",
-            "トレンドを CSV としてコピー",
-            "Copy trend data as CSV",
-        ],
         "复制本批匹配片段和字节位置" => [
             "複製這批符合的片段和位元組位置",
             "このバッチの一致箇所とバイト位置をコピー",
@@ -135,24 +122,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "收起结果" => ["收起結果", "結果を折りたたむ", "Hide results"],
         "显示结果" => ["顯示結果", "結果を表示", "Show results"],
-        "选择字段" => ["選擇欄位", "フィールドを選択", "Select fields"],
-        "搜索字段" => ["搜尋欄位", "フィールドを検索", "Search fields"],
-        "单击字段切换，勾选可同时查看最多 4 项" => [
-            "按一下欄位切換，勾選可同時查看最多 4 項",
-            "クリックで切り替え、チェックで最大4項目を表示",
-            "Click to switch or check up to 4 fields",
-        ],
-        "分图" => ["分圖", "個別", "Separate"],
-        "叠加" => ["疊加", "重ねる", "Overlay"],
-        "最小值" => ["最小值", "最小値", "Min"],
-        "最大值" => ["最大值", "最大値", "Max"],
-        "平均值" => ["平均值", "平均値", "Mean"],
-        "已固定基准" => ["已固定基準", "基準を固定しました", "Baseline pinned"],
-        "已取消固定基准" => [
-            "已取消固定基準",
-            "基準の固定を解除しました",
-            "Baseline unpinned",
-        ],
         "没有可匹配的值，请选择字段。" => [
             "沒有可比對的值，請選擇欄位。",
             "照合できる値がありません。フィールドを選択してください。",
@@ -323,20 +292,12 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "没有字段变化" => ["沒有欄位變化", "フィールドの変更なし", "No field changes"],
         "已忽略" => ["已忽略", "除外済み", "Ignored"],
-        "固定为基准" => ["設為基準", "基準に固定", "Pin baseline"],
-        "取消固定基准" => ["取消固定基準", "固定解除", "Unpin baseline"],
-        "固定基准" => ["固定基準", "固定した基準", "Pinned baseline"],
         "对比字段" => ["比對欄位", "フィールド比較", "Compare fields"],
         "查找关联记录" => ["尋找關聯記錄", "関連レコード検索", "Find related records"],
         "忽略路径，以逗号分隔" => [
             "略過路徑，以逗號分隔",
             "除外パスをカンマで区切る",
             "Ignore paths separated by commas",
-        ],
-        "基准消息已移除" => [
-            "基準訊息已移除",
-            "基準が削除されました",
-            "Baseline message removed",
         ],
         "仅查本会话已加载的可见时间范围。留空匹配回执或 Key。" => [
             "僅查本工作階段已載入的可見時間範圍。留空比對回覆或 Key。",
@@ -364,9 +325,13 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "一致するメッセージは未検出",
             "No matching messages observed",
         ],
+        "本页查找" => ["本頁搜尋", "ページ検索", "Find on page"],
+        "全文" => ["全文", "全体", "File"],
+        "全文查找" => ["全文搜尋", "全体検索", "Search file"],
         "全文件查找" => ["全檔案搜尋", "ファイル全体を検索", "Search file"],
         "从末尾查找" => ["從末尾尋找", "末尾から検索", "Search from end"],
         "继续向前查找" => ["繼續往前尋找", "さらに前を検索", "Search earlier"],
+        "已查范围" => ["已查範圍", "検索済み範囲", "Searched range"],
         "已查范围内未找到" => [
             "已查範圍內無結果",
             "検索済み範囲に一致なし",
@@ -455,19 +420,10 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "已新增" => ["已新增", "追加", "Added"],
         "已移除" => ["已移除", "削除", "Removed"],
         "最新值" => ["最新值", "最新値", "Latest"],
-        "首尾变化" => ["首尾變化", "期間の変化", "Net change"],
-        "样本数" => ["樣本數", "サンプル数", "Samples"],
-        "较上一条" => ["較上一則", "前回比", "Change"],
-        "趋势" => ["趨勢", "推移", "Trend"],
         "没有上一条消息" => [
             "沒有上一則訊息",
             "前のメッセージはありません",
             "No previous message",
-        ],
-        "需要数值样本" => [
-            "需要數值樣本",
-            "数値データが必要です",
-            "Numeric samples required",
         ],
         "请选择新文件。" => [
             "請選擇新檔案。",
@@ -753,7 +709,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Follow this partition without committing offsets",
         ],
         "取消订阅" => ["取消訂閱", "購読解除", "Unsubscribe"],
-        "复用消息" => ["重用訊息", "再利用", "Reuse message"],
         "订阅消息" => ["訂閱訊息", "メッセージを購読", "Subscribe to messages"],
         "共享订阅" => ["共享訂閱", "共有サブスクリプション", "Shared subscriptions"],
         "发布保留消息" => [
@@ -1228,6 +1183,94 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "连接诊断" => ["連線診斷", "接続診断", "Diagnostics"],
         "桌面摘要" => ["桌面摘要", "画面の要約", "Desktop summary"],
         "请求操作" => ["請求操作", "要求された操作", "Requested"],
+        "配对只读授权" => [
+            "配對唯讀授權",
+            "ペアリングの読み取りを許可",
+            "Paired read approved",
+        ],
+        "恢复配对只读" => ["恢復配對唯讀", "読み取り権限を復元", "Paired read restored"],
+        "配对编号" => ["配對編號", "ペア番号", "Pairing ID"],
+        "此配对配置的所有使用者共享" => [
+            "此配對設定的所有使用者共用",
+            "この設定の利用者全員で共有",
+            "Shared by all users of this configuration",
+        ],
+        "有效期内重连免审批" => [
+            "有效期內重新連線免核准",
+            "有効期限まで再接続を許可",
+            "Allow reconnection until expiry",
+        ],
+        "同一 Windows 账户下持有此配置的应用都可复用只读权限。" => [
+            "同一 Windows 帳戶下持有此設定的應用程式皆可共用唯讀權限。",
+            "同じ Windows アカウントでこの設定を持つ全アプリが読み取れます。",
+            "All apps with this configuration on this Windows account can reuse read access.",
+        ],
+        "配对客户端" => ["配對用戶端", "クライアントをペアリング", "Pair a client"],
+        "每个客户端单独复制一份。仅保存到本机用户设置，勿分享或提交到项目。" => {
+            [
+                "每個用戶端分別複製一份。僅儲存至本機使用者設定，請勿分享或提交到專案。",
+                "クライアントごとに発行し、ローカルのユーザー設定にのみ保存してください。共有やコミットはしないでください。",
+                "Create a separate copy per client. Save only in local user settings. Do not share or commit it.",
+            ]
+        }
+        "核对配对编号后，可在限时只读审批中允许重连。复制配置不会授予权限。" => {
+            [
+                "核對配對編號後，可在限時唯讀核准中允許重新連線。複製設定不會授予權限。",
+                "番号を確認し、時間指定の読み取り時に再接続を許可できます。コピーだけではアクセスできません。",
+                "Match the ID before allowing reconnection during a timed read approval. Copying grants no access.",
+            ]
+        }
+        "复制 Codex 配对配置" => [
+            "複製 Codex 配對設定",
+            "Codex ペア設定をコピー",
+            "Copy paired Codex config",
+        ],
+        "复制 WorkBuddy 配对配置" => [
+            "複製 WorkBuddy 配對設定",
+            "WorkBuddy ペアリング設定をコピー",
+            "Copy WorkBuddy pairing",
+        ],
+        "复制 JSON 配对配置" => [
+            "複製 JSON 配對設定",
+            "JSON ペア設定をコピー",
+            "Copy paired JSON config",
+        ],
+        "无法生成配对配置" => [
+            "無法產生配對設定",
+            "ペア設定の作成に失敗しました",
+            "Could not generate the pairing configuration",
+        ],
+        "此连接暂不能新增配对授权，请检查已有授权。" => [
+            "此連線暫時無法新增配對授權，請檢查現有授權。",
+            "この接続ではペアリングの許可を追加できません。既存の許可をご確認ください。",
+            "Can't add paired access for this connection. Check existing grants.",
+        ],
+        "配对授权" => ["配對授權", "ペアリングの許可", "Paired access"],
+        "即使客户端离线，撤销也会对使用此配置的所有会话生效。" => [
+            "即使用戶端離線，撤銷也會對使用此設定的所有工作階段生效。",
+            "オフラインでも、この設定の全セッションから権限を取り消せます。",
+            "Revocation applies to all sessions using this configuration, even when offline.",
+        ],
+        "单次读取授权" => [
+            "單次讀取授權",
+            "1 回の読み取りを許可",
+            "One-time read approved",
+        ],
+        "限时只读" => ["限時唯讀", "時間指定で読み取り", "Timed read"],
+        "仅这一次" => ["僅這一次", "今回のみ", "Just once"],
+        "本次目标" => ["本次目標", "今回の対象", "Requested target"],
+        "正在读取" => ["正在讀取", "読み取り中", "Reading"],
+        "只允许这一次读取，其他请求仍需批准。" => [
+            "只允許這一次讀取，其他請求仍需核准。",
+            "今回の読み取りのみ許可します。他のリクエストには承認が必要です。",
+            "Only this read is allowed. Other requests need approval.",
+        ],
+        "此通道的所有对话共享" => [
+            "此通道的所有對話共用",
+            "この接続の全会話で共有",
+            "Shared by all chats on this connection",
+        ],
+        "来源未验证" => ["來源未驗證", "接続元未確認", "Unverified source"],
         "本机会话 · 来源未验证" => [
             "本機工作階段 · 來源未驗證",
             "ローカル · 接続元未確認",
@@ -1285,6 +1328,45 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "核对主机指纹" => ["核對主機指紋", "ホスト鍵の確認", "Verify host key"],
         "已绑定主机指纹" => ["已綁定主機指紋", "登録済みのホスト鍵", "Pinned host key"],
+        "认证方式" => ["驗證方式", "認証方法", "Authentication"],
+        "密码或默认密钥" => [
+            "密碼或預設金鑰",
+            "パスワードまたは既定の鍵",
+            "Password or default key",
+        ],
+        "私钥文件" => ["私密金鑰檔案", "秘密鍵ファイル", "Private key"],
+        "SSH 私钥文件" => [
+            "SSH 私密金鑰檔案",
+            "SSH 秘密鍵ファイル",
+            "SSH private key file",
+        ],
+        "仅保存路径。加密私钥请改用 ssh-agent。" => [
+            "僅儲存路徑。加密私密金鑰請改用 ssh-agent。",
+            "パスのみ保存します。暗号化された秘密鍵には ssh-agent を使用してください。",
+            "Only the path is saved. Use ssh-agent for encrypted keys.",
+        ],
+        "请先用 ssh-add 加载密钥。" => [
+            "請先用 ssh-add 載入金鑰。",
+            "先に ssh-add で鍵を登録してください。",
+            "Load your key with ssh-add first.",
+        ],
+        "请选择本机 SSH 私钥文件，路径不能包含 % 或环境变量。" => [
+            "請選擇本機 SSH 私密金鑰檔案，路徑不能包含 % 或環境變數。",
+            "パスに % や環境変数を含まないローカルの SSH 秘密鍵を選択してください。",
+            "Choose a local SSH private key. The path cannot contain % or environment variables.",
+        ],
+        "SSH 私钥文件不可用，请重新选择。" => [
+            "SSH 私密金鑰檔案無法使用，請重新選擇。",
+            "SSH 秘密鍵ファイルを利用できません。選択し直してください。",
+            "SSH private key file unavailable. Choose it again.",
+        ],
+        "连接超时" => ["連線逾時", "接続タイムアウト", "Connect timeout"],
+        "保活间隔" => ["保活間隔", "キープアライブ間隔", "Keepalive interval"],
+        "保活间隔设为 0 可关闭。" => [
+            "保活間隔設為 0 可關閉。",
+            "キープアライブ間隔を 0 にすると無効になります。",
+            "Set the interval to 0 to disable keepalives.",
+        ],
         "恢复系统校验" => ["恢復系統驗證", "システムの検証に戻す", "Use system records"],
         "原有记录" => ["原有記錄", "以前の記録", "Previous records"],
         "当前服务器" => ["目前伺服器", "現在のサーバー", "Current server"],
@@ -1461,6 +1543,61 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "デスクトップを実行したままクライアントのグローバル MCP 設定に追加します。",
             "Keep the desktop app running and add this to your client's global MCP settings.",
         ],
+        "新建连接或本地终端" => [
+            "新增連線或本機終端機",
+            "接続またはローカル端末を作成",
+            "New connection or local terminal",
+        ],
+        "本地 PowerShell" => ["本機 PowerShell", "ローカル PowerShell", "Local PowerShell"],
+        "将使用当前应用的管理员权限打开终端。" => [
+            "將以目前應用程式的管理員權限開啟終端機。",
+            "アプリの管理者権限でターミナルを開きます。",
+            "This shell will run with the app’s administrator privileges.",
+        ],
+        "使用当前用户权限，不自动请求管理员权限。" => [
+            "使用目前使用者權限，不自動要求管理員權限。",
+            "現在のユーザー権限で開きます。管理者権限は要求しません。",
+            "Runs as the current user without requesting administrator privileges.",
+        ],
+        "终端使用当前应用权限，无法确定是否已提升。" => [
+            "終端機沿用目前應用程式的權限，無法確定是否已提升。",
+            "ターミナルはアプリと同じ権限で開きます。昇格状態は不明です。",
+            "The shell inherits the app’s permissions. Elevation status is unavailable.",
+        ],
+        "管理员" => ["管理員", "管理者", "Administrator"],
+        "本地 CMD" => ["本機 CMD", "ローカル CMD", "Local CMD"],
+        "本地终端" => ["本機終端機", "ローカル端末", "Local terminal"],
+        "结束本地终端？" => [
+            "結束本機終端機？",
+            "ローカル端末を終了しますか？",
+            "End local terminal session?",
+        ],
+        "本地终端已退出。" => [
+            "本機終端機已結束。",
+            "ローカル端末が終了しました。",
+            "Local terminal exited.",
+        ],
+        "本地终端异常退出。" => [
+            "本機終端機意外結束。",
+            "ローカル端末が異常終了しました。",
+            "Local terminal exited unexpectedly.",
+        ],
+        "重新打开" => ["重新開啟", "再度開く", "Reopen"],
+        "无法启动本地终端，请检查系统版本和所选 Shell。" => [
+            "無法啟動本機終端機，請檢查系統版本與選取的 Shell。",
+            "ローカル端末を起動できません。システムのバージョンとシェルを確認してください。",
+            "Cannot start the local terminal. Check your Windows version and selected shell.",
+        ],
+        "本地终端未启用括号粘贴。可改为短单行或复制内容。" => [
+            "本機終端機未啟用括號貼上。可改為短單行或複製內容。",
+            "ローカル端末でブラケットペーストが無効です。短い 1 行にするかコピーしてください。",
+            "Bracketed paste is off in the local terminal. Use a short single line or copy the text.",
+        ],
+        "将按本地终端粘贴模式插入，请核对内容与目标。" => [
+            "將按本機終端機貼上模式插入，請核對內容與目標。",
+            "ローカル端末の貼り付けモードで挿入します。内容と対象を確認してください。",
+            "Check the text and target before inserting in the local terminal’s paste mode.",
+        ],
         "本地通道不可用" => [
             "本機通道無法使用",
             "ローカル接続を利用できません",
@@ -1490,6 +1627,27 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "选择活动连接" => ["選擇作用中連線", "接続を選択", "Select active connection"],
         "只读授权" => ["唯讀授權", "読み取り許可", "Read only"],
         "撤销授权" => ["撤銷授權", "許可を取り消す", "Revoke access"],
+        "客户端关闭输入" => [
+            "用戶端關閉輸入",
+            "クライアントが入力を終了",
+            "Client closed input",
+        ],
+        "空闲会话已释放" => [
+            "已釋放閒置工作階段",
+            "アイドルセッションを解放",
+            "Idle session released",
+        ],
+        "通信中断" => ["通訊中斷", "通信が切断されました", "Transport interrupted"],
+        "请求过于频繁，已断开" => [
+            "請求過於頻繁，已中斷",
+            "リクエスト過多により切断",
+            "Disconnected for excessive requests",
+        ],
+        "桌面端断开会话" => [
+            "桌面端中斷工作階段",
+            "デスクトップでセッションを切断",
+            "Desktop disconnected session",
+        ],
         "客户端断开" => ["用戶端中斷", "クライアント切断", "Client disconnected"],
         "客户端接入" => ["用戶端接入", "クライアント接続", "Client connected"],
         "工具调用" => ["工具呼叫", "ツール呼び出し", "Tool call"],
@@ -1592,6 +1750,13 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "MCP 与 Agent" => ["MCP 與 Agent", "MCP と Agent", "MCP & agents"],
         "等宽字体" => ["等寬字型", "等幅フォント", "Monospace font"],
         "显示连接延迟" => ["顯示連線延遲", "接続遅延を表示", "Show connection latency"],
+        "显示最近连接就绪或测试耗时，含登录和首次读取，不额外发送 Ping。" => {
+            [
+                "顯示最近連線就緒或測試耗時，含登入和首次讀取，不額外傳送 Ping。",
+                "接続完了またはテストの所要時間を表示します。ログインや初回読込を含み、追加の Ping は送信しません。",
+                "Time to open or test the connection, including login and initial reads. No extra ping is sent.",
+            ]
+        }
         "显示模式名称" => ["顯示結構描述名稱", "スキーマ名を表示", "Show schema names"],
         "自动显示值预览" => [
             "自動顯示值預覽",
@@ -1606,6 +1771,11 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "刪除本機連線及已存密碼，遠端資料不受影響。",
             "ローカルの接続と保存済みパスワードを削除します。サーバー側のデータには影響しません。",
             "Remove this local profile and saved password. Remote data is unaffected.",
+        ],
+        "SFTP 中找不到终端目录，已保留原目录。" => [
+            "在 SFTP 中找不到終端機目錄，已保留原目錄。",
+            "端末のディレクトリが SFTP に見つからないため、元の場所を表示しています。",
+            "Shell directory not found over SFTP. Kept the previous folder.",
         ],
         "目录不存在，请返回上级目录" => [
             "目錄不存在，請返回上層目錄",
@@ -2040,10 +2210,10 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "設定に従って実行",
             "Run under connection policy",
         ],
-        "按应用分组，空闲 30 分钟后断开。退出应用会结束全部会话。" => [
-            "依應用程式分組，閒置 30 分鐘後中斷。結束程式會關閉所有工作階段。",
-            "アプリ別に表示。30 分間未使用またはアプリ終了で切断します。",
-            "Grouped by app. Sessions close after 30 minutes of inactivity or when fdshell exits.",
+        "有效授权期间保持连接。无授权且空闲 30 分钟后断开。" => [
+            "授權有效期間保持連線。無授權且閒置 30 分鐘後中斷。",
+            "承認の有効期間中は接続を維持します。承認がなく 30 分間未使用の場合は切断します。",
+            "Sessions stay connected during approval. Unapproved sessions close after 30 idle minutes.",
         ],
         "每次确认" => ["每次確認", "操作ごとに確認", "Approve each operation"],
         "临时共享指标" => [
@@ -2436,6 +2606,12 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "Local port → container port",
         ],
         "标签" => ["標籤", "タグ", "Tag"],
+        "只看此主题" => ["只看此主題", "このトピックのみ表示", "Show only this topic"],
+        "恢复之前的主题筛选" => [
+            "恢復先前的主題篩選",
+            "以前のトピックフィルタに戻す",
+            "Restore previous topic filter",
+        ],
         "复制主题" => ["複製主題", "トピックをコピー", "Copy topic"],
         "复制 Key" => ["複製 Key", "キーをコピー", "Copy key"],
         "复制 Key 为 Base64" => [
@@ -2727,6 +2903,30 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "PEM にクライアント証明書、秘密鍵、CA 証明書を順に指定します。",
             "Include client certificate, private key and CA certificate in one PEM.",
         ],
+        "本机管道" => ["本機管道", "ローカルパイプ", "Local pipe"],
+        "默认 SSH 密钥" => ["預設 SSH 金鑰", "既定の SSH 鍵", "Default SSH keys"],
+        "请选择已保存的 SSH 连接。" => [
+            "請選擇已儲存的 SSH 連線。",
+            "保存済みの SSH 接続を選択してください。",
+            "Select a saved SSH connection.",
+        ],
+        "SSH 配置和已保存的密码将单独保存到 Docker 连接，后续修改不会同步。" => {
+            [
+                "SSH 設定和已儲存的密碼將單獨儲存到 Docker 連線，後續修改不會同步。",
+                "SSH の設定と保存済みのパスワードは Docker 接続にコピーされます。後の変更は同期されません。",
+                "Docker saves its own copy of the SSH settings and any saved password. Later changes won’t sync.",
+            ]
+        }
+        "远端需安装 Docker CLI，且该账号可访问 Docker 套接字。" => [
+            "遠端需安裝 Docker CLI，且該帳號須可存取 Docker 通訊端。",
+            "接続先に Docker CLI が必要です。アカウントには Docker ソケットへのアクセス権が必要です。",
+            "The remote account needs the Docker CLI and access to the Docker socket.",
+        ],
+        "仅授权 Docker 工具，不开放 SSH 命令或文件访问。" => [
+            "僅授權 Docker 工具，不開放 SSH 命令或檔案存取。",
+            "許可の対象は Docker ツールのみです。SSH コマンドの実行やファイル操作は許可されません。",
+            "Only Docker tools are authorized. SSH commands and file access are excluded.",
+        ],
         "所有权限包括启停容器和部署本地镜像。" => [
             "所有權限包括啟停容器和部署本機映像檔。",
             "フルアクセスにはコンテナの起動・停止とローカルイメージのデプロイが含まれます。",
@@ -2744,6 +2944,13 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "コンテナの起動・停止・一時停止",
             "Control container state",
         ],
+        "无法通过 SSH 连接 Docker，请检查主机指纹、登录权限、远端 Docker 命令和套接字权限。" => {
+            [
+                "無法透過 SSH 連線 Docker，請檢查主機指紋、登入權限、遠端 Docker 命令和通訊端權限。",
+                "SSH 経由で Docker に接続できません。ホストの指紋、ログイン権限、接続先の Docker コマンド、ソケットの権限を確認してください。",
+                "Cannot reach Docker over SSH. Check the host fingerprint, login access, remote Docker CLI and socket permissions.",
+            ]
+        }
         "无法连接 Docker，请检查引擎与证书。" => [
             "無法連線 Docker，請檢查引擎與憑證。",
             "Docker エンジンと証明書を確認してください。",
@@ -3486,6 +3693,21 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "交换机" => ["交換器", "エクスチェンジ", "Exchanges"],
         "填入发布区" => ["填入發佈區", "送信欄に挿入", "Reuse in publisher"],
+        "替换当前发布草稿？" => [
+            "取代目前的發佈草稿？",
+            "現在の送信下書きを置き換えますか？",
+            "Replace the current draft?",
+        ],
+        "仅替换消息正文，保留当前发布目标。消息不会自动发送。" => [
+            "僅取代訊息本文，保留目前發佈目標。訊息不會自動傳送。",
+            "本文のみを置き換えます。送信先は変更されず、自動送信もされません。",
+            "Replace only the message body. The current destination stays the same. Nothing will be sent automatically.",
+        ],
+        "将替换未发布的内容并关闭定时发布。消息不会自动发送。" => [
+            "將取代尚未發佈的內容並關閉定時發佈。訊息不會自動傳送。",
+            "未送信の内容を置き換え、定期送信をオフにします。メッセージは自動送信されません。",
+            "This replaces your draft and turns off repeat publishing. Nothing will be sent automatically.",
+        ],
         "发送中…" => ["傳送中…", "送信中…", "Sending…"],
         "已发出 · QoS 0" => ["已送出 · QoS 0", "送信済み · QoS 0", "Sent · QoS 0"],
         "服务器已确认" => ["伺服器已確認", "サーバー確認済み", "Broker acknowledged"],
@@ -4101,6 +4323,16 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "遠端內容已變更，未覆蓋原始檔案。",
             "リモートの内容が変更されたため、上書きしませんでした。",
             "Remote content changed. The original was not overwritten.",
+        ],
+        "无法验证私有临时目录，已停止替换。请检查目录权限。" => [
+            "無法驗證私有暫存目錄，已停止替換。請檢查目錄權限。",
+            "専用の一時フォルダを確認できません。フォルダの権限を確認してください。",
+            "Could not verify a private staging folder. Check folder permissions.",
+        ],
+        "服务器不允许保留原文件的所有者、属组或权限，未替换原件。" => [
+            "伺服器不允許保留原檔的擁有者、群組或權限，未替換原件。",
+            "元の所有者、グループまたは権限を維持できないため置換を中止しました。",
+            "The server could not preserve the owner, group or permissions. Original left intact.",
         ],
         "所在目录允许同组或其他用户写入，无法安全替换。" => [
             "所在目錄允許同組或其他使用者寫入，無法安全替換。",
@@ -4991,6 +5223,13 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "横幅が広い場合にサーバーの状態を表示",
             "Show host status on wide screens",
         ],
+        "已用" => ["已用", "使用中", "Used"],
+        "容量" => ["容量", "容量", "Capacity"],
+        "容量不可用" => [
+            "容量無法取得",
+            "容量を取得できません",
+            "Capacity unavailable",
+        ],
         "磁盘挂载" => ["磁碟掛載", "マウント", "Disk mounts"],
         "挂载点" => ["掛載點", "マウント先", "Mount"],
         "设备" => ["裝置", "デバイス", "Device"],
@@ -5252,6 +5491,27 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "沒有可讀取的程序。",
             "表示できるプロセスがありません。",
             "No processes available.",
+        ],
+        "当前没有可停止的进程。点击锁图标查看原因。" => [
+            "目前沒有可停止的程序。點按鎖頭查看原因。",
+            "停止できるプロセスがありません。鍵アイコンで理由を確認できます。",
+            "No process can be stopped. Select a lock to see why.",
+        ],
+        "复制 PID" => ["複製 PID", "PID をコピー", "Copy PID"],
+        "主机无法使用 pidfd。仅可查看进程和复制名称或 PID。" => [
+            "主機無法使用 pidfd。僅可檢視程序和複製名稱或 PID。",
+            "pidfd は使用できません。プロセスの表示と名前や PID のコピーが可能です。",
+            "pidfd is unavailable. You can view processes and copy names or PIDs.",
+        ],
+        "无法核验会话进程，已禁用停止操作。" => [
+            "無法核驗工作階段程序，已停用停止操作。",
+            "セッションプロセスを確認できないため、停止は無効です。",
+            "Stop is disabled because session processes could not be verified.",
+        ],
+        "系统或会话进程受保护。" => [
+            "系統或工作階段程序受保護。",
+            "システムまたはセッションプロセスは保護されています。",
+            "This system or session process is protected.",
         ],
         "进程受保护、权限不足或主机不支持 pidfd。" => [
             "程序受保護、權限不足或主機不支援 pidfd。",

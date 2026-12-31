@@ -51,6 +51,14 @@ pub(super) fn environment(ui: &mut Ui, value: &mut Option<Environment>) {
 
 pub(super) const ROW_HEIGHT: f32 = 44.;
 
+pub(super) fn latency_label(ms: Option<u128>) -> String {
+    match ms {
+        None => "—".to_owned(),
+        Some(0) => "<1 ms".to_owned(),
+        Some(ms) => format!("{ms} ms"),
+    }
+}
+
 fn label(ui: &Ui, bounds: Rect, text: RichText) {
     if bounds.width() <= 0. {
         return;
@@ -122,8 +130,8 @@ pub(super) fn row(
             );
         }
         name.max.x -= 8.;
-        if show_latency && width >= 280. {
-            let info = latency.map_or_else(|| "—".to_owned(), |v| format!("{v} ms"));
+        if show_latency && width >= 190. {
+            let info = latency_label(latency);
             let mut end = name;
             end.min.x = end.max.x - 68.;
             label(ui, end, RichText::new(info).size(12.).weak());

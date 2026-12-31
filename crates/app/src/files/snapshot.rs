@@ -97,7 +97,7 @@ impl Channel {
     pub(super) async fn read_pair(&mut self, a: &Source, b: &Source) -> Result<(Vec<u8>, Vec<u8>)> {
         if a.size > LIMIT as u64
             || b.size > LIMIT as u64
-            || a.parent != b.parent
+            || (a.parent != b.parent && super::staging::parent(&a.parent)? != b.parent)
             || a.path == b.path
         {
             return Err(FAILED);

@@ -314,6 +314,7 @@ pub async fn once(
 pub struct Session {
     pub actions: mpsc::Sender<Action>,
     pub events: mpsc::Receiver<Event>,
+    pub(crate) opening: crate::task::Opening,
 }
 pub fn start(
     runtime: &tokio::runtime::Runtime,
@@ -324,12 +325,15 @@ pub fn start(
 ) -> Session {
     let (actions, rx) = mpsc::channel(1);
     let (tx, events) = mpsc::channel(8);
+    let opening = crate::task::Opening::start();
+    let clock = opening.clone();
     runtime.spawn(async move {
         let opening = Link::open(&p, &password, false, will.as_ref());
         let connected = tokio::select! {
             _=tx.closed()=>return,
             result=opening=>result,
         };
+        clock.finish(connected.is_ok());
         drop(password);
         let output = Output { tx, wake };
         let result = match connected {
@@ -345,7 +349,11 @@ pub fn start(
             (output.wake)();
         }
     });
-    Session { actions, events }
+    Session {
+        actions,
+        events,
+        opening,
+    }
 }
 
 struct Output<F> {

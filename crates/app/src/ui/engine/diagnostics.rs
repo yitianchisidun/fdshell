@@ -150,26 +150,31 @@ impl Logs {
         self.latest = true;
     }
     pub(super) fn show(&mut self, ui: &mut Ui, text: &str, follow: bool) {
-        let mut searching = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.allocate_ui(vec2((ui.available_width() - 154.).max(134.), 28.), |ui| {
-                searching = search_box(ui, &mut self.query, l("搜索日志"), "", 28.).changed()
-            });
+        let input = search_box(ui, &mut self.query, l("搜索日志"), "", 28.);
+        if ui.is_enabled()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.memory(|m| m.top_modal_layer().is_none())
+            && crate::ui::shortcuts::Action::Find.take(ui.ctx())
+        {
+            input.request_focus();
+        }
+        // Keep the context switch in its slot. Inserting an extra row on the
+        // first character moved both the copy button and the logs below it.
+        theme::wrapped_controls(ui, |ui| {
+            let mut searching = input.changed();
             searching |= theme::checkbox(ui, &mut self.issues, l("仅警告和错误")).changed();
-        });
-        if self.issues || !self.query.is_empty() {
-            searching |= theme::checkbox(ui, &mut self.context, l("包含前后各 2 行")).changed();
-        }
-        // A tail snapshot can change every row without moving the scrollbar.
-        if follow && searching {
-            self.held = true;
-        }
-        self.filter(text);
-        let pal = theme::colors(ui);
-        let count = self.lines.len();
-        let rows = self.matches.indices();
-        ui.horizontal(|ui| {
-            ui.caption(format!("{} / {}", rows.len(), count));
+            searching |= ui
+                .add_enabled_ui(self.issues || !self.query.is_empty(), |ui| {
+                    theme::checkbox(ui, &mut self.context, l("包含前后各 2 行")).changed()
+                })
+                .inner;
+            // A tail snapshot can change every row without moving the scrollbar.
+            if follow && searching {
+                self.held = true;
+            }
+            self.filter(text);
+            let rows = self.matches.indices();
+            ui.caption(format!("{} / {}", rows.len(), self.lines.len()));
             ui.add_enabled_ui(!rows.is_empty(), |ui| {
                 crate::ui::controls::copy_result(ui, l("复制筛选结果"), || {
                     rows.iter()
@@ -179,6 +184,8 @@ impl Logs {
                 });
             });
         });
+        let pal = theme::colors(ui);
+        let rows = self.matches.indices();
         if rows.is_empty() {
             ui.caption(l("暂无数据"));
             return;
@@ -276,6 +283,54 @@ pub(super) fn argv(text: &str) -> Option<String> {
         .ok()
         .filter(|s| s.len() <= 8192)
 }
+#[test]
+fn typing_in_log_filter_keeps_context_controls_and_log_origin_stable() -> Result<(), &'static str> {
+    let ctx = crate::ui::ops_lab::scene();
+    let mut logs = Logs::default();
+    let mut y = None;
+    for frame in 0..5 {
+        let events = match frame {
+            1 => vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            3 => vec![egui::Event::Text("err".into())],
+            _ => vec![],
+        };
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(500., 300.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    logs.show(ui, "ERROR first\nINFO second", true);
+                });
+            },
+        );
+        let top = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "ERROR first" => Some(t.pos.y),
+                _ => None,
+            })
+            .ok_or("first line")?;
+        assert_eq!(*y.get_or_insert(top), top);
+    }
+    assert_eq!(logs.query, "err");
+    assert!(logs.held);
+    assert_eq!(logs.matches.indices(), [0]);
+    Ok(())
+}
+
 #[test]
 fn log_context_merges_overlapping_windows_without_changing_line_numbers() {
     let text = "error\n1\n2\n3\n4\n5\nWARN\n7\n错误";

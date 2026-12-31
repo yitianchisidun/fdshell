@@ -42,6 +42,7 @@ pub(crate) struct Entry {
 #[derive(Default)]
 struct Peer {
     consent: consent::Session,
+    proof: Option<([u8; 32], consent::Pairings)>,
     client: String,
     application: String,
     ready: bool,
@@ -110,38 +111,50 @@ impl Endpoint {
             // The desktop may be minimized for the entire session. Reopen the
             // pipe here without waiting for another UI frame.
             while !db.failed() {
-                transport::serve(code.to_string(), |bytes| {
-                    let state = state.clone();
-                    let changed = changed.clone();
-                    let ctx = ctx.clone();
-                    let db = db.clone();
-                    let access = access.clone();
-                    async move {
-                        let (reply, entries, wait, transition, session) = {
-                            let mut peer = state.lock().ok()?;
-                            let ready = peer.ready;
-                            let reply = peer.handle(&bytes);
-                            (
-                                reply,
-                                std::mem::take(&mut peer.queue),
-                                peer.wait.take(),
-                                ready != peer.ready,
-                                peer.consent.clone(),
-                            )
-                        };
-                        if transition {
-                            changed.store(true, Ordering::Release);
-                            ctx.request_repaint();
+                let reason = transport::serve_attached(
+                    code.to_string(),
+                    |bytes, key| {
+                        let state = state.clone();
+                        let changed = changed.clone();
+                        let ctx = ctx.clone();
+                        let db = db.clone();
+                        let access = access.clone();
+                        async move {
+                            let (reply, entries, wait, transition, session) = {
+                                let mut peer = state.lock().ok()?;
+                                let ready = peer.ready;
+                                if peer.client.is_empty() {
+                                    peer.proof = key.map(|k| (k, access.pairings().clone()));
+                                }
+                                let reply = peer.handle(&bytes);
+                                (
+                                    reply,
+                                    std::mem::take(&mut peer.queue),
+                                    peer.wait.take(),
+                                    ready != peer.ready,
+                                    peer.consent.clone(),
+                                )
+                            };
+                            if transition {
+                                changed.store(true, Ordering::Release);
+                                ctx.request_repaint();
+                            }
+                            if !db.persist(entries).await {
+                                return Some(vec![]);
+                            }
+                            if let Some(wait) = wait {
+                                return wait.complete(&db, reply?, access, &session, &ctx).await;
+                            }
+                            reply
                         }
-                        if !db.persist(entries).await {
-                            return Some(vec![]);
-                        }
-                        if let Some(wait) = wait {
-                            return wait.complete(&db, reply?, access, &session, &ctx).await;
-                        }
-                        reply
-                    }
-                })
+                    },
+                    transport::IDLE,
+                    || {
+                        state
+                            .lock()
+                            .map_or(std::time::Duration::ZERO, |p| p.consent.remaining())
+                    },
+                )
                 .await;
                 let Ok(mut departed) = state.lock().map(|mut slot| std::mem::take(&mut *slot))
                 else {
@@ -150,7 +163,11 @@ impl Endpoint {
                 if departed.ready {
                     changed.store(true, Ordering::Release);
                     ctx.request_repaint();
-                    departed.log("客户端断开", None, true);
+                    departed.log(
+                        reason,
+                        None,
+                        matches!(reason, "客户端关闭输入" | "空闲会话已释放"),
+                    );
                     if !db.persist(departed.queue).await {
                         break;
                     }
@@ -172,6 +189,7 @@ impl Endpoint {
         if peer.client != self.client || !peer.ready {
             return;
         }
+        peer.consent.disconnect();
         if let Some(t) = &self.task {
             t.abort();
         }
@@ -186,7 +204,7 @@ impl Endpoint {
         let peer = std::mem::take(&mut self.peer);
         if let Ok(mut p) = peer.lock() {
             if p.ready {
-                p.log("客户端断开", None, true);
+                p.log("桌面端断开会话", None, true);
             }
             let queue = std::mem::take(&mut p.queue);
             drop(p);
@@ -234,6 +252,12 @@ impl Endpoint {
         }
         std::mem::take(&mut p.queue)
     }
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum PairedClient {
+    Codex,
+    WorkBuddy,
+    Json,
 }
 #[derive(Default)]
 pub(crate) struct Hub {
@@ -294,6 +318,31 @@ impl Hub {
     pub fn config(codex: bool) -> Option<String> {
         Self::config_for(&std::env::current_exe().ok()?, codex)
     }
+    pub(crate) fn paired_config(client: PairedClient) -> Option<(String, String)> {
+        let codex = client == PairedClient::Codex;
+        let (label, sealed) = transport::paired_config()?;
+        let mut config = Self::config(codex)?;
+        if codex {
+            config.push_str(&format!(
+                "\nenv = {{ {} = \"{}\" }}",
+                transport::PAIR_ENV,
+                sealed
+            ));
+        } else {
+            let mut value: serde_json::Value = serde_json::from_str(&config).ok()?;
+            value["mcpServers"]["fdshell"]["env"] =
+                serde_json::json!({(transport::PAIR_ENV):sealed});
+            // WorkBuddy's bundled stdio host reports the MCP server key
+            // as clientInfo.name. Keep generic fdshell entries anonymous.
+            if client == PairedClient::WorkBuddy {
+                let servers = value["mcpServers"].as_object_mut()?;
+                let service = servers.remove("fdshell")?;
+                servers.insert("fdshell-workbuddy".into(), service);
+            }
+            config = serde_json::to_string_pretty(&value).ok()?;
+        }
+        Some((label, config))
+    }
     fn config_for(exe: &std::path::Path, codex: bool) -> Option<String> {
         // Older/standalone distributions only have the embedded stdio entry.
         // Never search PATH or the working directory for a different program.
@@ -306,7 +355,7 @@ impl Hub {
         .to_str()?;
         if codex {
             Some(format!(
-                "[mcp_servers.fdshell]\ncommand = {}\nargs = [\"--mcp\"]",
+                "[mcp_servers.fdshell]\ncommand = {}\nargs = [\"--mcp\"]\ntool_timeout_sec = 120",
                 serde_json::to_string(path).ok()?
             ))
         } else {
@@ -336,6 +385,7 @@ mod session_tests {
             assert_eq!(entry["args"], serde_json::json!(["--mcp"]));
             let codex = Hub::config_for(&desktop, true).ok_or(std::io::ErrorKind::InvalidData)?;
             assert!(codex.contains(&serde_json::to_string(&path)?));
+            assert!(codex.contains("tool_timeout_sec = 120"));
             Ok(())
         };
         verify(&desktop)?;

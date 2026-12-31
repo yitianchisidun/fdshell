@@ -83,6 +83,7 @@
             <File Id="BuildCli" Source="$(var.Bin)\docker-buildx.exe" />
             <File Id="DockerNotices" Source="$(var.Bin)\docker-LICENSE.txt" />
             <File Id="QueueNotices" Source="$(var.Bin)\queue-LICENSE.txt" />
+            <File Id="McpNotices" Source="$(var.Bin)\mcp-LICENSE.txt" />
             <File Id="MqttNotices" Source="$(var.Bin)\mqtt-LICENSE.txt" />
             <File Id="Winsafe" Source="$(var.Bin)\winsafe-LICENSE.txt" />
             <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />

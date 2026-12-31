@@ -13,7 +13,6 @@ pub(super) struct Table {
 }
 struct Change {
     path: String,
-    numeric: Option<String>,
     values: [Option<String>; 2],
     kind: usize,
 }
@@ -53,7 +52,6 @@ impl Table {
         self.groups[0].push(self.rows.len());
         self.groups[kind].push(self.rows.len());
         self.rows.push(Change {
-            numeric: new.and_then(|s| fields::number(s)).map(|_| path.to_owned()),
             path: if path.is_empty() {
                 "$".into()
             } else {
@@ -63,8 +61,7 @@ impl Table {
             kind,
         });
     }
-    pub(super) fn show(&mut self, ui: &mut Ui, height: f32) -> Option<String> {
-        let mut chart = None;
+    pub(super) fn show(&mut self, ui: &mut Ui, height: f32) {
         let p = theme::colors(ui);
         let titles = [
             format!("{}  #{}", l("原值"), self.ids[0]),
@@ -75,7 +72,7 @@ impl Table {
         }
         if self.rows.is_empty() {
             ui.weak(l("没有字段变化"));
-            return None;
+            return;
         }
         let names = labels();
         let tabs: [String; 4] =
@@ -84,7 +81,7 @@ impl Table {
         let rows = &self.groups[self.filter];
         if rows.is_empty() {
             ui.vertical_centered(|ui| ui.weak(l("没有字段变化")));
-            return None;
+            return;
         }
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::hover());
         let compact = head.width() < 560.;
@@ -180,12 +177,6 @@ impl Table {
                                     ui.close();
                                 }
                                 view::copy(ui, &row.path);
-                                if let Some(path) = &row.numeric
-                                    && view::icon(ui, "pulse", "查看字段趋势")
-                                {
-                                    chart = Some(path.clone());
-                                    ui.close();
-                                }
                                 ui.with_layout(
                                     egui::Layout::left_to_right(egui::Align::Center),
                                     |ui| {
@@ -219,7 +210,6 @@ impl Table {
                     });
                 }
             });
-        chart
     }
 }
 
@@ -235,7 +225,6 @@ fn categories_distinguish_missing_from_null_and_keep_full_values() -> Result<(),
     assert_eq!(table.rows[1].values, [None, Some("null".into())]);
     assert!(text.contains("(+1)") && !text.contains("/skip"));
     assert_eq!(table.skipped, 1);
-    assert!(table.rows[0].numeric.is_none() && table.rows[1].numeric.is_none());
-    assert_eq!(table.rows[2].numeric.as_deref(), Some("/c"));
+    assert_eq!(table.rows[2].path, "/c");
     Ok(())
 }

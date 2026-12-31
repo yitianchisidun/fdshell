@@ -1446,9 +1446,9 @@ fn editor(
         let mut find =
             super::sql_grid::find(ui, id, v, &mut d.search, &mut d.field, &mut view.matches);
         find.ansi_quotes = p.driver != "mysql";
-        find.search_offset = 0;
         find.actions = Some(&mut view.selection);
         let height = (ui.available_height() - if d.pages.is_some() { 42. } else { 0. }).max(24.);
+        find.viewport_height = Some(height);
         let scroll = egui::ScrollArea::both()
             .id_salt(("results", view.page, size, view.version))
             .max_height(height)

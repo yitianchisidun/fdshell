@@ -23,7 +23,12 @@ pub(crate) fn write_error(error: &'static str) -> &'static str {
         text::SHARED => {
             "CONFLICT: group- or world-writable parent directory. Safe replacement refused."
         }
-        text::DENIED | text::CREATE_DENIED | text::OWNER | text::READ_ONLY => {
+        text::DENIED
+        | text::CREATE_DENIED
+        | text::OWNER
+        | text::READ_ONLY
+        | text::ATTRS
+        | text::STAGING => {
             "CONFLICT: check file ownership and write permissions for both the file and parent directory."
         }
         text::UNSUPPORTED => "CONFLICT: server does not support atomic replacement.",
@@ -92,8 +97,10 @@ impl Session {
             return Err(INVALID);
         }
         let (cmd, _lease) = adapter::file_channel(p, password).await?;
+        let mut channel = Channel::connect(cmd).await?;
+        channel.agent = true;
         Ok(Self {
-            channel: Channel::connect(cmd).await?,
+            channel,
             writable: !p.mcp_protected(),
         })
     }
@@ -207,7 +214,7 @@ impl Session {
             .map_err(|_| CONFLICT)?;
         let c = &mut self.channel;
         // Verify the exclusive 0600 temporary file before the first byte.
-        let (_, h, part) = c.empty_stage(parent, &path).await?;
+        let (_, h, part) = c.empty_stage(parent).await?;
         c.parent_permits(parent, &part).await?;
         if !value.is_empty() {
             c.write_window(&h, 0, value.as_bytes()).await?;

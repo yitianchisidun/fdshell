@@ -51,12 +51,9 @@ impl Workspace {
     pub(super) fn file_form(&mut self, ui: &mut Ui, name: &str, p: &Profile) {
         let Some(r) = &mut self.draft else { return };
         let compose = r.op.starts_with("compose");
-        let destination = if p.tls {
-            p.target()
-        } else {
-            r"\\.\pipe\docker_engine".into()
-        };
-        ui.add(egui::Label::new(RichText::new(&destination).weak()).truncate());
+        let destination = p.docker_endpoint();
+        ui.add(egui::Label::new(RichText::new(&destination).weak()).truncate())
+            .on_hover_text(destination);
         if !r.target.is_empty() {
             ui.add(egui::Label::new(RichText::new(name).monospace().strong()).truncate());
         }

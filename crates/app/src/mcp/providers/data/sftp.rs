@@ -260,9 +260,15 @@ pub(super) async fn execute(
                 .map(str::parse::<u32>)
                 .transpose()
                 .map_err(|_| INVALID)?;
-            let sample = processes::inspect(p, secret, pid)
+            let mut sample = processes::inspect(p, secret, pid)
                 .await
                 .map_err(|_| PROCESS_ERROR)?;
+            let sampled = sample.rows.len();
+            if let Some(q) = a["filterText"].as_str() {
+                sample
+                    .rows
+                    .retain(|row| row.name.contains(q) || row.pid.to_string().contains(q));
+            }
             let mut result = page(&sample.rows, &a, |r| {
                 json!({"pid":r.pid.to_string(),"process":r.name,
                 "startTicks":r.start_ticks.to_string(),"cpuPercent":r.tenths as f64 / 10.0,
@@ -274,8 +280,8 @@ pub(super) async fn execute(
                 "scanLimit":if pid.is_some(){1}else{4096},
                 "scanTruncated":sample.scan_capped,
                 "eligible":sample.eligible,
-                "sampled":sample.rows.len(),
-                "truncated":sample.scan_capped || sample.eligible>sample.rows.len(),
+                "sampled":sampled,"matched":sample.rows.len(),
+                "truncated":sample.scan_capped || sample.eligible>sampled,
                 "freshPerRequest":true,
             });
             return Ok(result.to_string());
@@ -306,9 +312,10 @@ pub(super) async fn execute(
             let disks = sample
                 .disks
                 .iter()
-                .map(|d| {
-                    json!({"mount":d.mount, "device":d.device,
-                "usedBytes":d.used, "totalBytes":d.total, "availableBytes":d.available})
+                .filter_map(|d| {
+                    let space = d.space.as_ref()?;
+                    Some(json!({"mount":d.mount, "device":d.device,
+                        "usedBytes":space.used, "totalBytes":space.total, "availableBytes":space.available}))
                 })
                 .collect::<Vec<_>>();
             let usage = |(used, total)| json!({"usedKiB":used,"totalKiB":total});
@@ -320,7 +327,10 @@ pub(super) async fn execute(
                 "disks":disks})
         }
         Kind::SftpList => {
-            let entries = session.list(get("path")?).await.map_err(|_| FILE_ERROR)?;
+            let mut entries = session.list(get("path")?).await.map_err(|_| FILE_ERROR)?;
+            if let Some(q) = a["filterText"].as_str() {
+                entries.retain(|e| e.name.contains(q));
+            }
             page(&entries, &a, |e| {
                 let kind = match e.kind() {
                     Node::Regular => "file",

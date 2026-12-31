@@ -371,6 +371,7 @@ impl eframe::App for Desktop {
                 .poll(&self.runtime, ctx, self.book.disable_updates);
         }
         self.poll_terminals(ctx);
+        self.poll_local(ctx);
         self.window_close(ctx);
         let approval = self.approval();
         let modal_entry = egui::Popup::is_any_open(ctx)
@@ -533,6 +534,7 @@ impl eframe::App for Desktop {
                 if self.active_console.is_some()
                     || self.queries.active.is_some()
                     || (self.directory.is_some() && self.report.is_none())
+                    || self.shell.tabs.active_local.is_some()
                     || is_ssh
                     || self.shell.audit
                     || self.selected.is_some_and(|id| {
@@ -572,6 +574,8 @@ impl eframe::App for Desktop {
                 ui.add_enabled_ui(available, |ui| {
                     if self.shell.audit {
                         self.audit_page(ui);
+                    } else if let Some(id) = self.shell.tabs.active_local {
+                        self.local_workspace(ui, id);
                     } else if let Some(key) = self.queries.active {
                         self.query_page(ui, key);
                     } else if let Some(id) = self.active_console {

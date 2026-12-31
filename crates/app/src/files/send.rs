@@ -15,7 +15,6 @@ use crate::{
     upload::{self, Item, Plan},
 };
 use std::{
-    hash::{BuildHasher, RandomState},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -238,6 +237,22 @@ impl Channel {
             return Err(FAILED);
         }
         let handle = Frame(&open[5..]).string()?;
+        let base = super::staging::parent(path)?;
+        let dir = super::staging::parent(partial)?;
+        let created = if let Some(old) = &replace {
+            let e = timeout(DEADLINE, self.properties(8, handle, ""))
+                .await
+                .map_err(|_| TIMEOUT)??;
+            if e.size != Some(0) || e.mode != Some(0o100600) {
+                return Err(FAILED);
+            }
+            timeout(DEADLINE, self.check_creator(dir, base, &e, old))
+                .await
+                .map_err(|_| TIMEOUT)??;
+            Some(e)
+        } else {
+            None
+        };
         let mut source = tokio::fs::File::from_std(source);
         let mut buf = vec![
             0;
@@ -271,39 +286,33 @@ impl Channel {
         {
             return Err(upload::CHANGED);
         }
-        if let Some(old) = &replace {
+        if let (Some(old), Some(created)) = (&replace, &created) {
+            timeout(DEADLINE, self.restore_stage_owner(handle, created, old))
+                .await
+                .map_err(|_| TIMEOUT)??;
             let mut attrs = 4u32.to_be_bytes().to_vec();
             attrs.extend((old.mode.ok_or(FAILED)? & 0o777).to_be_bytes());
             checked(&self.request(10, handle, &attrs).await?)?;
         }
         checked(&self.request(4, handle, &[]).await?)?;
-        self.verify_parent(
-            path.rsplit_once('/')
-                .map(|(p, _)| if p.is_empty() { "/" } else { p })
-                .ok_or(MOVED)?,
-        )
-        .await?;
         if let Some(old) = replace {
-            let parent = path.rsplit_once('/').ok_or(MOVED)?.0;
             return timeout(DEADLINE, async {
-                self.parent_permits(if parent.is_empty() { "/" } else { parent }, &old)
-                    .await?;
-                let attrs = self.request(7, partial.as_bytes(), &[]).await?;
-                if attrs[0] != 105 {
-                    return Err(FAILED);
-                }
-                let saved = Frame(&attrs[5..]).attributes("")?;
+                let saved = self.publication_entries(path, &old, partial).await?;
                 if saved.mode != old.mode || saved.owner != old.owner || saved.size != Some(len) {
                     return Err(FAILED);
                 }
-                self.verify(7, path.as_bytes(), &old).await?;
                 let mut args = string(partial.as_bytes());
                 args.extend(string(path.as_bytes()));
-                checked(&self.request(200, super::text::POSIX, &args).await?)
+                checked(&self.request(200, super::text::POSIX, &args).await?)?;
+                if dir != base {
+                    self.remove_staging_dir(dir, &old).await?;
+                }
+                Ok(())
             })
             .await
             .map_err(|_| TIMEOUT)?;
         }
+        self.verify_parent(base).await?;
         // New names always use non-overwriting v3 RENAME, even after "apply all".
         self.absent(path).await?;
         checked(
@@ -315,8 +324,7 @@ impl Channel {
     async fn batch(&mut self, base: &str, items: Vec<Item>, progress: &mut Progress) -> Result<()> {
         self.verify_parent(base).await?;
         let mut ignored = std::collections::HashSet::<String>::new();
-        let seed = RandomState::new();
-        for (i, item) in items.into_iter().enumerate() {
+        for item in items {
             let path = target(base, &item.relative)?;
             let parent = path
                 .rsplit_once('/')
@@ -338,6 +346,7 @@ impl Channel {
             self.verify_parent(parent).await?;
             let reply = self.request(7, path.as_bytes(), &[]).await?;
             let mut replace = None;
+            let mut dir = parent.to_owned();
             if reply[0] == 105 {
                 if progress.decisions.is_none() {
                     return Err(EXISTS);
@@ -361,17 +370,17 @@ impl Channel {
                     progress.skip();
                     continue;
                 }
-                timeout(DEADLINE, async {
-                    self.parent_permits(parent, &old).await?;
+                dir = timeout(DEADLINE, async {
+                    let isolate = self.isolation_required(parent, &old).await?;
                     self.verify(7, path.as_bytes(), &old).await?;
                     // Confirm actual write access without truncating the original.
                     let h = self.open_handle(&path, &[0, 0, 0, 2, 0, 0, 0, 0]).await?;
                     self.verify(8, &h, &old).await?;
-                    self.apply_one(4, &h, &[]).await
+                    self.apply_one(4, &h, &[]).await?;
+                    self.stage_directory(parent, &old, isolate).await
                 })
                 .await
-                .map_err(|_| TIMEOUT)?
-                .map_err(|_| FAILED)?;
+                .map_err(|_| TIMEOUT)??;
                 replace = Some(old);
             } else if status(&reply)? != 2 {
                 return Err(FAILED);
@@ -383,7 +392,7 @@ impl Channel {
                         .await?,
                 )?;
             } else {
-                let partial = target(parent, &format!(".fdshell-{:016x}.part", seed.hash_one(i)))?;
+                let partial = target(&dir, &super::staging::random_name("part")?)?;
                 self.send_file(&path, &partial, local, len, replace, progress)
                     .await?;
             }
@@ -1103,6 +1112,15 @@ pub(super) async fn vm_transfer(c: &mut Channel, base: &str) -> Result<()> {
     assert_eq!(progress.tick.bytes, data.len() as u64);
     let plan = upload::prepare(vec![path.clone()])?;
     assert_eq!(c.batch(base, plan.items, &mut progress).await, Err(EXISTS));
+    let mode = |bits: u32| [4u32.to_be_bytes(), bits.to_be_bytes()].concat();
+    c.apply_one(9, base.as_bytes(), &mode(0o775)).await?;
+    let (decisions, _rx) = mpsc::channel(1);
+    progress.decisions = Some(decisions);
+    *progress.policy.lock().await = Some(true);
+    let plan = upload::prepare(vec![path.clone()])?;
+    c.batch(base, plan.items, &mut progress).await?;
+    c.apply_one(9, base.as_bytes(), &mode(0o700)).await?;
+    eprintln!("SFTP VM: confirmed 0775 upload overwrite verified");
     let entry = c
         .list(base)
         .await?

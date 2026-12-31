@@ -23,6 +23,7 @@ pub(crate) enum Pick {
     Messages,
     ClientPem,
     DmKeystore,
+    SshIdentity,
     Export(&'static str),
 }
 impl Pick {
@@ -40,6 +41,7 @@ impl Pick {
             Self::Messages => "导入消息",
             Self::ClientPem => "选择客户端证书和私钥",
             Self::DmKeystore => "达梦密钥库",
+            Self::SshIdentity => "SSH 私钥文件",
             Self::Export(_) => "导出到新文件",
         }
     }
@@ -86,7 +88,7 @@ impl Pick {
                         .save_file()
                         .map(|p| vec![p]),
                     Self::Files => dialog.pick_files(),
-                    Self::DockerFile => dialog.pick_file().map(|p| vec![p]),
+                    Self::DockerFile | Self::SshIdentity => dialog.pick_file().map(|p| vec![p]),
                     Self::SaveAs => dialog.save_file().map(|p| vec![p]),
                     Self::BuildDir => dialog.pick_folder().map(|p| vec![p]),
                     Self::Folder => dialog.pick_folders(),

@@ -411,6 +411,18 @@ async fn typed_keys(
     let page: Value = serde_json::from_str(&lab.call("fdshell_redis_scan", scan, false).await?)?;
     assert_eq!(page["db"], 4);
     assert_eq!(page["rows"].as_array().ok_or("rows")?.len(), 6);
+    for (suffix, extra) in [
+        (":list", json!({"expiry":"persistent"})),
+        (":hash", json!({"maxTtl":130,"expiry":"expiring"})),
+    ] {
+        let mut q = extra;
+        q["prefix"] = json!(key);
+        q["filterText"] = json!(suffix);
+        q["cursor"] = json!("0");
+        let found: Value = serde_json::from_str(&lab.call("fdshell_redis_scan", q, false).await?)?;
+        assert_eq!(found["rows"].as_array().ok_or("filtered")?.len(), 1);
+        assert_eq!(found["rows"][0]["key"], format!("{key}{suffix}"));
+    }
     for (name, kind) in [
         (key, "string"),
         (&hash, "hash"),
@@ -479,6 +491,12 @@ async fn typed_keys(
     assert_eq!(lab.call(console, get.clone(), false).await?, "old");
     update["confirmKey"] = json!(hash);
     assert_eq!(lab.call(hset, update.clone(), false).await?, "UPDATED 1");
+    assert!(
+        lab.call(hset, update.clone(), true)
+            .await?
+            .starts_with("PREVIEW_REQUIRED")
+    );
+    update["confirmKey"] = json!("");
     assert!(lab.call(hset, update, true).await?.starts_with("CONFLICT"));
     assert_eq!(lab.call(console, get, false).await?, "new");
     assert_eq!(lab.call(console, expiry.clone(), false).await?, deadline);
@@ -490,10 +508,22 @@ async fn typed_keys(
     arg["confirmKey"] = json!(hash);
     assert_eq!(lab.call(expire, arg.clone(), false).await?, "UPDATED 1");
     let conflict = lab.call(expire, arg.clone(), true).await?;
-    assert!(conflict.starts_with("CONFLICT"));
+    assert!(conflict.starts_with("PREVIEW_REQUIRED"));
+    arg["confirmKey"] = json!("");
+    assert!(
+        lab.call(expire, arg.clone(), true)
+            .await?
+            .starts_with("CONFLICT")
+    );
     assert_eq!(lab.call(console, expiry, false).await?, "-1");
     arg["deadlineMs"] = json!("-1");
     arg["seconds"] = json!("90");
+    assert!(
+        lab.call(expire, arg.clone(), false)
+            .await?
+            .contains("preview")
+    );
+    arg["confirmKey"] = json!(hash);
     assert_eq!(lab.call(expire, arg, false).await?, "UPDATED 1");
     let remaining = redis::cmd("TTL").arg(&hash).query_async::<i64>(c).await?;
     assert!((1..=90).contains(&remaining));

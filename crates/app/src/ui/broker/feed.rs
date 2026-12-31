@@ -590,11 +590,11 @@ impl Record {
             lane.left() + gutter
         };
         let bubble = Rect::from_min_size(pos2(x, lane.top()), vec2(width, lane.height()));
-        // A row keeps its identity across scrolling, filtering and front eviction.
-        // Only the bubble changes colour. A floating tooltip must never intercept
-        // the pointer over a tall, partially visible record.
+        // Reserve the whole row for layout, but leave the avatar, the opposite
+        // lane and the gap between messages available for scrolling. Keep a
+        // stable ID when filters or eviction change the row index.
         let id = ui.make_persistent_id(("message-row", self.seq));
-        let hit = ui.interact(slot, id, egui::Sense::click());
+        let hit = ui.interact(bubble, id, egui::Sense::click());
         let brush = ui.painter_at(bubble);
         let mut corners = egui::CornerRadius::same(11);
         if self.out {

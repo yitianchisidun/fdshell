@@ -48,6 +48,24 @@ pub(crate) struct ShellState {
     mono_font: Option<MonoFont>,
     animation: Option<bool>,
 }
+impl ShellState {
+    pub(crate) fn poll_latency(&mut self, id: u64, timing: &mut Option<crate::task::Opening>) {
+        if let Some(clock) = timing
+            && clock.finished()
+        {
+            self.record_latency(id, clock.ms());
+            *timing = None;
+        }
+    }
+
+    pub(crate) fn record_latency(&mut self, id: u64, elapsed: Option<u128>) {
+        if let Some(ms) = elapsed {
+            self.latency.insert(id, ms);
+        } else {
+            self.latency.remove(&id);
+        }
+    }
+}
 impl Desktop {
     pub(super) fn update_allowed(&self) -> bool {
         self.shell
@@ -656,6 +674,9 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
         if matches("通用") || matches("显示连接延迟") {
             let mut enabled = !d.hide_latency;
             option(ui, l("显示连接延迟"), &mut enabled);
+            ui.caption(l(
+                "显示最近连接就绪或测试耗时，含登录和首次读取，不额外发送 Ping。",
+            ));
             ui.separator();
             d.hide_latency = !enabled;
         }

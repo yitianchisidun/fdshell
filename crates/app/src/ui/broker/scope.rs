@@ -168,6 +168,13 @@ impl History {
         }
         n
     }
+    // A temporary view of one emitter must never redirect a pending publish
+    // or replace the wildcard subscription that was being investigated.
+    pub(super) fn isolate_topic(&mut self, topic: String) {
+        let previous = std::mem::replace(&mut self.scope, Topic::Exact(topic));
+        self.before_isolation.get_or_insert(previous);
+        self.reconcile();
+    }
     pub(super) fn reconcile(&mut self) {
         self.refresh_comparison();
         if self.selected.is_some() && self.current().is_none_or(|r| !self.visible(r)) {
@@ -187,13 +194,10 @@ impl History {
         self.search_cache.get_mut().hits.clear();
         self.size = self.rows.iter().map(Record::size).sum();
         self.deselect();
-        for id in [self.analysis.pin, self.analysis.inspect]
-            .into_iter()
-            .flatten()
+        if let Some(id) = self.analysis.inspect
+            && self.record(id).is_none()
         {
-            if self.record(id).is_none() {
-                self.removed(id);
-            }
+            self.removed(id);
         }
     }
 }
@@ -290,8 +294,17 @@ impl Composer {
     }
 }
 impl Workspace {
+    pub(super) fn clear_topic_filter(&mut self) {
+        if let Some(previous) = self.history.before_isolation.take() {
+            self.history.scope = previous;
+            self.history.reconcile();
+        } else {
+            self.focus_topic(Topic::All);
+        }
+    }
     pub(super) fn focus_topic(&mut self, next: Topic) {
         if self.switch_draft(&next) {
+            self.history.before_isolation = None;
             self.history.scope = next;
             self.history.reveal_latest = !self.history.position.stopped;
             self.history.reconcile();

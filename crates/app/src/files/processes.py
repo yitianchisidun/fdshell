@@ -83,9 +83,12 @@ def sample(only=None, counts=None):
 def ancestors():
     protected = {0, 1}
     pid = os.getpid()
-    if (not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal")
-            or os.getuid() != os.geteuid()
-            or os.readlink("/proc/self") != str(pid)):
+    try:
+        if (not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal")
+                or os.getuid() != os.geteuid()
+                or os.readlink("/proc/self") != str(pid)):
+            return None
+    except OSError:
         return None
     for _ in range(64):
         if pid in protected:
@@ -146,17 +149,65 @@ def submit(handles, request):
     return "denied"
 
 
-def main():
+def desktop_pidfds():
+    # Python 3.8 can run on a kernel with pidfd support. Use the Linux LP64
+    # ABI only when the bindings are missing. A failed native call never
+    # falls back to another mechanism, especially not a signal by numeric PID.
+    try:
+        if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
+            if (sys.platform != "linux" or sys.maxsize != 2**63 - 1
+                    or os.uname().machine not in ("x86_64", "aarch64")):
+                return False
+            import ctypes
+            call = ctypes.CDLL(None, use_errno=True).syscall
+            call.restype = ctypes.c_long
+
+            def checked(*args):
+                value = call(*(ctypes.c_long(arg) for arg in args))
+                if value < 0:
+                    raise OSError(ctypes.get_errno(), "pidfd")
+                return value
+
+            if not hasattr(os, "pidfd_open"):
+                os.pidfd_open = lambda pid: checked(434, pid, 0)
+            if not hasattr(signal, "pidfd_send_signal"):
+                signal.pidfd_send_signal = lambda fd, sig: checked(424, fd, sig, 0, 0)
+
+        fd = os.pidfd_open(os.getpid())
+        try:
+            signal.pidfd_send_signal(fd, 0)
+        finally:
+            os.close(fd)
+        return True
+    except (AttributeError, ImportError, OSError, ValueError):
+        return False
+
+
+def blocked(pid, identity, protected, supported):
+    if not supported:
+        return "unsupported"
+    if protected is None:
+        return "unverified"
+    if pid <= 1 or pid in protected or identity[0] in PROTECTED:
+        return "protected"
+    return "denied"
+
+
+def main(desktop=False):
+    supported = not desktop or desktop_pidfds()
     while True:
         signal.alarm(15)
         rows = []
         handles = {}
-        protected = ancestors()
+        protected = ancestors() if supported else None
         for i, (pid, (identity, cpu, rss)) in enumerate(sample().items()):
             fd = pin(pid, identity, protected)
             if fd is not None:
                 handles[b"TERM %d\n" % i] = (pid, identity, fd)
-            rows.append([pid, identity[0], cpu, rss, fd is not None, identity[1]])
+            access = fd is not None
+            if desktop and not access:
+                access = blocked(pid, identity, protected, supported)
+            rows.append([pid, identity[0], cpu, rss, access, identity[1]])
         print(json.dumps(rows, separators=(",", ":")))
         signal.alarm(60)
         request = sys.stdin.buffer.readline(16)
@@ -194,4 +245,4 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["mcp"]:
         inspect()
     else:
-        main()
+        main(sys.argv[1:] == ["desktop"])

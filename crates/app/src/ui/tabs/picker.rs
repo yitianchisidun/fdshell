@@ -59,7 +59,7 @@ impl Desktop {
                     append(&format!("DB {}", c.db));
                 }
             }
-            Tab::Connection(_) | Tab::Audit => {}
+            Tab::Connection(_) | Tab::Audit | Tab::Local(_) => {}
         }
         result
     }

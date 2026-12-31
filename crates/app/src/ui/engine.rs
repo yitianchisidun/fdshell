@@ -93,6 +93,7 @@ pub(crate) struct Workspace {
     mode: usize,
     content: String,
     initialized: bool,
+    pub(crate) connection_time: Option<crate::task::Opening>,
     pending: Option<(Command, Task<Vec<Item>>)>,
     next: Option<Command>,
     draft: Option<Command>,
@@ -201,11 +202,25 @@ impl Workspace {
             self.error = "";
             let req = cmd.clone();
             let profile = p.clone();
+            let timing = matches!(
+                req.op.as_str(),
+                "containers" | "images" | "networks" | "volumes"
+            )
+            .then(crate::task::Opening::start);
+            if timing.is_some() {
+                self.connection_time = timing.clone();
+            }
             self.pending = Some((
                 cmd,
                 Task::start(rt, ui.ctx(), "请求超时", async move {
-                    let secret = profile.password()?;
-                    run(&profile, &secret, &req).await
+                    let result = match profile.password() {
+                        Ok(secret) => run(&profile, &secret, &req).await,
+                        Err(e) => Err(e),
+                    };
+                    if let Some(clock) = timing {
+                        clock.finish(result.is_ok());
+                    }
+                    result
                 }),
             ));
         }
@@ -623,7 +638,9 @@ impl Workspace {
                     ui.ctx().copy_text(name.clone());
                 }
                 if system {
-                    ui.strong(p.target());
+                    let endpoint = p.docker_endpoint();
+                    ui.add(egui::Label::new(RichText::new(&endpoint).strong()).truncate())
+                        .on_hover_text(endpoint);
                 }
                 if creating && let Some(r) = &self.draft {
                     ui.strong(if r.op.starts_with("compose") {

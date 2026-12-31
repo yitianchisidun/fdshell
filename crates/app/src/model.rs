@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use zeroize::Zeroizing;
 
+mod docker_endpoint;
+pub(crate) use docker_endpoint::DockerTransport;
+
 /// UI metadata only. It never participates in authentication or authorization.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +27,35 @@ impl Environment {
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SshAuth {
+    // Existing profiles use their login password when supplied, or the
+    // Windows OpenSSH defaults when the password is empty.
+    Auto,
+    IdentityFile(String),
+    Agent,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SshSettings {
+    pub auth: SshAuth,
+    pub connect_timeout: u32,
+    pub keepalive: u32,
+}
+
+impl SshSettings {
+    // Leave time for authentication within the short-lived askpass ticket.
+    pub const TIMEOUT: std::ops::RangeInclusive<u32> = 1..=15;
+    pub const KEEPALIVE: std::ops::RangeInclusive<u32> = 0..=3600;
+    pub const DEFAULT: Self = Self {
+        auth: SshAuth::Auto,
+        connect_timeout: 10,
+        keepalive: 15,
+    };
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Profile {
     pub id: u64,
@@ -37,8 +69,12 @@ pub(crate) struct Profile {
     pub database: String,
     pub folder: String,
     pub tls: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    docker_ssh: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dm_keystore: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<Box<SshSettings>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_pin: Option<Box<crate::adapter::host::Pin>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,15 +129,18 @@ fn host_valid(value: &str) -> bool {
             }))
 }
 pub(crate) const DM_STORE_PATH: &str = "请选择本机的 .keystore 文件。";
+pub(crate) const SSH_KEY_PATH: &str = "请选择本机 SSH 私钥文件，路径不能包含 % 或环境变量。";
 
 // Check the spelling without touching the filesystem. Loading the vault must
 // still work if the user has moved or unplugged the drive.
 fn dm_store_path(path: &str) -> bool {
+    path.ends_with(r"\.keystore") && local_file_path(path)
+}
+fn local_file_path(path: &str) -> bool {
     let bytes = path.as_bytes();
     bytes.len() <= 32767
         && bytes.first().is_some_and(u8::is_ascii_alphabetic)
         && bytes.get(1..3) == Some(b":\\")
-        && path.ends_with(r"\.keystore")
         && path[3..].split('\\').all(|part| {
             if part.is_empty()
                 || part.ends_with([' ', '.'])
@@ -141,7 +180,9 @@ impl Profile {
             },
             folder: String::new(),
             tls: true,
+            docker_ssh: false,
             dm_keystore: String::new(),
+            ssh: None,
             ssh_pin: None,
             dm_password: None,
             management: String::new(),
@@ -155,6 +196,15 @@ impl Profile {
             _legacy_audit: false,
             saved_password: None,
         }
+    }
+
+    pub(crate) fn ssh_settings(&self) -> &SshSettings {
+        static DEFAULT: SshSettings = SshSettings::DEFAULT;
+        self.ssh.as_deref().unwrap_or(&DEFAULT)
+    }
+
+    pub(crate) fn ssh_key_only(&self) -> bool {
+        self.ssh_settings().auth != SshAuth::Auto
     }
 
     // Moving an entry in the local tree doesn't change its open server session.
@@ -186,6 +236,18 @@ impl Profile {
     }
 
     fn password_binding(&self) -> String {
+        if self.docker_ssh() {
+            // Keep the SSH account and host-key binding in a separate credential domain.
+            let key = self
+                .ssh_pin
+                .as_ref()
+                .map(|pin| pin.digest())
+                .unwrap_or_default();
+            return format!(
+                "fdshell/docker-ssh/v1/{}/{}/{key}/{}/{}/{}",
+                self.id, self.tls, self.host, self.port, self.user
+            );
+        }
         if self.driver == "ssh"
             && let Some(pin) = &self.ssh_pin
         {
@@ -394,13 +456,18 @@ impl Profile {
         format!("{}/{}", self.tls, self.password_binding())
     }
     pub(crate) fn restore_credential(&mut self, original: &Self) {
-        if self.id == original.id && self.saved_password != original.saved_password {
+        if !self.ssh_key_only()
+            && self.id == original.id
+            && self.saved_password != original.saved_password
+        {
             self.saved_password.clone_from(&original.saved_password);
         }
     }
     pub fn has_password(&self) -> bool {
         self.saved_password.as_ref().is_some_and(|saved| {
-            port(&self.driver) != 0 && saved.bound_to(&self.password_binding())
+            !self.ssh_key_only()
+                && port(&self.driver) != 0
+                && saved.bound_to(&self.password_binding())
         })
     }
 
@@ -408,7 +475,7 @@ impl Profile {
         if password.is_empty() {
             self.saved_password = None;
         } else {
-            if port(&self.driver) == 0 {
+            if self.ssh_key_only() || port(&self.driver) == 0 {
                 return Err("该连接类型不支持保存密码。");
             }
             if !host_valid(&self.host) || self.port == 0 || self.user.len() > 256 {
@@ -421,6 +488,7 @@ impl Profile {
 
     pub fn password(&self) -> Result<Zeroizing<String>, &'static str> {
         match &self.saved_password {
+            Some(_) if self.ssh_key_only() => Err("该连接类型不支持保存密码。"),
             Some(saved) => saved.open(&self.password_binding()),
             None => Ok(Zeroizing::default()),
         }
@@ -433,13 +501,15 @@ impl Profile {
             .map_or("?", |s| s.label)
     }
     /// Use the saved transport exactly as configured. Never change a TLS
-    /// connection to plaintext after a failed handshake. Docker without TLS
-    /// means the fixed local named pipe, never an unauthenticated TCP endpoint.
+    /// connection to plaintext after a failed handshake. Docker uses mTLS,
+    /// a fixed local pipe or an explicitly configured SSH transport.
     pub fn mcp_endpoint(&self) -> bool {
         self.mcp_access
+            && (!self.docker_ssh || self.driver == "docker")
             && match self.driver.as_str() {
                 "ssh" => self.tls,
-                "docker" => self.tls || (self.host == "localhost" && self.port == 2376),
+                "docker" if self.docker_ssh() => self.validation_error().is_none(),
+                "docker" => self.tls || self.docker_pipe(),
                 "mysql" | "postgres" | "dm" | "redis" | "mqtt" | "kafka" | "rocketmq"
                 | "rabbitmq" => true,
                 _ => false,
@@ -484,8 +554,33 @@ impl Profile {
     }
     /// Draft names may be empty. Book::put defaults them to the validated host.
     pub fn validation_error(&self) -> Option<&'static str> {
+        if self.docker_ssh {
+            if !self.docker_ssh() || self.tls || !self.database.is_empty() {
+                return Some("目标无效，请编辑连接。");
+            }
+            if self.host.is_empty() || self.saved_password.is_some() && !self.has_password() {
+                return Some("请选择已保存的 SSH 连接。");
+            }
+            return self.ssh_transport().validation_error();
+        }
         if self.ssh_pin.as_ref().is_some_and(|v| !v.applies(self)) {
             return Some(crate::adapter::host::STALE);
+        }
+        if let Some(ssh) = &self.ssh {
+            if self.driver != "ssh"
+                || !SshSettings::TIMEOUT.contains(&ssh.connect_timeout)
+                || !SshSettings::KEEPALIVE.contains(&ssh.keepalive)
+            {
+                return Some("目标无效，请编辑连接。");
+            }
+            if let SshAuth::IdentityFile(path) = &ssh.auth
+                && (!local_file_path(path)
+                    || path.contains('%')
+                    || path.contains("${")
+                    || path.to_ascii_lowercase().ends_with(".pub"))
+            {
+                return Some(SSH_KEY_PATH);
+            }
         }
         if !host_valid(&self.host) {
             return Some("请填写有效的主机名或 IP 地址，端口请单独填写。");
@@ -526,7 +621,7 @@ impl Profile {
             "docker"
                 if !self.user.is_empty()
                     || !self.database.is_empty()
-                    || (!self.tls && (self.host != "localhost" || self.port != 2376)) =>
+                    || (!self.tls && !self.docker_pipe()) =>
             {
                 Some("目标无效，请编辑连接。")
             }

@@ -16,6 +16,7 @@ type Response<'a> = Pin<Box<dyn Future<Output = Result<String, &'static str>> + 
 type Handler = for<'a> fn(&'a mut Profile, &'a str, &'a str) -> Response<'a>;
 type Cases = &'static [(&'static str, &'static str)];
 mod data;
+pub(in crate::mcp) use data::ddl_parameters;
 #[cfg(test)]
 mod sql_lab;
 enum Commands {
@@ -183,8 +184,8 @@ impl Tool {
         )
     }
     pub fn eligible(&self, p: &Profile) -> bool {
-        p.mcp_endpoint()
-            && self.drivers.contains(&p.driver.as_str())
+        self.drivers.contains(&p.driver.as_str())
+            && p.mcp_endpoint()
             && !(matches!(self.commands, Commands::Data(data::Kind::Shared))
                 && p.mqtt.as_deref().is_some_and(|cfg| !cfg.v5))
             && (!self.table_tool() || p.has_mcp_sql_scope())
@@ -221,7 +222,8 @@ impl Tool {
                 && !tools.contains(&"fdshell_sql_update"));
         let transport = match p.driver.as_str() {
             "ssh" => "ssh",
-            "docker" if !p.tls => "local-pipe",
+            "docker" if p.docker_ssh() => "ssh",
+            "docker" if p.docker_pipe() => "local-pipe",
             _ if p.tls => "tls",
             _ => "plaintext",
         };
@@ -389,7 +391,7 @@ impl Tool {
                 serde_json::from_str::<Value>(&output)
         {
             // Keep object keys, counters and cursors intact even when a role is named "a".
-            filter_values(&mut data, &password, redact_user);
+            filter_envelope(&self.commands, &mut data, &password, redact_user);
             let body = data.to_string();
             if body.len() >= 5800 {
                 return Err("RESULT_TOO_LARGE: narrow the selection or read a smaller page.");
@@ -397,6 +399,21 @@ impl Tool {
             return Ok(body);
         }
         Ok(filtered(&output, &password, redact_user))
+    }
+}
+fn filter_envelope(commands: &Commands, value: &mut Value, password: &str, user: &str) {
+    // A numeric account can match a generated continuation. Only exempt the
+    // typed top-level field. Nested rows and raw messages get no exception.
+    if let (Commands::Data(kind), Value::Object(fields)) = (commands, &mut *value) {
+        let stream = matches!(kind, data::Kind::RedisRead)
+            && fields.get("type").is_some_and(|v| v == "stream");
+        for (key, v) in fields {
+            if stream || !v.as_str().is_some_and(|s| kind.generated_cursor(key, s)) {
+                filter_values(v, password, user);
+            }
+        }
+    } else {
+        filter_values(value, password, user);
     }
 }
 fn filter_values(value: &mut Value, password: &str, user: &str) {
@@ -603,6 +620,42 @@ mod tests {
         )?)?;
         assert!(last["nextOffset"].is_null());
         Ok(())
+    }
+
+    #[test]
+    fn only_adapter_generated_top_level_positions_survive_numeric_identity_filtering() {
+        use data::Kind::*;
+        let mut stream = json!({"type":"stream","next":"13","rows":[{"label":"13"}]});
+        filter_envelope(&Commands::Data(RedisRead), &mut stream, "13", "");
+        assert!(!stream.to_string().contains("13"));
+        for (kind, key, token) in [
+            (KafkaRead, "nextOffset", "132"),
+            (RabbitBindings, "nextOffset", "13"),
+            (RedisScan, "next", "31:2"),
+            (RedisRead, "next", "13"),
+            (SftpRead, "nextOffset", "31"),
+            (SshProcesses, "nextOffset", "31"),
+            (SftpLog, "previousOffset", "31"),
+            (SftpLog, "start", "13"),
+            (DockerList, "nextOffset", "13"),
+        ] {
+            let mut reply = json!({key:token,"rows":[{key:token}],"text":"13"});
+            filter_envelope(&Commands::Data(kind), &mut reply, "1", "3");
+            assert_eq!(reply[key], token);
+            assert_ne!(reply["rows"][0][key], token);
+            assert_ne!(reply["text"], "13");
+        }
+        for (kind, key, value) in [
+            (Subscribe, "payload", "13"),
+            (Query, "nextOffset", "13"),
+            (RedisRead, "next", "13-1"),
+            (SftpLog, "start", "13secret"),
+            (RocketRead, "nextOffset", "13\n"),
+        ] {
+            let mut reply = json!({key:value});
+            filter_envelope(&Commands::Data(kind), &mut reply, "13", "");
+            assert!(!reply.to_string().contains("13"));
+        }
     }
 
     #[test]

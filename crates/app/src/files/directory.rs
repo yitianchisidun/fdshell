@@ -91,6 +91,7 @@ pub(crate) struct Browser {
 #[derive(Clone, Copy)]
 enum Read {
     Open,
+    Follow,
     Refresh,
     Next,
 }
@@ -473,7 +474,7 @@ impl Browser {
     }
     fn accept(&mut self, kind: Read, page: Page) -> Result<()> {
         match kind {
-            Read::Open | Read::Refresh => {
+            Read::Open | Read::Follow | Read::Refresh => {
                 self.read_error = None;
                 self.previous.clear();
                 self.ahead.clear();
@@ -526,8 +527,25 @@ impl Browser {
             self.reset_selection();
             self.read_error = Some(reason);
         } else {
-            // Failed navigation keeps the last successful directory usable.
-            self.error = Some(reason);
+            // A shell hint is not necessarily in the SFTP namespace (e.g. chroot).
+            // Do not tell the user that the directory still shown has vanished.
+            self.error = Some(if matches!(kind, Read::Follow) && reason == MISSING {
+                FOLLOW_MISSING
+            } else {
+                reason
+            });
+        }
+    }
+    pub fn follow_path(
+        &mut self,
+        runtime: &tokio::runtime::Runtime,
+        ctx: egui::Context,
+        p: Profile,
+        path: String,
+    ) {
+        self.load(runtime, ctx, p, Default::default(), path);
+        if matches!(self.waiting, Some(Read::Open)) {
+            self.waiting = Some(Read::Follow);
         }
     }
     pub fn load(
@@ -741,6 +759,7 @@ fn direct_open(path: &str) -> bool {
             .is_some_and(|tail| !tail.split('/').any(|part| matches!(part, "" | "." | "..")))
 }
 
+const FOLLOW_MISSING: &str = "SFTP 中找不到终端目录，已保留原目录。";
 const MISSING: &str = "目录不存在，请返回上级目录";
 const DENIED: &str = "没有权限读取此目录";
 
@@ -1265,7 +1284,15 @@ mod tests {
         assert_eq!(canonical_path(&packet), Err(MISSING));
         packet[8] = 3;
         assert_eq!(directory_handle(&packet), Err(DENIED));
+        b.read_failed(Read::Follow, MISSING);
+        assert_eq!(b.error, Some(FOLLOW_MISSING));
+        assert_eq!(b.path, path);
+        assert!(!b.entries.is_empty());
+        assert_eq!(b.read_error, None);
+        b.read_failed(Read::Open, MISSING);
+        assert_eq!(b.error, Some(MISSING));
         b.read_failed(Read::Open, DENIED);
+        assert_eq!(b.error, Some(DENIED));
         assert!(!b.entries.is_empty());
         b.read_failed(Read::Refresh, MISSING);
         assert_eq!(b.path, path);

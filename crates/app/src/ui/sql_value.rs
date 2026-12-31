@@ -152,6 +152,24 @@ pub(super) fn field_button(ui: &Ui, cell: Rect, pos: (usize, usize)) -> egui::Re
         .on_hover_text(l("更多操作"))
 }
 
+// The row keeps the neutral selection. Give the current field one precise
+// boundary and a faint accent, without covering a search hit or moving text.
+pub(super) fn active_cell(ui: &Ui, cell: Rect, search_hit: bool) {
+    let accent = theme::colors(ui).primary;
+    let tint = if search_hit {
+        egui::Color32::TRANSPARENT
+    } else {
+        accent.gamma_multiply(if ui.visuals().dark_mode { 0.14 } else { 0.10 })
+    };
+    ui.painter().rect(
+        cell.shrink(0.75),
+        3.,
+        tint,
+        egui::Stroke::new(1.25_f32, accent.gamma_multiply(0.82)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 pub(super) fn inline(
     ui: &mut Ui,
     cell: Rect,
@@ -159,19 +177,7 @@ pub(super) fn inline(
     right: bool,
     info: Option<&crate::catalog::ColumnInfo>,
 ) -> bool {
-    let p = theme::colors(ui);
-    if theme::glass::enabled(ui.ctx()) {
-        theme::field_face(ui, cell, true);
-    } else {
-        ui.painter()
-            .rect_filled(cell, 0., ui.visuals().extreme_bg_color);
-        ui.painter().rect_stroke(
-            cell,
-            0.,
-            egui::Stroke::new(1.5_f32, p.focus),
-            egui::StrokeKind::Inside,
-        );
-    }
+    active_cell(ui, cell, false);
     let r = cell.shrink2(vec2(11., 1.));
 
     let mut child = ui.new_child(
@@ -181,22 +187,19 @@ pub(super) fn inline(
             .layout(Layout::left_to_right(Align::Center)),
     );
     child.set_clip_rect(ui.clip_rect().intersect(r));
+    child.visuals_mut().selection.bg_fill = theme::text_selection(ui);
     let saving = e.saving();
     let inserting = e.inserting();
     let default = inserting && e.null && !e.explicit_null;
     let hit = child.add(
-        egui::TextEdit::singleline(&mut e.value)
+        theme::embedded_edit(&mut e.value)
             .lock_focus(inserting)
-            .margin(egui::Margin::ZERO)
             .horizontal_align(if right { Align::Max } else { Align::Min })
-            .vertical_align(Align::Center)
             .desired_width(r.width())
-            .frame(false)
             .font(egui::FontId::monospace(13.))
             .hint_text(if default {
-                info.map_or("", |i| i.hint())
-            } else if e.null {
-                "NULL"
+                info.filter(|i| i.default.is_some())
+                    .map_or("", |i| i.hint())
             } else {
                 ""
             })

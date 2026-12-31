@@ -313,9 +313,6 @@ impl Workspace {
         // A fetch can replace the entire snapshot. Retain the user's scroll
         // choice, never an anchor from a different topic or partition.
         next.position.stopped = self.history.position.stopped;
-        next.trend.preferences = std::mem::take(&mut self.history.trend.preferences);
-        next.analysis.removed =
-            self.history.analysis.pin.is_some() || self.history.analysis.removed;
         if keep_search {
             next.search = std::mem::take(&mut self.history.search);
             next.search_field = self.history.search_field;

@@ -9,7 +9,6 @@ use std::{
 };
 use tokio::sync::watch;
 
-const IDLE: Duration = Duration::from_secs(15);
 // A DM link owns a JVM. Allow a short sequence of pages to share one
 // authenticated process without keeping one per idle agent.
 const DM_IDLE: Duration = Duration::from_secs(3);
@@ -23,6 +22,7 @@ enum Transport {
 struct Idle {
     grant: watch::Receiver<State>,
     link: Transport,
+    saved: Instant,
     until: Instant,
     _alarm: Alarm,
     _dm: Option<tokio::sync::SemaphorePermit<'static>>,
@@ -100,26 +100,28 @@ impl ReadLease {
             && let State::Allowed(scopes, window) = &*self.grant.borrow()
             && scopes.contains(&self.scope)
         {
-            return window.left().min(IDLE);
+            return window.left();
         }
         Duration::ZERO
     }
-    fn take(&self) -> Option<Transport> {
+    fn take(&self) -> Option<(Transport, Duration)> {
         let mut slot = self.cache.0.lock().ok()?;
         if self.left().is_zero() || !slot.as_ref()?.grant.same_channel(&self.grant) {
             return None;
         }
-        let Idle { link, until, .. } = slot.take()?;
+        let Idle {
+            link, until, saved, ..
+        } = slot.take()?;
         if Instant::now() >= until {
             return None;
         }
-        Some(link)
+        Some((link, saved.elapsed()))
     }
     pub(in crate::mcp) async fn connect(
         p: &crate::Profile,
         password: &str,
     ) -> Result<Link, &'static str> {
-        if let Ok(Some(Transport::Redis(db, link))) = CURRENT.try_with(Self::take)
+        if let Ok(Some((Transport::Redis(db, link), _))) = CURRENT.try_with(Self::take)
             && db == p.db_index()
             && !link.closed()
         {
@@ -134,8 +136,11 @@ impl ReadLease {
     ) -> Result<catalog::Link, &'static str> {
         // A MySQL directory request can use the same grant as a query but
         // deliberately connects without selecting the configured database.
-        if let Ok(Some(Transport::Sql(database, link))) = CURRENT.try_with(Self::take)
+        if let Ok(Some((Transport::Sql(database, mut link),idle))) = CURRENT.try_with(Self::take)
             && database == p.database
+            // Check a long-idle socket before handing it to a request. A
+            // failed health check can reconnect without replaying any SQL.
+            && (idle<Duration::from_secs(15) || catalog::alive(&mut link).await)
         {
             return Ok(*link);
         }
@@ -218,6 +223,7 @@ impl ReadLease {
             *slot = Some(Idle {
                 grant: lease.grant.clone(),
                 link,
+                saved: Instant::now(),
                 until,
                 _alarm: alarm,
                 _dm:dm,
@@ -250,10 +256,12 @@ mod tests {
                 scope,
                 dm_schema: None,
             };
-            assert_eq!(
-                lease.left(),
-                if scope.read() { IDLE } else { Duration::ZERO }
-            );
+            if scope.read() {
+                assert!(lease.left() > Duration::from_secs(55));
+                assert!(lease.left() <= Duration::from_secs(60));
+            } else {
+                assert!(lease.left().is_zero());
+            }
             tx.send_replace(State::Allowed(vec![], ttl));
             assert!(lease.left().is_zero());
             tx.send_replace(State::Blocked);

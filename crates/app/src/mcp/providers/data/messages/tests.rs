@@ -280,7 +280,7 @@ fn kafka_batch_filters_distinguish_omitted_null_and_empty_without_leaking_fields
     let mut batch = batch;
     batch[0].body = Some("x".repeat(LIMIT + 1));
     filter_kafka(&mut batch, &args)?;
-    assert_eq!(queue_result(&batch, false)?, "[]");
+    assert_eq!(read::queue_result(Kind::KafkaRead, batch, &args)?, "[]");
     Ok(())
 }
 
@@ -296,9 +296,13 @@ fn kafka_preserves_binary_null_empty_and_order_only_on_request() -> TestResult {
         kafka: r.kafka,
         ..Default::default()
     };
-    let hidden = queue_result(std::slice::from_ref(&item), false)?;
+    let hidden = read::queue_result(Kind::KafkaRead, vec![item.clone()], &json!({}))?;
     assert!(!hidden.contains("Kafka") && !hidden.contains("AQI="));
-    let output: Value = serde_json::from_str(&queue_result(&[item], true)?)?;
+    let output: Value = serde_json::from_str(&read::queue_result(
+        Kind::KafkaRead,
+        vec![item],
+        &json!({"includeHeaders":"true"}),
+    )?)?;
     let kafka = &output[0]["Kafka"];
     assert_eq!(kafka["Key"], "AQI=");
     assert_eq!(
@@ -325,12 +329,13 @@ fn kafka_preserves_binary_null_empty_and_order_only_on_request() -> TestResult {
         assert!(Kind::KafkaPublish.parse(&bad.to_string()).is_none());
     }
     assert_eq!(
-        queue_result(
-            &[queue::Item {
+        read::queue_result(
+            Kind::KafkaRead,
+            vec![queue::Item {
                 body: Some("B".repeat(LIMIT)),
                 ..Default::default()
             }],
-            false
+            &json!({})
         ),
         Err(LARGE)
     );

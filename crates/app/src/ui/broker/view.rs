@@ -442,24 +442,33 @@ impl Workspace {
                         h.paused = (!frozen).then_some(h.seq);
                         h.reveal_latest = frozen && !h.position.detached() && h.selected.is_none();
                     }
-                    if h.scope != Topic::All
-                        && theme::compact_option(
-                            ui,
-                            true,
-                            format!("{}  ×", h.scope.label()),
-                            None,
-                            true,
-                        )
-                        .clicked()
-                    {
-                        reset = true;
+                    if h.scope != Topic::All {
+                        let topic = h.scope.label();
+                        let label = if topic.chars().nth(24).is_some() {
+                            let start = topic.char_indices().rev().nth(14).map_or(0, |(i, _)| i);
+                            format!(
+                                "{}…{}  ×",
+                                topic.chars().take(7).collect::<String>(),
+                                &topic[start..]
+                            )
+                        } else {
+                            format!("{topic}  ×")
+                        };
+                        reset = theme::compact_option(ui, true, label, None, true)
+                            .on_hover_ui(|ui| {
+                                ui.label(topic);
+                                if h.before_isolation.is_some() {
+                                    ui.weak(l("恢复之前的主题筛选"));
+                                }
+                            })
+                            .clicked();
                     }
                 },
             );
         }
         ui.separator();
         if reset {
-            self.focus_topic(Topic::All);
+            self.clear_topic_filter();
         }
         if let Some(id) = self.history.analysis.inspect {
             self.history.analysis.listening = self.history.record(id).is_some_and(|r| {
@@ -470,6 +479,7 @@ impl Workspace {
                         .any(|f| Topic::subscription(f).matches(&r.msg.response))
             });
         }
+        let writable = self.can_reuse(p);
         let h = &mut self.history;
         h.reconcile();
         let mut area = ui.available_rect_before_wrap();
@@ -534,7 +544,7 @@ impl Workspace {
                 egui::UiBuilder::new().id_salt("mqtt-list").max_rect(area),
                 |ui| {
                     ui.shrink_clip_rect(area.with_max_x(area.right() + f32::from(panes::FEED_PAD)));
-                    h.list(ui, area.height().max(1.), &p.driver)
+                    h.message_list(ui, area.height().max(1.), &p.driver, writable)
                 },
             )
             .inner;
@@ -549,7 +559,7 @@ impl Workspace {
                         ui,
                         sub.height(),
                         &mut self.draft,
-                        p.protect || self.timer.is_some() || self.confirm.is_some(),
+                        !writable,
                         (v5, &mut self.interval, &mut self.confirm),
                     );
                 },
@@ -572,6 +582,30 @@ impl Workspace {
                 },
             );
         }
+        self.resolve_reuse(ui.ctx(), p);
+    }
+    fn can_reuse(&self, p: &Profile) -> bool {
+        p.driver == "mqtt"
+            && !p.protect
+            && self.timer.is_none()
+            && self.confirm.is_none()
+            && !self.options_open
+            && self.pending.is_none()
+    }
+    // Both the row menu and the detail pane request a local draft by stable
+    // sequence. Eviction, cancellation or a change in permissions drops it.
+    pub(super) fn resolve_reuse(&mut self, ctx: &egui::Context, p: &Profile) {
+        if self.history.pending_reuse.is_none() {
+            return;
+        }
+        let allowed = self.can_reuse(p);
+        let edited = self.draft.edited(&self.draft_scope, self.interval);
+        let Some(msg) = self.history.reuse_message(ctx, p, allowed, edited) else {
+            return;
+        };
+        self.interval = 0;
+        self.draft.reuse(msg);
+        ctx.request_repaint();
     }
     fn compose(&mut self, ui: &mut Ui, p: &Profile, v5: bool) {
         let d = &mut self.draft;
@@ -721,7 +755,7 @@ impl Workspace {
                         .layouter(&mut value_format::layout),
                 ));
             });
-        if publish {
+        if publish && self.history.pending_reuse.is_none() {
             if let Some(m) = d.message() {
                 if m.retain || self.interval > 0 {
                     self.confirm = Some(m)
@@ -793,6 +827,7 @@ impl History {
             .is_some_and(|last| frame.saturating_sub(last) > 1);
         if returned {
             self.menu_row = None;
+            self.pending_reuse = None;
         }
         returned
     }
@@ -842,8 +877,68 @@ impl History {
         );
     }
 
+    // Resolve against the original sequence each frame. No packet is
+    // copied while the confirmation is open, and evicted rows cannot apply.
+    pub(super) fn reuse_message(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Profile,
+        allowed: bool,
+        edited: bool,
+    ) -> Option<&Message> {
+        let seq = self.pending_reuse.take()?;
+        if !allowed || p.protect {
+            return None;
+        }
+        let row = self.record(seq)?;
+        if !row.reusable(&p.driver) {
+            return None;
+        }
+        if edited {
+            let replace = details::Confirmation {
+                title: l("替换当前发布草稿？"),
+                action: l("替换"),
+                destructive: true,
+                enabled: true,
+            }
+            .show(ctx, "message-reuse", p, |ui| {
+                details::target(
+                    ui,
+                    l(if row.queue { "来源" } else { "主题" }),
+                    &row.msg.topic,
+                );
+                details::target(ui, l("大小"), &format!("{} B", row.msg.body.len()));
+                ui.label(l(if row.queue {
+                    "仅替换消息正文，保留当前发布目标。消息不会自动发送。"
+                } else {
+                    "将替换未发布的内容并关闭定时发布。消息不会自动发送。"
+                }));
+            });
+            match replace {
+                None => {
+                    self.pending_reuse = Some(seq);
+                    return None;
+                }
+                Some(false) => return None,
+                Some(true) => {}
+            }
+        }
+        Some(&self.record(seq)?.msg)
+    }
+
+    #[cfg(test)]
     pub(super) fn list(&mut self, ui: &mut Ui, height: f32, driver: &str) -> feed::Change {
+        self.message_list(ui, height, driver, false)
+    }
+    pub(super) fn message_list(
+        &mut self,
+        ui: &mut Ui,
+        height: f32,
+        driver: &str,
+        reuse: bool,
+    ) -> feed::Change {
         let mut select = None;
+        let mut isolate = None;
         let mut inspect = None;
         let mut remove = None;
         // Keep the row under the pointer while a stream continues to receive.
@@ -913,10 +1008,28 @@ impl History {
                             &metrics,
                             self.find.as_deref().filter(|f| f.record == r.seq),
                         );
-                        if hit.secondary_clicked() || previous_menu == Some(r.seq) {
+                        // egui also associates near misses in the inter-row
+                        // gap with a clickable widget. Require an exact hit.
+                        let inside = hit.interact_pointer_pos()
+                            .is_none_or(|pos| hit.interact_rect.contains(pos));
+                        if (inside && hit.secondary_clicked()) || previous_menu == Some(r.seq) {
                             hit.context_menu(|ui| {
                                 r.copy_menu(ui, driver);
-                                if let Some(action) = self.analysis.menu(ui, r) {
+                                if reuse
+                                    && r.reusable(driver)
+                                    && menu_item(ui, "paste", l("填入发布区")).clicked()
+                                {
+                                    self.pending_reuse = Some(r.seq);
+                                    ui.close();
+                                }
+                                if driver == "mqtt" && !r.msg.topic.is_empty()
+                                    && !matches!(&self.scope, Topic::Exact(name) if name == &r.msg.topic)
+                                    && menu_item(ui, "column-filter", l("只看此主题")).clicked()
+                                {
+                                    isolate = Some(r.msg.topic.clone());
+                                    ui.close();
+                                }
+                                if let Some(action) = inspect::menu(ui) {
                                     inspect = Some((r.seq, action));
                                     ui.close();
                                 }
@@ -928,7 +1041,7 @@ impl History {
                             if hit.context_menu_opened() {
                                 self.menu_row = Some(r.seq);
                             }
-                        } else if hit.clicked() {
+                        } else if inside && hit.clicked() {
                             select = Some((r.seq, r.detail_mode()));
                         }
                     }
@@ -956,6 +1069,10 @@ impl History {
         if detached != self.position.detached() {
             ui.ctx().request_repaint();
         }
+        if let Some(topic) = isolate {
+            self.isolate_topic(topic);
+            ui.ctx().request_repaint();
+        }
         self.inspect(ui, inspect);
         if let Some(seq) = remove {
             self.remove_local(seq);
@@ -980,36 +1097,18 @@ impl History {
         let Some(r) = self.current() else { return };
         let m = &r.msg;
         let seq = r.seq;
-        let mut mode = if self.mode == 4 && self.analysis.active_pin().is_some() {
-            6
-        } else {
-            self.mode
-        };
+        let mut mode = self.mode;
+        let mut reuse = false;
         let mut close = false;
         ui.horizontal_wrapped(|ui| {
             r.direction(ui);
-            theme::combo("display").width(98.).show_index(
-                ui,
-                &mut mode,
-                6 + usize::from(self.analysis.pin.is_some()),
-                |i| {
-                    [
-                        l("原始值"),
-                        l("格式化"),
-                        "Base64",
-                        "Hex",
-                        l("对比上一条"),
-                        l("趋势"),
-                        l("固定基准"),
-                    ][i]
-                },
-            );
-            if self.mode != 5 {
-                copy(ui, &self.rendered);
-            }
-            if !protected && icon(ui, "paste", "复用消息") {
-                *interval = 0;
-                draft.reuse(m);
+            let modes = [l("原始值"), l("格式化"), "Base64", "Hex", l("对比上一条")];
+            theme::combo("display")
+                .width(98.)
+                .show_index(ui, &mut mode, modes.len(), |i| modes[i]);
+            copy(ui, &self.rendered);
+            if !protected && !m.body.is_empty() {
+                reuse = icon(ui, "paste", "填入发布区");
             }
             ui.separator();
             let anchor = action(ui, l("消息详情"), Role::SubtleIcon("mqtt-details"));
@@ -1034,13 +1133,10 @@ impl History {
             }
             close = icon(ui, "dismiss", "关闭");
         });
-        if matches!(mode, 4 | 6) && self.analysis.pin.is_some() {
-            let previous = mode == 4;
-            if self.analysis.previous != previous || self.mode != 4 {
-                self.analysis.previous = previous;
-                self.select(seq, 4);
-            }
-        } else if mode != self.mode {
+        if reuse {
+            self.pending_reuse = Some(seq);
+        }
+        if mode != self.mode {
             self.select(seq, mode)
         }
         ScrollArea::vertical()
@@ -1048,18 +1144,10 @@ impl History {
             .max_height((height - 38.).max(36.))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if mode == 5 {
-                    self.chart(ui, (height - 46.).max(40.));
-                    return;
-                }
                 if self.mode == 4
                     && let Some(table) = self.diff.as_mut()
                 {
-                    if let Some(path) = table.show(ui, (height - 46.).max(146.)) {
-                        self.focus_field(seq, path);
-                        self.select(seq, 5);
-                        ui.ctx().request_repaint();
-                    }
+                    table.show(ui, (height - 46.).max(146.));
                     return;
                 }
                 let mut text = if self.mode == 4 {

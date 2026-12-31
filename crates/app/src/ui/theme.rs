@@ -497,6 +497,13 @@ pub(crate) fn srgb([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// Text selection must leave syntax colors and reading bands distinguishable.
+pub(crate) fn text_selection(ui: &Ui) -> Color32 {
+    colors(ui)
+        .primary
+        .gamma_multiply(if ui.visuals().dark_mode { 0.30 } else { 0.16 })
+}
+
 pub(crate) fn reading_stripes(ui: &Ui) -> [Color32; 2] {
     reading::stripes(ui, reading::file_paper(ui))
 }
@@ -783,6 +790,11 @@ pub(super) fn find_panel(ui: &mut Ui, width: f32, contents: impl FnOnce(&mut Ui)
             contents(ui);
         });
 }
+/// Fallback for an OS document viewport embedded by the platform.
+pub(super) fn document_window<'a>(ctx: &Context, title: egui::RichText) -> egui::Window<'a> {
+    egui::Window::new(title).frame(egui::Frame::window(&ctx.style()))
+}
+
 pub(crate) fn dialog(ctx: &Context, id: egui::Id) -> Dialog {
     Dialog {
         id,

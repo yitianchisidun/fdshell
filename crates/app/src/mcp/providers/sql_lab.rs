@@ -80,8 +80,10 @@ impl Client {
                 let expected = match name {
                     SUMMARY => Scope::Snapshot,
                     "fdshell_mqtt_subscribe" => Scope::Subscribe,
+                    "fdshell_docker_list" => Scope::DockerRead,
                     "fdshell_queue_probe" | "fdshell_mqtt_inspect" => Scope::Inspect,
                     "fdshell_sql_query" => Scope::Query,
+                    "fdshell_sql_manage" => Scope::SqlManage,
                     SQL if args["command"] == "loaded_databases" => Scope::Directory,
                     SQL => Scope::Inspect,
                     _ => return Err("unexpected first tool"),
@@ -614,12 +616,9 @@ async fn timed_reads(p: &Profile, password: &str) -> Check {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "disposable TLS MySQL or PostgreSQL server with synthetic CA and lab database"]
-async fn tls_designer_ops() -> Check {
-    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
-    assert!(matches!(driver.as_str(), "postgres" | "mysql"));
-    let mut p = profile(&driver, 84);
+fn tls_designer_fixture(driver: &str) -> Check<(Profile, PathBuf)> {
+    assert!(matches!(driver, "postgres" | "mysql"));
+    let mut p = profile(driver, 84);
     p.port = std::env::var("LOOP_PORT")?.parse()?;
     p.user = "lab_user".into();
     p.database = "lab".into();
@@ -627,6 +626,14 @@ async fn tls_designer_ops() -> Check {
     let path = PathBuf::from(std::env::var_os("FDSHELL_SQL_LAB").ok_or("lab")?);
     let pass = zeroize::Zeroizing::new(fs::read_to_string(path.join("password"))?);
     p.set_password(pass.trim())?;
+    Ok((p, path))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "disposable TLS MySQL or PostgreSQL server with synthetic CA and lab database"]
+async fn tls_designer_ops() -> Check {
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    let (p, path) = tls_designer_fixture(&driver)?;
     adapter::SQL_LAB_CA
         .scope((p.port, path.join("ca.pem")), async {
             ddl_rpc(&p).await?;
@@ -658,9 +665,221 @@ async fn apply_ddl(client: &mut Client, command: Value) -> Check {
     preview["command"]["confirmTarget"] = json!("");
     let op = "fdshell_sql_manage";
     assert!(!client.call(op, preview, None, true).await?.is_empty());
-    client.call(op, command, None, true).await?;
+    assert_eq!(client.call(op, command, None, true).await?, "APPLIED 1");
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "disposable TLS MySQL, PostgreSQL or DM8 with FDSHELL_SQL_FIXTURE"]
+async fn sql_manage_constraints_and_indexes() -> Check {
+    let driver = std::env::var("FDSHELL_SQL_FIXTURE")?;
+    if driver == "dm" {
+        return constraints_rpc(&dm_tls_fixture()?).await;
+    }
+    let (p, path) = tls_designer_fixture(&driver)?;
+    adapter::SQL_LAB_CA
+        .scope((p.port, path.join("ca.pem")), constraints_rpc(&p))
+        .await
+}
+
+async fn constraints_rpc(p: &Profile) -> Check {
+    let op = "fdshell_sql_manage";
+    let mut client = Client::open()?;
+    client.access.refresh(std::slice::from_ref(p), |_| None);
+    let connection = client.discover().await?[0]["connectionId"].clone();
+    let args = |cmd: Value| json!({"connectionId":connection,"command":cmd});
+    let schema = if p.driver == "postgres" {
+        "public"
+    } else {
+        &p.database
+    };
+    let nonce = getrandom::u64().map_err(|_| "nonce")?;
+    let name = |prefix: &str| {
+        let s = format!("{prefix}_{nonce:016x}");
+        if p.driver == "dm" {
+            s.to_ascii_uppercase()
+        } else {
+            s
+        }
+    };
+    let table = name("scores");
+    let check = name("ck");
+    let single = name("ix");
+    let compound = name("ux");
+    let (id, points, batch) = if p.driver == "dm" {
+        ("ID", "POINTS", "BATCH_NO")
+    } else {
+        ("id", "points", "batch_no")
+    };
+    let ddl = |action: &str, field: &str, object: &str| {
+        args(
+            json!({"action":action,"schema":schema,"table":table,"field":field,
+            "newName":object,"columns":"","confirmTarget":table}),
+        )
+    };
+    let metadata = async |c: &mut Client, action: &str| -> Check<Value> {
+        let request = args(json!({"action":action,"schema":schema,"table":table,"page":"1"}));
+        let page: Value =
+            serde_json::from_str(&c.call("fdshell_sql_catalog", request, None, true).await?)?;
+        assert!(page["next"].is_null());
+        Ok(page["rows"].clone())
+    };
+    let insert = async |c: &mut Client, sql: &str, ok: bool| -> Check {
+        let mut request = args(json!({"sql":sql,"confirmTable":""}));
+        let tool = "fdshell_sql_insert";
+        c.call(tool, request.clone(), None, true).await?;
+        request["command"]["confirmTable"] = json!(table);
+        let result = c.call(tool, request, None, ok).await?;
+        if ok {
+            assert_eq!(result, "INSERTED 1");
+        } else {
+            assert!(result.starts_with("CONFLICT:"), "{result}");
+        }
+        Ok(())
+    };
+    let mut create = ddl("createTable", "", "");
+    create["command"]["columns"] = json!(
+        json!([
+            {"field":id,"dataType":"INTEGER","primary":true},
+            {"field":points,"dataType":"INTEGER","comment":"player's points"},
+            {"field":batch,"dataType":"INTEGER"}
+        ])
+        .to_string()
+    );
+    let mut preview = create.clone();
+    preview["command"]["confirmTarget"] = json!("");
+    let grant = vec![
+        Scope::SqlManage,
+        Scope::SqlCatalog,
+        Scope::SqlInsert,
+        Scope::Query,
+    ];
+    client.call(op, preview, Some(grant), true).await?;
+    assert_eq!(client.call(op, create, None, true).await?, "APPLIED 1");
+    let seed = format!("INSERT INTO {table} ({id},{points},{batch}) VALUES (0,1,7)");
+    insert(&mut client, &seed, true).await?;
+
+    let mut default = ddl("setDefault", points, "");
+    default["command"]["confirmTarget"] = json!("");
+    for bad in [json!("not-an-integer"), json!(2_147_483_648_i64)] {
+        default["command"]["value"] = bad;
+        let rejected = client.call(op, default.clone(), None, false).await?;
+        assert!(rejected.starts_with("TYPE_MISMATCH:"), "{rejected}");
+    }
+    let mut outside = default.clone();
+    outside["database"] = json!("other_lab");
+    outside["command"]["value"] = json!(42);
+    assert!(
+        client
+            .call(op, outside, None, false)
+            .await?
+            .starts_with("DATABASE_OUT_OF_SCOPE:")
+    );
+    for (action, nullable) in [("setNotNull", false), ("dropNotNull", true)] {
+        apply_ddl(&mut client, ddl(action, points, "")).await?;
+        let fields = metadata(&mut client, "fields").await?;
+        assert_eq!(fields[1]["field"], points);
+        assert_eq!(fields[1]["nullable"], nullable);
+        assert_eq!(fields[1]["comment"], "player's points");
+        assert!(fields[1]["default"].is_null());
+        if !nullable {
+            let null = format!("INSERT INTO {table} ({id},{points}) VALUES (4,NULL)");
+            insert(&mut client, &null, false).await?;
+        }
+    }
+    default["command"]["value"] = json!(42);
+    let sql = client.call(op, default.clone(), None, true).await?;
+    assert!(sql.contains("DEFAULT") && sql.contains("42"));
+    default["command"]["confirmTarget"] = json!(table);
+    let mut changed = default.clone();
+    changed["command"]["value"] = json!(43);
+    assert!(
+        client
+            .call(op, changed, None, false)
+            .await?
+            .starts_with("PREVIEW_REQUIRED:")
+    );
+    assert_eq!(
+        client.call(op, default.clone(), None, true).await?,
+        "APPLIED 1"
+    );
+    assert!(
+        client
+            .call(op, default, None, false)
+            .await?
+            .starts_with("PREVIEW_REQUIRED:")
+    );
+
+    let mut rule = ddl("addCheck", points, &check);
+    rule["command"]["operator"] = json!("BETWEEN");
+    rule["command"]["value"] = json!([1, 100]);
+    apply_ddl(&mut client, rule).await?;
+    let invalid = format!("INSERT INTO {table} ({id},{points}) VALUES (3,101)");
+    insert(&mut client, &invalid, false).await?;
+    for (action, index, columns) in [
+        ("createIndex", &single, json!([points])),
+        ("createUniqueIndex", &compound, json!([batch, points])),
+    ] {
+        let mut add = ddl(action, "", index);
+        add["command"]["columns"] = json!(columns.to_string());
+        apply_ddl(&mut client, add).await?;
+    }
+    let objects = metadata(&mut client, "objects").await?;
+    let entries = objects.as_array().ok_or("objects")?;
+    let is_check = |r: &Value| r[0] == "4" && r[1] == check.as_str();
+    assert!(entries.iter().any(is_check));
+    for (action, name) in [("dropIndex", &check), ("dropCheck", &single)] {
+        let mut wrong_kind = ddl(action, "", name);
+        wrong_kind["command"]["confirmTarget"] = json!("");
+        let rejected = client.call(op, wrong_kind, None, false).await?;
+        assert!(rejected.starts_with("OBJECT_CHANGED:"), "{rejected}");
+    }
+    for (index, unique) in [(&single, false), (&compound, true)] {
+        let row = entries
+            .iter()
+            .find(|r| r[0] == "1" && r[1] == index.as_str())
+            .ok_or("index")?;
+        let detail = row[2].as_str().ok_or("index definition")?;
+        assert_eq!(detail.contains("UNIQUE"), unique);
+        let pos = detail.find(points).ok_or("points column")?;
+        assert_eq!(detail[..pos].contains(batch), unique);
+    }
+    let row = |n| format!("INSERT INTO {table} ({id},{batch}) VALUES ({n},7)");
+    insert(&mut client, &row(1), true).await?;
+    insert(&mut client, &row(2), false).await?;
+    for index in [&single, &compound] {
+        apply_ddl(&mut client, ddl("dropIndex", "", index)).await?;
+        let objects = metadata(&mut client, "objects").await?;
+        let indexes = objects.as_array().ok_or("objects")?;
+        let present = |name: &str| indexes.iter().any(|r| r[0] == "1" && r[1] == name);
+        assert!(!present(&single));
+        assert_eq!(present(&compound), index == &single);
+    }
+    insert(&mut client, &row(2), true).await?;
+    apply_ddl(&mut client, ddl("dropCheck", "", &check)).await?;
+    let objects = metadata(&mut client, "objects").await?;
+    assert!(!objects.as_array().ok_or("objects")?.iter().any(is_check));
+    insert(&mut client, &invalid, true).await?;
+    apply_ddl(&mut client, ddl("dropDefault", points, "")).await?;
+    insert(&mut client, &row(4), true).await?;
+    let query = args(json!({"schema":schema,"table":table,"format":"json",
+        "sql":format!("SELECT {id},{points} FROM {table} ORDER BY {id}")}));
+    let data: Value =
+        serde_json::from_str(&client.call("fdshell_sql_query", query, None, true).await?)?;
+    assert_eq!(
+        data["rows"],
+        json!([
+            ["0", "1"],
+            ["1", "42"],
+            ["2", "42"],
+            ["3", "101"],
+            ["4", null]
+        ])
+    );
+    client.audited("fdshell_sql_manage(…)", p.id, true, "执行完成")?;
+    apply_ddl(&mut client, ddl("dropTable", "", "")).await
+}
+
 async fn ddl_rpc(p: &Profile) -> Check {
     let pg = p.driver == "postgres";
     let dm = p.driver == "dm";

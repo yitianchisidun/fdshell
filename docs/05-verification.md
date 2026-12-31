@@ -2,7 +2,31 @@
 
 `scripts/check.ps1` 检查依赖边界，执行 Go 校验与测试、资源一致性检查、控件清单、命令与语言校验、Rust 格式化、静态检查、工作区测试和发布构建。默认测试不自动访问外部业务服务。
 
-## SFTP 传输与远端文件保存
+## 0.1.88 MCP 配对、读权限恢复与撤销
+
+- `cargo test --workspace --locked` 覆盖签名异常、冒用标签、连接版本变更、写入申请、原期限、撤销在途读取、单次审批并发与真实按钮交互。使用 `native_direct_read_prompt` 和 `online_client_capture` 检查共享范围、窄窗口及无在线会话时的撤销入口。
+- 配对接入必须通过 [Ed25519 严格验签](https://docs.rs/ed25519-dalek/3.0.0/ed25519_dalek/struct.VerifyingKey.html#method.verify_strict)。运行 `invalid_config_proof_does_not_fall_back_to_anonymous` 和 `paired_identity_requires_the_current_handshake`，确认无效证明与上次连接的证明均被拒绝，正常证明能得到原配对身份。升级时还要使用旧桥接程序复测原配置。
+- 并发审批用 `paired_approval_resolves_siblings_without_extending_to_writes` 和 `cancelling_a_write_or_preflight_retires_the_prompt_for_all_waiters`。让不同进程同时等待同一配对的只读授权，核对撤销先于唤醒时的拒绝、未获授权的写请求和其他客户端的隔离。取消原始预申请或写操作后，旧弹窗不得批准，也不能留下配对授权。
+- 使用 `scripts/test_mcp_stdio.py` 在桌面未启动和已接入两种状态下检查工具、资源、资源模板的无效分页游标和请求元数据。无效请求不得改变客户端身份，错误的取消通知不得中止有效请求。
+- `python -B scripts/test_mcp_clients.py --tests <桌面测试程序> --app <桌面程序> --bridge <桥接程序> --claude <Claude Code 程序> --workbuddy <codebuddy-lite-wb.mjs> --codex <Codex 程序>` 需要 Windows、Python 3.11 以上和 Node.js。每个客户端使用独立临时用户目录，不读写日常客户端配置。Claude Code 和 WorkBuddy 随附客户端各启动两次 `mcp list`，服务端核对配置证明、应用标签及不同会话。Codex 启动两次 app-server，每次两个临时对话，检查工具发现、配对状态和新旧会话。普通配置另用 `scripts/test_mcp_codex.py`。以上验证不包括模型对话、图形客户端的配置导入或第三方账户登录。
+- `scripts/test_mcp_loopback.py` 使用本机一次性 PostgreSQL 与 Mosquitto。先批准配对读取，再接入普通配置、同名不同密钥、原密钥及离线撤销后的原密钥，核对实际读取、过期句柄、剩余时间和撤销。配对夹具生成临时密钥，测试输出不打印配对配置。
+
+本轮在 Windows 上通过了上述三款客户端的命令行接入测试和本机回环测试。核对了 70 项工具的发现、68 项需连接工具的失效句柄、16 个并发会话以及桌面退出后的重新发现。测试桌面的自动更新请求由本机代理隔离，公开版本检测与下载安装包另行验收。
+
+侧栏回归使用 `scripts/check_search.py`。在明暗两种外观、三档宽度和五档缩放下测量搜索图标、文字和侧栏固定入口。扫描设置整行检查残留或重复的角标，核对行尾角标直径和数字位置。
+
+## 终端、远程文件与消息复用
+
+- [Windows 本地终端](local-terminal.md)的 local_terminal_live_conpty 测试启动真实 CMD 和 PowerShell，检查输入输出、窗口尺寸、Ctrl+C 和退出。使用隔离目录运行，避免引入个人配置。
+- [SSH 登录与连接耗时](ssh-settings.md)覆盖 SSH、SFTP 和 Docker 共用的参数。隔离 OpenSSH 测试以临时账号保存 0775 和 0777 目录下的普通文件，确认 0775 目录中显式覆盖上传成功，0555 目录拒绝写入。模拟他人修改内容、修改权限，以及 MCP 尝试写入共享目录，验证拒绝时仍然保留原内容。回环测试还覆盖暂存损坏、拒绝重命名、6 MiB 分段编辑及 UTF-8 跨段。
+- [Docker 通过 SSH](docker-ssh.md)的常规虚拟机测试使用模拟 Engine。运行 `python scripts/test_ssh_vm.py --docker --python-packages <离线包目录>` 可在隔离客体启动真实 Engine，须在 Docker 测试目录内备好脚本校验的 docker-29.10.2.tgz。引擎只监听客体的 Unix 套接字。测试用指定私钥登录，读取一个临时容器并确认只读限制阻止删除。未向业务服务器发送请求。
+- 消息右键菜单在 MQTT、Kafka、RocketMQ 和 RabbitMQ 中共用。通过 copy_identifier_from_empty_message_never_uses_the_composite_caption、row_menu_copies_exact_wire_text_or_binary_without_changing_selection 和 mqtt_row_reuse_is_local_and_requires_consent_for_an_edited_draft 实际打开菜单并核对动作次序。复制及可用的草稿操作之后，只保留「对比字段」和「查找关联记录」两项分析操作，最后是「删除本地记录」。只读时不提供填入发布区。对比取同主题、同方向的上一条可见消息。
+- 用 multiline_drag_preserves_stripes_and_empty_rows 测试跨空行拖动，检查浅色和深色主题下选区、行号与条纹。
+- `python scripts/test_mqtt.py <mosquitto.exe>` 启动隔离的 Mosquitto 实例，检查 MQTT 3.1.1、5.0、历史、MCP 及桌面消息交互。用合成数据测试 MQTT 与三种队列的发布草稿，核对取消替换、只读、被移除的记录、原始字节和发布路由。草稿测试不发送消息。
+
+0.1.88 的 Windows 验证中，工作区常规测试 919 项通过，160 项默认跳过。另行运行本地 ConPTY、SFTP 回环、5 项隔离 SSH 客体测试、真实 Docker Engine 29.10.2 的 SSH 测试和 5 项 Mosquitto 测试均通过。Clippy、Go 测试和静态检查、共享控件、配色与本地化校验通过。三种队列的草稿交互使用模拟消息，未验证实际业务主机的 ACL、Windows Agent 登录及长时间 VPN 保活。
+
+## 0.1.87 SFTP 传输与远端文件保存
 
 - 在隔离 OpenSSH 虚拟机运行 `scripts/test_ssh_vm.py`。分两次拖入文件和目录，核对嵌套文件、空目录、并发、切换页面与目录刷新。确认相似前缀的其他文件仍能编辑，在扫描时打开同路径编辑窗口会阻止上传写入。用临时文件检查只改时间、同长度不同内容、权限变化、共享目录只读比较、目录拒绝创建临时文件和恢复后显式保存。
 - 运行 `scripts/test_ssh_loopback.py` 检查过期分段、暂存损坏、原子重命名拒绝、第三方并发更新及保存后回读。用 `save_failure_layout` 检查宽窄窗口的草稿操作与继续输入。
@@ -18,6 +42,8 @@
 - `ssh_vm_log_windows` 使用带中文和 ANSI 的合成稀疏日志。在约 2.8 GiB 文件末尾 32 KiB 内布置 200 个匹配项，同时用 8 字节的文件做对照。检查命中位置、轮转、截断、字节替换与链接拒绝。该对照未覆盖全文件无命中或真实 VPN。
 - `ssh_vm_real` 检查 1,048,583 字节的单文件，损坏前缀被拒绝。无摘要扩展的服务读取 1,048,576 字节校验，续写 7 字节。该场景不节约前缀网络流量。未在支持远端摘要的真实服务器验证节流效果。
 - `scripts/test_mqtt.py` 启动独立 Mosquitto。MQTT 3.1.1、5.0、WebSocket、TLS、MCP 回执与桌面历史共 5 个用例通过。另用本地消息检查冻结、重复字段、JSON 指针、大整数、Kafka 二进制键与重名头、RocketMQ 和 RabbitMQ 路由。三种队列的新关联功能未连接真实集群测试。
+- `sql_mcp_loopback_roundtrip` 只连接一次性回环实例。Windows 保留默认端口时，可以将 `FDSHELL_MCP_MYSQL_TEST_PORT` 与 `FDSHELL_MCP_PG_TEST_PORT` 分别设置为隔离 MySQL 和 PostgreSQL 的临时端口。先确认端口确属本次实例，再运行测试。两端使用 `fd35` 测试库和用户，`FDSHELL_DM35` 指向本轮临时口令文件。
+- `loopback_data_tool` 的临时数据库使用 `visits(record_id, source)`，预置 `201` 和 `Web`。核对一次更新成功、按相同旧值再次更新返回冲突、回读为新值。`waits_scoped_loopback` 另需主键 `1` 的一行。MySQL 账号可读取 `INNODB_TRX` 且启用了等待计时时，设置 `FDSHELL_WAIT_TIMER=1`。无法读取计时的受限账号保持该变量未设置，核对耗时显示为空。
 - 分别在临时 PostgreSQL 16.2 和 MySQL 8.4.8 运行 `waits_scoped_loopback`。核对阻塞前、阻塞中、释放后计数 0 → 1 → 0，以及授权、跨库和不同登录隔离。PostgreSQL 表锁能定位到 public.visits，事务 ID 等待未推测对象。MySQL 使用系统时区转换后，在 UTC、UTC+8、UTC−7 和 SYSTEM 会话对同一等待样本得到相同秒数。达梦仅核对视图及合成筛选，未在 DM8 上重现真实等待。验证加密草稿重新打开、绑定目标变化、篡改和移除，未模拟系统掉电。
 - 在本地 Redis 8.4.7 TLS 1.3 环境运行 `scripts/test_redis_mcp.py`，按前缀命中 1 个键，原到期时间未改变。未在大规模生产集群压测。
 - Rust 测试覆盖 Docker 时间戳相同、缺失、上下文隔离和筛选。运行 Go 的 `TestTimelineLogOptions` 检查 API 参数。对本机双向 TLS Docker 测试虚拟机指定 `FDSHELL_TIMELINE_PORT`，运行 `timeline_isolates_an_unavailable_source`，验证来源失效时仍能查看另一个容器的带时间戳日志。

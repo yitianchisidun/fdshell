@@ -446,7 +446,9 @@ impl Desktop {
                 }
             }
             if h.filter.current {
-                if self.mcp.slots.iter().all(|ep| ep.client.is_empty()) {
+                if self.mcp.slots.iter().all(|ep| ep.client.is_empty())
+                    && !self.mcp.access.pairings().has_entries()
+                {
                     empty(ui, "当前没有在线的 MCP 客户端");
                 } else {
                     egui::ScrollArea::vertical()

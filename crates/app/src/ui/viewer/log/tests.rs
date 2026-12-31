@@ -260,7 +260,7 @@ fn file_overlay_frames() -> Check {
     let rt = Runtime::new()?;
     let p = Profile::new("ssh");
     let browser = Browser::default();
-    let data = (0..75)
+    let data = (0..248)
         .map(|i| {
             format!(
                 "2026-12-29 11:42:{:02}   INFO   worker-{i:02}   同步完成\n",
@@ -287,7 +287,11 @@ fn file_overlay_frames() -> Check {
         log.start = v.source.size - data.len() as u64;
         log.end = v.source.size;
         let mut y = None;
-        for frame in 0..13 {
+        let mut panel_top = None;
+        let mut hit_frames = 0;
+        let mut refined = false;
+        let mut first_match_y = None;
+        for frame in 0..96 {
             let search = &mut v.log.as_mut().ok_or("log mode")?.search;
             if frame == 3 {
                 search.open = true;
@@ -297,7 +301,17 @@ fn file_overlay_frames() -> Check {
                 search.query = "同步".into();
                 search.populate(data.as_bytes())?;
             }
+            if frame == 13 {
+                assert!(!v.find.open && !search.open);
+                v.find.open = true;
+                v.find.focus = true;
+            }
             let events = match frame {
+                16 => vec![egui::Event::Text("worker".into())],
+                _ if hit_frames == 1 && !refined => {
+                    refined = true;
+                    vec![egui::Event::Text("-".into())]
+                }
                 10 => vec![egui::Event::Text("完成".into())],
                 11 => vec![egui::Event::Key {
                     key: egui::Key::Escape,
@@ -308,6 +322,7 @@ fn file_overlay_frames() -> Check {
                 }],
                 _ => vec![],
             };
+            let mut overlay_id = egui::Id::NULL;
             let output = ctx.run(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -322,6 +337,12 @@ fn file_overlay_frames() -> Check {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(ctx.style().visuals.panel_fill))
                         .show(ctx, |ui| {
+                            overlay_id =
+                                super::super::id_for_search(ui, &p, &v).with(if frame < 13 {
+                                    "whole-log"
+                                } else {
+                                    "file-search"
+                                });
                             super::super::contents(
                                 ui,
                                 &p,
@@ -333,12 +354,65 @@ fn file_overlay_frames() -> Check {
                         });
                 },
             );
+            if matches!(frame, 6 | 9) || frame >= 15 {
+                let rect = ctx
+                    .memory(|m| m.area_rect(overlay_id))
+                    .ok_or("find overlay")?;
+                assert!(
+                    rect.left() >= 0. && rect.right() <= width && rect.top() < 100.,
+                    "{rect:?}"
+                );
+                assert_eq!(
+                    *panel_top.get_or_insert(rect.top()),
+                    rect.top(),
+                    "search must stay anchored while typing"
+                );
+                if frame == 9 {
+                    let label_y = |label: &str| {
+                        output.shapes.iter().find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text() == l(label) => Some(t.pos.y),
+                            _ => None,
+                        })
+                    };
+                    let collapse = label_y("收起结果").ok_or("missing collapse control")?;
+                    let earlier = label_y("继续向前查找").ok_or("missing continue control")?;
+                    assert!(
+                        (collapse - earlier).abs() <= 1.,
+                        "misaligned result controls"
+                    );
+                }
+                if frame >= 16 && (v.find.hits.len > 0 || refined) {
+                    let y = output
+                        .shapes
+                        .iter()
+                        .find_map(|s| match &s.shape {
+                            egui::Shape::Text(t) if t.galley.text().contains("worker-00") => {
+                                Some(t.pos.y)
+                            }
+                            _ => None,
+                        })
+                        .ok_or("selected line")?;
+                    assert!(
+                        y >= rect.bottom(),
+                        "the first hit is hidden under the find panel"
+                    );
+                    assert_eq!(
+                        *first_match_y.get_or_insert(y),
+                        y,
+                        "typing must not nudge the selected row"
+                    );
+                    if v.find.hits.len > 0 {
+                        assert_eq!(v.find.selected(), data.find("worker").map(|p| p as u64));
+                        hit_frames += 1;
+                    }
+                }
+            }
             if let (Some(root), Some(cap)) = (&root, &mut cap) {
                 let path = root.join(format!("whole-file-{name}-{frame}.png"));
                 cap.push(
                     &ctx,
                     &output,
-                    matches!(frame, 6 | 9).then_some(path.as_path()),
+                    (matches!(frame, 6 | 9) || hit_frames == 3).then_some(path.as_path()),
                 )?;
             }
             if matches!(frame, 2 | 6 | 9 | 12) {
@@ -365,8 +439,15 @@ fn file_overlay_frames() -> Check {
                         .is_some_and(|s| s.search.until.is_none() && s.search.open)
                 );
             }
+            if hit_frames >= 3 {
+                break;
+            }
+            if frame >= 16 {
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
-        assert!(!v.find.open && v.log.as_ref().is_some_and(|s| !s.search.open));
+        assert_eq!(hit_frames, 3, "page search did not finish");
+        assert_eq!(v.find.query, "worker-");
     }
     Ok(())
 }

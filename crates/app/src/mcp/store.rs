@@ -9,7 +9,19 @@ use std::{
 };
 
 // Persisted indices are append-only. Migrate the schema before changing them.
-const CLIENTS: &[&str] = &["MCP", "Codex", "Claude", "Cursor", "VS Code"];
+const CLIENTS: &[&str] = &[
+    "MCP",
+    "Codex",
+    "Claude",
+    "Cursor",
+    "VS Code",
+    "Windsurf",
+    "Cline",
+    "Roo Code",
+    "Gemini CLI",
+    "WorkBuddy",
+    "CodeBuddy",
+];
 pub(crate) const SERVICES: &[&str] = &[
     "MCP",
     "SSH / SFTP",
@@ -39,6 +51,14 @@ const ACTIONS: &[&str] = &[
     "自定义授权",
     "完整授权",
     "恢复申请",
+    "客户端关闭输入",
+    "空闲会话已释放",
+    "通信中断",
+    "请求过于频繁，已断开",
+    "桌面端断开会话",
+    "单次读取授权",
+    "配对只读授权",
+    "恢复配对只读",
 ];
 const COMMANDS: &[&str] = &[
     "fdshell_status()",
@@ -126,6 +146,7 @@ const COMMANDS: &[&str] = &[
     "fdshell_docker_rename(…)",
     "fdshell_queue_probe(…)",
     "fdshell_sftp_log(…)",
+    "fdshell_request_access()",
 ];
 const APP_ID: i64 = 0x46444D43;
 const VERSION: i64 = 4;
@@ -156,6 +177,19 @@ fn ordinal(values: &[&str], value: &str) -> Result<usize> {
 fn label(values: &[&'static str], index: usize) -> Result<&'static str> {
     values.get(index).copied().ok_or(Error::InvalidQuery)
 }
+// Unknown clients get an opaque, bounded display tag. Never store arbitrary
+// clientInfo text or turn it into an authority. Legacy ordinals remain intact.
+const TAG_BASE: usize = 1 << 24;
+fn tagged_client(name: &str) -> Option<usize> {
+    let hex = name.get(4..)?;
+    if !name.get(..4)?.eq_ignore_ascii_case("MCP-")
+        || hex.len() != 6
+        || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(TAG_BASE + usize::from_str_radix(hex, 16).ok()?)
+}
 fn client_parts(value: &str) -> (usize, Option<i64>) {
     let (name, session) = match value.split_once(" #") {
         Some((name, id)) if id.bytes().all(|b| b.is_ascii_digit()) => {
@@ -168,7 +202,7 @@ fn client_parts(value: &str) -> (usize, Option<i64>) {
         .position(|value| value.eq_ignore_ascii_case(name))
     {
         Some(kind) => (kind, session),
-        None => (0, None),
+        None => tagged_client(name).map_or((0, None), |kind| (kind, session)),
     }
 }
 
@@ -457,6 +491,10 @@ impl Store {
                 ]);
             } else {
                 let mut conditions = Vec::new();
+                if let Some(kind) = tagged_client(&term) {
+                    conditions.push("client=?".to_string());
+                    args.push(self.1.tag("client", kind as i64)?);
+                }
                 for (column, dict) in [
                     ("client", CLIENTS),
                     ("service", SERVICES),
@@ -603,6 +641,24 @@ mod tests {
             detail: None,
             ok: true,
         }
+    }
+    #[test]
+    fn anonymous_tags_round_trip_without_exposing_reported_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::env::temp_dir().join(format!(
+            "fdshell-audit-tag-{:016x}.sqlite3",
+            getrandom::u64().map_err(|_| Error::InvalidQuery)?
+        ));
+        let mut db = Store::open(&path)?;
+        let mut entry = sample();
+        entry.client = "MCP-ABCD01 #12430".to_owned();
+        db.append(&entry)?;
+        for term in ["mcp-abcd01", "MCP-ABCD01 #12430", "#12430"] {
+            assert_eq!(db.page(None, "", None, term)?[0].1.client, entry.client);
+        }
+        drop(db);
+        std::fs::remove_file(path)?;
+        Ok(())
     }
     #[test]
     fn dm_audit_preserves_existing_ordinals_and_sql_filter()

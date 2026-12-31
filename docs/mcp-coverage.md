@@ -1,6 +1,21 @@
 # MCP 工具与验证范围
 
-适用于 0.1.82。新会话在初始化后通过 `tools/list` 取得 69 个工具。先用 `fdshell_status` 查看版本和数量，再用 `fdshell_connections` 按名称和环境选择已开放的连接。同名时核对目标，使用本会话返回的连接句柄。应用升级后若仍显示旧清单，请重连客户端。
+当前工作区通过 `tools/list` 提供 70 个工具。先用 `fdshell_status` 查看版本和数量，再用 `fdshell_connections` 按名称和环境选择已开放的连接。同名时核对目标，使用本会话返回的连接句柄。应用升级后若仍显示旧清单，请重连客户端。
+
+## 按连接查能力
+
+调用 `fdshell_connections` 后再单传所选 `connectionId`，查看 `capabilities` 和 `authorization`。前者给出本版本在该连接配置下允许的工具、动作和参数，后者给出临时授权的实际范围。可调用 `fdshell_request_access` 单独申请，也可以由首次业务调用触发。预览与确认规则见[连接与审计](09-agent-security.md)。
+
+- `previewWithEmptyField` 表示先把指定确认字段留空，检查预览后在 `previewSeconds` 内提交。`confirmField` 表示重复填写要操作的确切目标。没有预览标记的写入可能立即生效。
+- `fdshell_sql_manage` 的 `actionFields` 按动作列出需使用的字段。其余必填字符串留空，`exactlyOneOf` 中只传一项。设置默认值可传 `value` 或 `defaultFunction`，设置检查约束需要字段名、约束名、运算符和值。创建两个索引要分别预览和确认，最后用 `fdshell_sql_catalog` 的 `objects` 和 `ddl` 分页核对。
+- `granted` 表示工具有可用授权。对于部分授权，SSH 的 `grantedShell` 和 `grantedPresets`、数据库检查的 `grantedCommands` 进一步限定操作。遇到 `DATABASE_REQUIRED` 时按 `nextAction` 调用 `fdshell_sql_inspect` 的 `databases`，再通过顶层 `database` 指定目标。
+
+## 常用筛选与续读
+
+- SSH 进程的 `filterText` 在当前样本中匹配名称或 PID，`sample.matched` 统计本次命中。SFTP 目录用同名参数筛选文件名。Docker 资源列表按名称、ID 或信息筛选。以上均先筛选再分页。
+- Redis 扫描可组合前缀、类型、键名子串 `filterText`、`expiry`（persistent 或 expiring）和 `maxTtl`（非负整数秒，不能与 persistent 合用）。一次空结果仍可能有下一页。
+- Kafka 的 list、brokers、groups、detail、lag，RocketMQ 的 list、detail 和 RabbitMQ 的 list、exchanges、bindings 接受 `offset` 或 `filterText`。返回 rows 和 nextOffset，未指定时保留原数组。匹配按 UTF-8 字面值区分大小写。列表会重新获取，翻页期间内容可能变化。
+- Kafka、RocketMQ read 的 `filterText` 匹配本批次 UTF-8 正文。用字符串 `withProgress="true"` 获取 rows、scanned 和 nextOffset。按实际返回的位点继续，RocketMQ 只能统计桥接程序按标签和键筛选后交回的批次。两种读取和 MQTT 的 subscribe、shared 可传字符串 `metadataOnly="true"` 省略返回正文，允许查看长度，服务仍可能读取原消息。
 
 ## 读取覆盖范围
 
@@ -17,9 +32,9 @@
 
 只读列按 `readOnlyHint` 分类。共享订阅、重新入队等操作可能改变其他消费者可见的消息，归入右列。能发现工具不代表已授权。写入还受桌面只读保护、连接上限、会话和服务端权限约束。审批步骤见[连接与审计](09-agent-security.md)。
 
-| 模块 | 只读（41） | 可能改变状态（28） |
+| 模块 | 只读（42） | 可能改变状态（28） |
 | --- | --- | --- |
-| 网关 | `fdshell_status`、`fdshell_connections` | — |
+| 网关 | `fdshell_status`、`fdshell_connections`、`fdshell_request_access` | — |
 | SSH | `fdshell_ssh_metrics`、`fdshell_ssh_monitor`、`fdshell_ssh_processes` | `fdshell_ssh_exec`、`fdshell_ssh_stop` |
 | SFTP | `fdshell_sftp_list`、`fdshell_sftp_read`、`fdshell_sftp_log` | `fdshell_sftp_write`、`fdshell_sftp_manage` |
 | MySQL、PostgreSQL、达梦 DM8 | `fdshell_sql_summary`、`fdshell_sql_inspect`、`fdshell_sql_query`、`fdshell_sql_catalog` | `fdshell_sql_update`、`fdshell_sql_add_column`、`fdshell_sql_manage`、`fdshell_sql_insert` |

@@ -153,6 +153,15 @@ async fn isolated_kafka_rpc() -> Check {
     let second =
         json!({"target":topic,"partition":"1","offset":"0","limit":"1","messageKey":"other"});
     assert!(c.rows("fdshell_kafka_read", second).await?.is_empty());
+    let mut progress = json!({"target":topic,"partition":"1","offset":"0","limit":"2",
+        "filterText":"missing","metadataOnly":"true","withProgress":"true"});
+    let page: Value = serde_json::from_str(&c.call("fdshell_kafka_read", progress.clone()).await?)?;
+    assert_eq!(page, json!({"rows":[],"scanned":2,"nextOffset":"2"}));
+    progress["filterText"] = json!("the");
+    let hit: Value = serde_json::from_str(&c.call("fdshell_kafka_read", progress).await?)?;
+    assert_eq!(hit["rows"][0]["Offset"], 1);
+    assert_eq!(hit["rows"][0]["BodyBytes"], 5);
+    assert!(hit["rows"][0].get("Body").is_none());
     assert_eq!(before, c.rows("fdshell_kafka_lag", lag).await?);
     Ok(())
 }
@@ -184,10 +193,15 @@ async fn isolated_rocketmq_rpc() -> Check {
     assert!(!sent[0]["Info"].as_str().ok_or("message id")?.is_empty());
     let read = json!({"target":topic,"broker":"local-broker","partition":"1","offset":"0",
         "limit":"1","tags":"green","messageKey":"event"});
-    let rows = c.rows("fdshell_rocketmq_read", read).await?;
+    let rows = c.rows("fdshell_rocketmq_read", read.clone()).await?;
     assert_eq!(rows[0]["Body"], STANDARD.encode("hello"));
     assert_eq!(rows[0]["Key"], "event");
     assert_eq!(rows[0]["Info"], "green");
+    let mut filtered = read;
+    filtered["filterText"] = json!("ell");
+    filtered["withProgress"] = json!("true");
+    let page: Value = serde_json::from_str(&c.call("fdshell_rocketmq_read", filtered).await?)?;
+    assert_eq!(page, json!({"rows":rows,"scanned":1,"nextOffset":"1"}));
     let after = c.rows("fdshell_rocketmq_lag", lag).await?;
     assert_eq!(after[0]["Metrics"]["End"], 1);
     assert_eq!(
@@ -230,6 +244,10 @@ async fn isolated_rabbitmq_rpc() -> Check {
     assert_eq!(c.call("fdshell_rabbitmq_bind", bind).await?, "OK bind");
     let links = c.rows("fdshell_rabbitmq_bindings", json!({})).await?;
     let path = format!("{exchange} → {queue}");
+    let selection = json!({"offset":"0","filterText":exchange});
+    let page: Value = serde_json::from_str(&c.call("fdshell_rabbitmq_bindings", selection).await?)?;
+    assert_eq!(page["rows"][0]["Name"], path);
+    assert!(page["nextOffset"].is_null());
     assert!(
         links
             .iter()
@@ -270,6 +288,12 @@ async fn isolated_mqtt_rpc() -> Check {
     assert_eq!(result["payload"], "/wA=");
     assert_eq!(result["properties"], json!([["k", "a"], ["k", "b"]]));
     assert_eq!(result["retained"], true);
+    let metadata = json!({"filter":"rpc-messages/m","metadataOnly":"true"});
+    let info: Value =
+        serde_json::from_str(&reader.call("fdshell_mqtt_subscribe", metadata).await?)?;
+    assert_eq!(info["payloadBytes"], 2);
+    assert_eq!(info["retained"], true);
+    assert!(info.get("payload").is_none() && info.get("properties").is_none());
     let clear = json!({"topic":"rpc-messages/m","confirmTopic":"rpc-messages/m","qos":"1"});
     assert_eq!(
         writer.call("fdshell_mqtt_clear_retained", clear).await?,

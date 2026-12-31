@@ -1,4 +1,4 @@
-//! Guarded same-directory replacement for complete or paged UTF-8 snapshots.
+//! Guarded same-filesystem replacement for complete or paged UTF-8 snapshots.
 pub(crate) mod compare;
 use super::{
     Channel, Entry, Frame, Result,
@@ -8,10 +8,7 @@ use super::{
 };
 use crate::{Profile, egui};
 use sha2::{Digest, Sha256};
-use std::{
-    hash::{BuildHasher, RandomState},
-    time::Duration,
-};
+use std::time::Duration;
 use tokio::{runtime::Handle, sync::oneshot, task::JoinHandle};
 
 pub(super) const POSIX: &[u8] = b"posix-rename@openssh.com";
@@ -20,6 +17,8 @@ pub(super) const MISSING_FILE: &str = "远端文件不存在，未保存更改�
 pub(super) const REJECTED: &str = "远端内容已变化，未覆盖原文件。";
 pub(super) const SHARED: &str = "所在目录允许同组或其他用户写入，无法安全替换。";
 pub(super) const OWNER: &str = "目录所有者与文件不符，无法安全替换。";
+pub(super) const STAGING: &str = "无法验证私有临时目录，已停止替换。请检查目录权限。";
+pub(super) const ATTRS: &str = "服务器不允许保留原文件的所有者、属组或权限，未替换原件。";
 pub(super) const RIGHTS_CHANGED: &str = "文件权限或所有者已变化，请重新打开。";
 pub(super) const CREATE_DENIED: &str = "无法创建临时文件，请检查目录写入权限。";
 const DISCONNECTED: &str = "SFTP 连接失败，未写入远端。";
@@ -72,26 +71,48 @@ impl Channel {
         if !dir.directory {
             return Err(CHECK);
         }
+        let (uid, _) = dir.owner.ok_or(CHECK)?;
         if dir.mode.ok_or(CHECK)? & 0o022 != 0 {
             return Err(SHARED);
         }
-        let (uid, _) = dir.owner.ok_or(CHECK)?;
         if uid != 0 && uid != e.owner.ok_or(CHECK)?.0 {
             return Err(OWNER);
         }
         Ok(())
     }
+    // Desktop saves can isolate staging in a private child on the same
+    // filesystem. Agent calls never acquire this additional capability.
+    pub(super) fn destination_policy(&self, reply: &[u8], e: &Entry) -> Result<bool> {
+        match Self::verify_parent_rights(reply, e) {
+            Ok(()) => Ok(false),
+            Err(SHARED | OWNER) if !self.agent && e.owner.is_some() => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+    pub(super) async fn isolation_required(&mut self, parent: &str, e: &Entry) -> Result<bool> {
+        self.send_request(16, parent.as_bytes(), &[]).await?;
+        self.send_request(7, parent.as_bytes(), &[]).await?;
+        let replies = self.read_batch(2, 16384).await?;
+        Self::verify_parent_path(&replies[0], parent)?;
+        self.destination_policy(&replies[1], e)
+    }
     // The initial snapshot uses one read/write handle without CREATE or TRUNCATE.
-    async fn preflight(&mut self, s: &Source, index: u64, baseline: &str) -> Result<(Source, u64)> {
+    async fn preflight(
+        &mut self,
+        s: &Source,
+        index: u64,
+        baseline: &str,
+    ) -> Result<(Source, u64, bool)> {
         if index == 0 && s.pages() == 1 && s.size <= DOCUMENT_LIMIT as u64 {
-            let (snapshot, handle) = s.original_handle(self).await.map_err(connection_error)?;
+            let (snapshot, handle, isolate) =
+                s.original_handle(self).await.map_err(connection_error)?;
             let original = snapshot
                 .read_handle(self, 0, s.size as usize, handle, None)
                 .await?;
             if original != baseline.as_bytes() {
                 return Err(REJECTED);
             }
-            return Ok((snapshot, 0));
+            return Ok((snapshot, 0, isolate));
         }
         let (offset, current) = s
             .read_at(self, index, super::preview::Access::Probe)
@@ -99,7 +120,11 @@ impl Channel {
         if current != baseline {
             return Err(REJECTED);
         }
-        Ok((s.clone(), offset))
+        Ok((
+            s.clone(),
+            offset,
+            self.isolation_required(&s.parent, &s.entry).await?,
+        ))
     }
     pub(super) async fn checked_reader(&mut self, s: &Source) -> Result<Vec<u8>> {
         self.verify(7, s.path.as_bytes(), &s.entry).await?;
@@ -114,6 +139,7 @@ impl Channel {
     async fn stage(
         &mut self,
         s: &Source,
+        isolate: bool,
         cut: std::ops::Range<u64>,
         value: &str,
         baseline: &str,
@@ -123,7 +149,7 @@ impl Channel {
             .checked_sub(cut.end - cut.start)
             .and_then(|n| n.checked_add(value.len() as u64))
             .ok_or(FAILED)?;
-        let (path, h, before) = self.create_stage(s).await?;
+        let (path, h, before) = self.create_stage(s, isolate).await?;
         let mut digest = Sha256::new();
         let reader = if s.pages() > 1 {
             Some(self.checked_reader(s).await?)
@@ -169,19 +195,19 @@ impl Channel {
         self.finish_stage(s, (path, h, before), size, digest, Some(baseline))
             .await
     }
-    async fn create_stage(&mut self, s: &Source) -> Result<(String, Vec<u8>, Entry)> {
-        let stage = self.empty_stage(&s.parent, &s.path).await?;
-        if stage.2.owner != s.entry.owner {
-            return Err(FAILED);
-        }
+    async fn create_stage(
+        &mut self,
+        s: &Source,
+        isolate: bool,
+    ) -> Result<(String, Vec<u8>, Entry)> {
+        let dir = self.stage_directory(&s.parent, &s.entry, isolate).await?;
+        let stage = self.empty_stage(&dir).await?;
+        self.check_creator(&dir, &s.parent, &stage.2, &s.entry)
+            .await?;
         Ok(stage)
     }
-    pub(super) async fn empty_stage(
-        &mut self,
-        parent: &str,
-        target: &str,
-    ) -> Result<(String, Vec<u8>, Entry)> {
-        let name = format!(".fdshell-{:016x}.part", RandomState::new().hash_one(target));
+    pub(super) async fn empty_stage(&mut self, parent: &str) -> Result<(String, Vec<u8>, Entry)> {
+        let name = super::staging::random_name("part")?;
         let path = super::destination(parent, &name).ok_or(FAILED)?;
         let reply = self
             .packet(
@@ -211,6 +237,11 @@ impl Channel {
     ) -> Result<Source> {
         let (path, h, before) = stage;
         let name = &before.name;
+        let dir = super::staging::parent(&path)?;
+        self.restore_stage_owner(&h, &before, &s.entry).await?;
+        if dir != s.parent {
+            self.private_directory(dir, &before).await?;
+        }
         if before.mode != s.entry.mode {
             let mut attrs = 4u32.to_be_bytes().to_vec();
             attrs.extend((s.entry.mode.ok_or(FAILED)? & 0o777).to_be_bytes());
@@ -230,7 +261,9 @@ impl Channel {
             .await?;
         if paired {
             Self::verify_parent_path(&replies[count], &s.parent)?;
-            Self::verify_parent_rights(&replies[count + 1], &s.entry)?;
+            if self.destination_policy(&replies[count + 1], &s.entry)? && dir == s.parent {
+                return Err(STAGING);
+            }
             Self::verify_entry(&replies[count + 2], &s.entry)?;
             replies.truncate(count);
         }
@@ -238,21 +271,25 @@ impl Channel {
         if attrs[0] != 105 {
             return Err(FAILED);
         }
-        for reply in replies {
+        for (i, reply) in replies.into_iter().enumerate() {
             if status(&reply)? != 0 {
-                return Err(FAILED);
+                return Err(if count == 3 && i == 0 { ATTRS } else { FAILED });
             }
         }
         let saved = Frame(&attrs[5..]).attributes(name)?;
-        if saved.mode != s.entry.mode || saved.owner != s.entry.owner || saved.size != Some(size) {
+        if saved.mode != s.entry.mode || saved.owner != s.entry.owner {
+            return Err(ATTRS);
+        }
+        if saved.size != Some(size) {
             return Err(FAILED);
         }
-        let staged = Source::new(&s.parent, &saved)?;
+        let staged = Source::new(dir, &saved)?;
         if paired {
             let (written, current) = self.read_pair(&staged, s).await?;
-            if current != baseline.ok_or(FAILED)?.as_bytes()
-                || digest.finalize() != Sha256::digest(&written)
-            {
+            if current != baseline.ok_or(FAILED)?.as_bytes() {
+                return Err(REJECTED);
+            }
+            if digest.finalize() != Sha256::digest(&written) {
                 return Err(FAILED);
             }
             return Ok(staged);
@@ -266,9 +303,20 @@ impl Channel {
         Ok(staged)
     }
     async fn publish(&mut self, s: &Source, staged: Source) -> Result<Source> {
-        self.verify(7, staged.path.as_bytes(), &staged.entry)
-            .await
-            .map_err(|_| FAILED)?;
+        if staged.parent != s.parent || s.size > LIMIT as u64 || staged.size > LIMIT as u64 {
+            if self
+                .publication_entries(&s.path, &s.entry, &staged.path)
+                .await?
+                != staged.entry
+            {
+                return Err(FAILED);
+            }
+        } else {
+            // Small private saves already validated both names in read_pair.
+            self.verify(7, staged.path.as_bytes(), &staged.entry)
+                .await
+                .map_err(|_| FAILED)?;
+        }
         let mut tail = string(staged.path.as_bytes());
         tail.extend(string(s.path.as_bytes()));
         let reply = self
@@ -277,6 +325,11 @@ impl Channel {
             .map_err(|_| UNKNOWN)?;
         if status(&reply).map_err(|_| UNKNOWN)? != 0 {
             return Err(FAILED);
+        }
+        if staged.parent != s.parent {
+            self.remove_staging_dir(&staged.parent, &s.entry)
+                .await
+                .map_err(|_| UNKNOWN)?;
         }
         let mut entry = staged.entry;
         entry.name.clone_from(&s.entry.name);
@@ -338,7 +391,8 @@ impl Channel {
         if !file.editable || !eligible(&s.entry) {
             return Err(READ_ONLY);
         }
-        let (snapshot, handle) = s.original_handle(self).await.map_err(connection_error)?;
+        let (snapshot, handle, isolate) =
+            s.original_handle(self).await.map_err(connection_error)?;
         let s = &snapshot;
         if self.hash_reader(&handle, s, Some(&mut blocks)).await? != file.baseline {
             return Err(REJECTED);
@@ -349,7 +403,7 @@ impl Channel {
         } else {
             Some(self.checked_reader(s).await?)
         };
-        let stage = self.create_stage(s).await?;
+        let stage = self.create_stage(s, isolate).await?;
         const {
             assert!(super::send::WRITE_WINDOW as u64 == super::receive::READ_WINDOW);
         }
@@ -460,16 +514,22 @@ impl Channel {
             return Err(INVALID);
         }
         validate(&value.replace("\r\n", "\n"))?;
-        let (snapshot, offset) = self.preflight(s, index, baseline).await?;
+        let (snapshot, offset, isolate) = self.preflight(s, index, baseline).await?;
         let s = &snapshot;
         let end = offset
             .checked_add(baseline.len() as u64)
             .filter(|n| *n <= s.size)
             .ok_or(REJECTED)?;
         let staged = self
-            .stage(s, offset..end, value, baseline)
+            .stage(s, isolate, offset..end, value, baseline)
             .await
-            .map_err(|e| if e == CREATE_DENIED { e } else { FAILED })?;
+            .map_err(|e| {
+                if matches!(e, CREATE_DENIED | ATTRS | STAGING | REJECTED) {
+                    e
+                } else {
+                    FAILED
+                }
+            })?;
         let target_index = index.min(staged.pages() - 1);
         // stage already re-read and hashed every byte. For a full replacement
         // the verified bytes are exactly value. Partial edits may shift pages.
@@ -998,11 +1058,24 @@ pub(super) async fn vm_edit(c: &mut Channel, base: &str, name: &str) -> Result<(
     assert_eq!(saved.read(c, 0).await?, conf);
     let mode = |bits: u32| [4u32.to_be_bytes(), bits.to_be_bytes()].concat();
     c.apply_one(9, base.as_bytes(), &mode(0o775)).await?;
+    c.agent = true;
     assert!(matches!(
         c.replace_text(&saved, conf, text).await,
         Err(SHARED)
     ));
+    c.agent = false;
+    assert!(matches!(
+        c.replace_text(&saved, "stale", text).await,
+        Err(REJECTED)
+    ));
+    let first = c.replace_text(&saved, conf, text).await?;
+    assert_eq!(first.read(c, 0).await?, text);
+    c.apply_one(9, base.as_bytes(), &mode(0o777)).await?;
+    let saved = c.replace_text(&first, text, conf).await?;
+    assert_eq!(saved.entry.owner, first.entry.owner);
+    assert_eq!(saved.entry.mode, first.entry.mode);
     assert_eq!(c.read_revision(&saved).await?.1, conf);
+    assert_eq!(c.list(base).await?.entries.len(), 1);
     c.apply_one(9, base.as_bytes(), &mode(0o555)).await?;
     assert!(matches!(
         c.replace_text(&saved, conf, text).await,
@@ -1012,7 +1085,7 @@ pub(super) async fn vm_edit(c: &mut Channel, base: &str, name: &str) -> Result<(
     c.apply_one(9, base.as_bytes(), &mode(0o700)).await?;
     c.replace_text(&saved, conf, text).await?;
     eprintln!(
-        "SFTP VM: shared folder still allows comparing, read-only folder denied staging, next explicit save verified"
+        "SFTP VM: 0775 and 0777 shared saves verified, agent and stale writes refused, read-only folder denied staging, next explicit save verified"
     );
     eprintln!(
         "SFTP VM: timestamp-only save verified, same-size content and permission conflicts refused"

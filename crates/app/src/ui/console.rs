@@ -6,7 +6,10 @@ use eframe::egui::{self, Color32, Event, Key, Modifiers, Ui, vec2};
 
 /// Returns true when closing the bar should return focus to the terminal.
 pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool {
-    if enabled
+    let keyboard = enabled
+        && !egui::Popup::is_any_open(ui.ctx())
+        && !ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Ime(_))));
+    if keyboard
         && (v.focused || v.find.is_some())
         && crate::ui::shortcuts::Action::Find.take(ui.ctx())
     {
@@ -15,7 +18,10 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
     let Some(f) = v.find.as_mut() else {
         return false;
     };
-    let mut close = enabled && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    // Clicking the live terminal leaves the panel open but gives the shell
+    // its keys back, including Escape in a full-screen editor.
+    let keyboard = keyboard && !f.suspended;
+    let mut close = keyboard && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
     let mut step = None;
     let bounds = ui.available_rect_before_wrap().shrink(10.);
     let width = (bounds.width() - 14.).clamp(230., 360.);
@@ -23,10 +29,14 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
     // must not determine the text editor's identity or keyboard focus.
     let id = egui::Id::new(("terminal_search", owner));
     // Never steal F3 from a running terminal application or another pane.
-    if enabled && !f.suspended && ui.memory(|m| m.has_focus(id.with("query"))) {
-        if crate::ui::shortcuts::Action::Previous.take(ui.ctx()) {
+    if keyboard && ui.memory(|m| m.has_focus(id.with("query"))) {
+        if crate::ui::shortcuts::Action::Previous.take(ui.ctx())
+            || ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Enter))
+        {
             step = Some(true);
-        } else if crate::ui::shortcuts::Action::Next.take(ui.ctx()) {
+        } else if crate::ui::shortcuts::Action::Next.take(ui.ctx())
+            || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter))
+        {
             step = Some(false);
         }
     }
@@ -67,11 +77,6 @@ pub(super) fn bar(ui: &mut Ui, owner: u64, v: &mut View, enabled: bool) -> bool 
                                     // recover a previous terminal's selection through Ctrl+Z.
                                     field.state.clear_undoer();
                                     f.dirty |= field.response.changed();
-                                    if field.response.lost_focus()
-                                        && ui.input(|i| i.key_pressed(Key::Enter))
-                                    {
-                                        step = Some(ui.input(|i| i.modifiers.shift));
-                                    }
                                     if enabled && (std::mem::take(&mut f.focus) || step.is_some()) {
                                         field.response.request_focus();
                                         if step.is_none() {
@@ -639,6 +644,60 @@ mod tests {
             });
             assert_eq!(view.find.as_ref().ok_or("search")?.current, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn search_leaves_composition_and_live_terminal_keys_alone() -> Result<(), &'static str> {
+        let ctx = egui::Context::default();
+        let mut parser = vt100::Parser::default();
+        parser.process(b"ab ab");
+        let mut view = View {
+            frozen: Some(Box::new(parser.screen().clone())),
+            ..Default::default()
+        };
+        view.start_find();
+        view.find.as_mut().ok_or("search")?.query.push_str("ab");
+        let key = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let frame = |view: &mut View, events| {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(!bar(ui, 9, view, true));
+                        view.update(0);
+                    });
+                },
+            );
+        };
+        frame(&mut view, vec![]);
+        frame(&mut view, vec![key(Key::Enter, Modifiers::NONE)]);
+        assert_eq!(view.find.as_ref().ok_or("search")?.current, 1);
+        frame(&mut view, vec![key(Key::Enter, Modifiers::SHIFT)]);
+        assert_eq!(view.find.as_ref().ok_or("search")?.current, 0);
+        frame(
+            &mut view,
+            vec![
+                Event::Ime(egui::ImeEvent::Enabled),
+                key(Key::Escape, Modifiers::NONE),
+            ],
+        );
+        view.resume();
+        ctx.memory_mut(|m| {
+            m.surrender_focus(egui::Id::new(("terminal_search", 9_u64)).with("query"))
+        });
+        frame(&mut view, vec![key(Key::Escape, Modifiers::NONE)]);
+        assert!(ctx.input(|i| i.key_pressed(Key::Escape)));
+        assert!(!view.searching());
         Ok(())
     }
 

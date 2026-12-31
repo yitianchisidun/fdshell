@@ -264,7 +264,7 @@ pub struct Find {
     pub error: Option<&'static str>,
     pending: Option<Job<Hits>>,
     pub focus: bool,
-    pub dock_bottom: bool,
+    pub leading_rows: usize,
     pub anchor: u64,
     dirty: bool,
     source: Option<Source>,

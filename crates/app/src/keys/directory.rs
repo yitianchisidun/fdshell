@@ -494,6 +494,9 @@ impl Desktop {
         let (tx, reply) = tokio::sync::oneshot::channel();
         let ctx = ctx.clone();
         let handle = self.runtime.spawn(async move {
+            let id = p.id;
+            let opening = matches!(request, Request::Start);
+            let started = std::time::Instant::now();
             let result = tokio::time::timeout(Duration::from_secs(10), async {
                 let link = if matches!(request, Request::Start) {
                     super::wire::desktop(&p, &secret).await?
@@ -506,7 +509,8 @@ impl Desktop {
             .await
             .unwrap_or(Err("操作超时，请检查网络和服务器状态。"));
             session.close();
-            let _ = tx.send(result);
+            let timing = opening.then(|| (id, started.elapsed().as_millis()));
+            let _ = tx.send((result, timing));
             ctx.request_repaint();
         });
         self.probe = Some(Probe { handle, reply });

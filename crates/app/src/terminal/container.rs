@@ -22,39 +22,48 @@ pub(super) async fn run(
         cmd.key.rsplit('/').next(),
         Some("sh" | "bash" | "ash" | "dash" | "zsh" | "ksh" | "fish")
     );
-    let (mut child, header) = tokio::task::spawn_blocking(move || {
-        let secret = p.password()?;
-        if p.tls == secret.is_empty() {
-            return Err(NO_SHELL);
-        }
-        #[derive(serde::Serialize)]
-        struct Login<'a> {
-            driver: &'static str,
-            address: String,
-            tls: bool,
-            password: &'a str,
-            writable: bool,
-            op: &'static str,
-            target: String,
-            key: String,
-            user: String,
-        }
-        let login = Login {
-            driver: "docker",
-            address: p.target(),
-            tls: p.tls,
-            password: &secret,
-            writable: true,
-            op: "shell",
-            target: cmd.target,
-            key: cmd.key,
-            user: cmd.tags,
-        };
-        let buf = Zeroizing::new(serde_json::to_vec(&login).map_err(|_| NO_SHELL)?);
-        Ok((crate::queue::launch(true).map_err(|_| NO_SHELL)?, buf))
-    })
-    .await
-    .map_err(|_| NO_SHELL)??;
+    let (p, secret) = tokio::task::spawn_blocking(move || p.password().map(|s| (p, s)))
+        .await
+        .map_err(|_| NO_SHELL)??;
+    if !p.docker_ssh() && p.tls == secret.is_empty() {
+        return Err(NO_SHELL);
+    }
+    let relay = crate::docker::transport::Relay::start(&p, &secret)?;
+    #[derive(serde::Serialize)]
+    struct Login<'a> {
+        relay: Option<&'a crate::docker::transport::Relay>,
+        driver: &'static str,
+        address: String,
+        tls: bool,
+        password: &'a str,
+        writable: bool,
+        op: &'static str,
+        target: String,
+        key: String,
+        user: String,
+    }
+    let login = Login {
+        driver: "docker",
+        relay: relay.as_ref(),
+        address: if relay.is_some() {
+            "ssh".into()
+        } else {
+            p.target()
+        },
+        tls: p.tls,
+        password: if relay.is_some() { "" } else { &secret },
+        writable: true,
+        op: "shell",
+        target: cmd.target,
+        key: cmd.key,
+        user: cmd.tags,
+    };
+    let header = Zeroizing::new(serde_json::to_vec(&login).map_err(|_| NO_SHELL)?);
+    drop(secret);
+    let mut child = tokio::task::spawn_blocking(|| crate::queue::launch(true))
+        .await
+        .map_err(|_| NO_SHELL)?
+        .map_err(|_| NO_SHELL)?;
     let mut writer = child.stdin.take().ok_or(LOST)?;
     let mut reader = child.stdout.take().ok_or(LOST)?;
     writer

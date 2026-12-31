@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-def send(process, method, args, request_id=None, *, wait=True):
+def send(process, method, args, request_id=None, *, wait=True, uncorrelated=False):
     message = dict(jsonrpc="2.0", method=method, params=args)
     if request_id is not None:
         message["id"] = request_id
@@ -30,7 +30,7 @@ def send(process, method, args, request_id=None, *, wait=True):
         assert len(frame.rstrip(b"\r\n")) <= 64 * 1024
         print("Complete tool list frame", len(frame) - 1, "bytes")
     result = json.loads(frame)
-    assert result["jsonrpc"] == "2.0" and result["id"] == request_id
+    assert result["jsonrpc"] == "2.0" and result["id"] == (None if uncorrelated else request_id)
     return result
 
 
@@ -71,7 +71,7 @@ FAMILIES = {
     "rabbitmq": "list exchanges bindings requeue publish exchange declare bind ack",
     "docker": "list inspect logs control hub plan deploy engine resource create rename",
 }
-EXPECTED = {"fdshell_status", "fdshell_connections"} | {
+EXPECTED = {"fdshell_status", "fdshell_connections", "fdshell_request_access"} | {
     f"fdshell_{family}_{op}" for family, ops in FAMILIES.items() for op in ops.split()
 }
 MUTATING = set("""
@@ -81,6 +81,54 @@ kafka_publish kafka_create rocketmq_publish rabbitmq_ack rabbitmq_declare rabbit
 rabbitmq_requeue rabbitmq_exchange rabbitmq_publish docker_control docker_deploy
 docker_rename docker_create
 """.split())
+
+
+def check_capabilities(tools):
+    """Guard against keeping a tool name while losing its advertised functionality."""
+    schemas = {t["name"].removeprefix("fdshell_"): t["inputSchema"] for t in tools}
+    assert set(schemas["request_access"]["required"]) == {"connectionId", "tool"}
+    assert set(schemas["connections"]["properties"]) >= {"connectionId", "offset"}
+    actions = {
+        "sql_manage": (
+            "createTable copyTable renameTable renameColumn addUnique addPrimary "
+            "setNotNull dropNotNull setDefault dropDefault addCheck dropCheck "
+            "createIndex createUniqueIndex dropIndex dropColumn truncate dropTable "
+            "createSchema renameSchema"
+        ),
+        "sql_catalog": "tables fields objects ddl waits",
+        "sftp_manage": "mkdir rename chmod remove",
+        "docker_list": "apps containers images volumes networks",
+        "docker_control": "start stop restart pause unpause",
+        "docker_create": "network volume",
+        "docker_inspect": "inspect stats top changes",
+        "docker_engine": "info disk events",
+        "docker_resource": "network volume history",
+        "docker_hub": "search tags",
+    }
+    for op, expected in actions.items():
+        fields = schemas[op]["properties"]["command"]["properties"]
+        key = "resource" if op == "docker_list" else "action"
+        assert set(expected.split()) <= set(fields[key]["enum"]), op
+    options = {
+        "sql_manage": "value operator defaultFunction",
+        "ssh_processes": "pid filterText",
+        "sftp_list": "filterText",
+        "sftp_log": "endBefore",
+        "redis_scan": "filterText expiry maxTtl",
+        "docker_list": "offset filterText",
+        "kafka_read": "filterText metadataOnly withProgress",
+        "rocketmq_read": "filterText metadataOnly withProgress",
+        "mqtt_subscribe": "metadataOnly",
+        "mqtt_shared": "metadataOnly",
+    }
+    for op in ("kafka_list", "kafka_brokers", "kafka_groups", "kafka_detail", "kafka_lag",
+               "rocketmq_list", "rocketmq_detail", "rabbitmq_list", "rabbitmq_bindings",
+               "rabbitmq_exchanges"):
+        options[op] = "offset filterText"
+    for op, keys in options.items():
+        command = schemas[op]["properties"]["command"]
+        assert set(keys.split()) <= command["properties"].keys() - set(command["required"]), op
+    print("PASS action and parameter coverage for", len(actions.keys() | options.keys()), "tools")
 
 
 def all_tools(client, metadata, tools):
@@ -102,12 +150,16 @@ def all_tools(client, metadata, tools):
             continue
         assert schema["additionalProperties"] is False
         args = {"connectionId": "expired"}
+        if name=="fdshell_request_access":
+            args["tool"]="fdshell_sql_query"
         command = schema["properties"].get("command")
         if command and command["type"] == "object":
             args["command"] = {
                 field: command["properties"][field].get("enum", [samples.get(field, "test")])[0]
                 for field in command["required"]
             }
+            if name == "fdshell_sql_manage":
+                args["command"].update(action="renameColumn",newName="other",columns="",confirmTarget="")
             if name == "fdshell_sftp_log":
                 args["command"]["path"] = "test.log"
         elif command:
@@ -151,6 +203,7 @@ def exercise(first, second, root):
     assert len(names) == len(tools)
     assert {"fdshell_ssh_exec", "fdshell_sql_inspect", "fdshell_redis_inspect", "fdshell_mqtt_inspect"} <= names
     assert tools == modern_tools
+    check_capabilities(tools)
     assert names == EXPECTED, sorted(names ^ EXPECTED)
     doc = Path(__file__).resolve().parents[1] / "docs/mcp-coverage.md"
     index = doc.read_text(encoding="utf-8").split("## 请求和结果")[0].split("## 工具索引")[-1]
@@ -210,7 +263,18 @@ def exercise(first, second, root):
         assert data["structuredContent"] == directory
         data = invoke(client, metadata, "fdshell_ssh_exec", {"connectionId":"expired","command":"echo CANARY"}, 71)
         assert data["isError"] and "CONNECTION_EXPIRED" in data["content"][0]["text"]
-    for client in (first, second):
+    for client, metadata in [(first, {}), (second, modern)]:
+        # The bridge must reject overlong input before dispatch and keep serving.
+        for size in (22_000, 80_000):
+            err = send(client, "tools/call", {
+                **metadata, "name": "fdshell_status", "arguments": {"padding": "x" * size},
+            }, 804, uncorrelated=size > 65536)
+            assert err["error"]["message"].startswith("INVALID_FRAME"), err
+            ping = send(client, "ping", metadata, 805)["result"]
+            if client == first:
+                assert ping == {}
+            else:
+                assert ping["resultType"] == "complete"
         client.stdin.close()
         assert client.wait(timeout=5) == 0
     with closing(sqlite3.connect(root / "mcp-audit.sqlite3")) as db:
@@ -284,46 +348,112 @@ def burst(clients, root):
 
 def capacity(launch,gui,hwnd,root):
     params = dict(protocolVersion="2025-11-25",clientInfo=dict(name="codex",version="1"),capabilities={})
-    def connect():
+    def connect(name="codex", label="Codex"):
         child=launch("--mcp")
-        send(child,"initialize",params,1)
+        init=dict(params, clientInfo=dict(name=name,version="1"))
+        send(child,"initialize",init,1)
         send(child,"notifications/initialized",{})
         data=invoke(child,{},"fdshell_status",{},2)
-        return child,json.loads(data["content"][0]["text"])["session"]
+        identity=data["structuredContent"]
+        assert identity["application"] == label
+        return child,identity["session"]
     ctypes.windll.user32.ShowWindow(hwnd,6)
-    clients=[connect() for _ in range(16)]
+    variants = [
+        ("codex", "Codex"), ("codex_cli_rs", "Codex"),
+        ("WorkBuddy", "WorkBuddy"), ("workbuddy-desktop", "WorkBuddy"),
+        ("claude-code", "Claude"), ("Claude Desktop", "Claude"),
+        ("CodeBuddy CLI", "CodeBuddy"), ("vscode", "VS Code"),
+    ]
+    clients=[connect(*variant) for variant in variants * 2]
     assert len({session for child,session in clients})==16
     burst(clients, root)
     full=launch("--mcp")
-    assert full.wait(timeout=4)==0 and b"SESSION_LIMIT" in full.stderr.read()
+    send(full, "initialize", params, 1)
+    send(full, "notifications/initialized", {})
+    limit=invoke(full, {}, "fdshell_connections", {}, 2)
+    assert limit["isError"] and limit["structuredContent"]["code"]=="SESSION_LIMIT"
     clients[0][0].stdin.close()
     clients[0][0].wait(timeout=4)
     time.sleep(0.2)
-    new=connect()
+    resumed=invoke(full, {}, "fdshell_connections", {}, 3)
+    assert not resumed["isError"]
+    new=full,invoke(full, {}, "fdshell_status", {}, 4)["structuredContent"]["session"]
     assert new[1] not in {s for _,s in clients}
     for child,_ in clients[1:]+[new]:
         child.stdin.close()
         child.wait(timeout=4)
     print("PASS 16 independent sessions, limit and reconnection while minimized")
     time.sleep(.3)
-    attached,_=connect()
+    attached,previous=connect()
     # Simulate an abrupt loss of only our isolated desktop, not a user process.
     gui.terminate()
     gui.wait(timeout=5)
-    assert attached.wait(timeout=5)==0
-    assert b"SESSION_CLOSED" in attached.stderr.read()
-    print("PASS desktop loss releases bridge and reports recovery")
+    time.sleep(.2)
+    missing=invoke(attached, {}, "fdshell_connections", {}, 100)
+    assert missing["isError"] and missing["structuredContent"]["code"]=="DESKTOP_UNAVAILABLE",missing
+    stale=invoke(attached, {}, "fdshell_ssh_exec", {"connectionId":"expired","command":"pwd"}, 101)
+    assert stale["isError"] and stale["structuredContent"]["code"]=="SESSION_CLOSED"
+    cold=launch("--mcp")
+    assert "instructions" in send(cold,"initialize",params,1)["result"]
+    send(cold,"notifications/initialized",{})
+    assert invoke(cold, {}, "fdshell_status", {}, 2)["isError"]
+    standby=send(cold,"tools/list",{},3)["result"]["tools"]
+    assert {t["name"] for t in standby} == EXPECTED
+    check_capabilities(standby)
+    for i, method in enumerate(("tools/list", "resources/list", "resources/templates/list"), 110):
+        assert send(cold, method, {"cursor": "bogus"}, i)["error"]["code"] == -32602
+    assert send(cold, "resources/list", {"_meta": False}, 114)["error"]["code"] == -32602
+    # A stateless protocol client also needs a complete tool error while
+    # the desktop is offline. No cached initialization or process restart.
+    modern = {"_meta": {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "codex", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }}
+    offline = launch("--mcp")
+    discovery = send(offline, "server/discover", modern, 10)["result"]
+    assert discovery["cacheScope"] == "private" and discovery["ttlMs"] == 0
+    for i, method in enumerate(("tools/list", "resources/list", "resources/templates/list"), 120):
+        assert send(offline, method, dict(modern, cursor="bogus"), i)["error"]["code"] == -32602
+    for field, code in (("clientInfo", -32602), ("clientCapabilities", -32602), ("protocolVersion", -32022)):
+        broken = {"_meta": {**modern["_meta"], "io.modelcontextprotocol/" + field: False}}
+        assert send(offline, "server/discover", broken, 125)["error"]["code"] == code
+    assert send(offline, "tools/list", modern, 17)["result"]["tools"] == standby
+    failure = invoke(offline, modern, "fdshell_connections", {}, 11)
+    assert failure["resultType"] == "complete" and failure["isError"]
+    assert failure["structuredContent"]["code"] == "DESKTOP_UNAVAILABLE"
+    assert failure["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "fdshell"
+    assert "cacheScope" not in send(offline, "ping", modern, 12)["result"]
+    replacement=launch()
+    time.sleep(1.8)
+    assert replacement.poll() is None
+    assert send(cold, "tools/list", {}, 4)["result"]["tools"] == standby
+    print("PASS complete startup catalog before desktop availability and after recovery")
+    for client, metadata in [(attached, {}), (cold, {}), (offline, modern)]:
+        recovered=invoke(client, metadata, "fdshell_connections", {}, 102)
+        assert recovered["structuredContent"]["connections"]==[]
+        current=invoke(client, metadata, "fdshell_status", {}, 103)["structuredContent"]
+        assert current["session"] and current["session"]!=previous and current["application"]=="Codex"
+        client.stdin.close()
+        assert client.wait(timeout=5)==0
+    print("PASS cold start, desktop crash, explicit rediscovery, fresh sessions, no replay")
 
-def main(exe, profile):
+
+def main(exe, profile, bridge=None):
     children = []
-    env = dict(os.environ, LOCALAPPDATA=str(profile))
+    # Keep the automatic update check local, even on hosts with NO_PROXY set.
+    env = dict(os.environ, LOCALAPPDATA=str(profile), NO_PROXY="",
+               HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9")
     info = subprocess.STARTUPINFO()
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = 0
 
-    def launch(*args):
+    env.pop("FDSHELL_PAIRED_CONFIG", None)
+
+    def launch(*args, invalid_pair=False):
+        child_env = dict(env, FDSHELL_PAIRED_CONFIG="CANARY!invalid") if invalid_pair else env
         child = subprocess.Popen(
-            [exe, *args], cwd=profile, env=env, startupinfo=info,
+            [bridge if bridge and args == ("--mcp",) else exe, *args], cwd=profile, env=child_env, startupinfo=info,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         children.append(child)
@@ -358,6 +488,15 @@ def main(exe, profile):
         gui = launch()
         time.sleep(1.5)
         hwnd = activation(gui, launch)
+        rejected = launch("--mcp", invalid_pair=True)
+        start = dict(protocolVersion="2025-11-25", clientInfo=dict(name="codex", version="1"), capabilities={})
+        assert "PAIRING_FAILED" in send(rejected, "initialize", start, 1)["result"]["instructions"]
+        send(rejected, "notifications/initialized", {})
+        denial = invoke(rejected, {}, "fdshell_connections", {}, 2)
+        assert denial["isError"] and "PAIRING_FAILED" in denial["content"][0]["text"]
+        rejected.stdin.close()
+        rejected.wait(timeout=5)
+        print("PASS invalid configuration never becomes an ordinary session")
         exercise(launch("--mcp"), launch("--mcp"), root)
         time.sleep(1.5)
         capacity(launch,gui,hwnd,root)
@@ -374,11 +513,13 @@ def main(exe, profile):
 if __name__ == "__main__":
     fixture = TemporaryDirectory()
     try:
-        main(Path(sys.argv[1]).resolve(strict=True), Path(fixture.name))
+        bridge = Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) > 2 else None
+        main(Path(sys.argv[1]).resolve(strict=True), Path(fixture.name), bridge)
     finally:
         # capacity() deliberately kills the isolated desktop. Windows can
         # keep its background helper mapped briefly after the parent exits.
-        deadline = time.monotonic() + 5
+        # Allow for the update helper's 12-second request deadline and exit.
+        deadline = time.monotonic() + 15
         while True:
             try:
                 fixture.cleanup()

@@ -26,6 +26,23 @@ MaxAuthTries 3
 LoginGraceTime 20
 Subsystem sftp /usr/lib/ssh/sftp-server
 """
+FAKE_ENGINE = b"""# An isolated fake Engine behind the real SSH transport. No socket or daemon.
+cat >/usr/bin/docker <<'END_ENGINE'
+#!/bin/sh
+test "$*" = "--host=unix:///var/run/docker.sock system dial-stdio" || exit 7
+IFS= read -r method || exit 1
+while IFS= read -r line; do
+    [ "${#line}" -le 1 ] && break
+done
+case "$method" in
+    'GET /version '*) result='{"ApiVersion":"1.48","MinAPIVersion":"1.41"}' ;;
+    'GET /v1.48/containers/json?all=1 '*) result='[{"Id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","Names":["/ssh-lab"],"Image":"fixture","State":"running"}]' ;;
+    *) exit 1 ;;
+esac
+printf 'HTTP/1.1 200 OK\\r\\nContent-Length: %s\\r\\nConnection: close\\r\\n\\r\\n%s' "${#result}" "$result"
+END_ENGINE
+chmod 755 /usr/bin/docker
+"""
 BOOT = b"""#!/bin/sh
 set -e
 export HOME=/root PATH=/bin:/sbin:/usr/bin:/usr/sbin
@@ -55,6 +72,7 @@ echo "last record" >> /home/fixture/check.log.1
 ln -s /home/fixture/check.log.1 /home/fixture/link.log
 chmod 0700 /home/fixture /home/fixture/.ssh
 chown -R fixture:fixture /home/fixture
+# ENGINE_SETUP
 ssh-keygen -q -t ed25519 -f /etc/ssh/ssh_host_ed25519_key -N "" -C audit
 cat /etc/ssh/ssh_host_ed25519_key.pub
 /usr/sbin/sshd -t -f /audit.conf
@@ -81,7 +99,7 @@ def packages(folder):
         yield path
 
 
-def build_image(lab, root, python_packages=None, editor_packages=None):
+def build_image(lab, root, python_packages=None, editor_packages=None, engine=False):
     folder = editor_packages or python_packages
     if folder is None:
         files = list(packages(root))
@@ -106,6 +124,10 @@ def build_image(lab, root, python_packages=None, editor_packages=None):
         network = gzip.decompress(archive.extractfile(driver).read())
     bundle = io.BytesIO()
     with tarfile.open(fileobj=bundle, mode="w") as archive:
+        if engine:
+            import ssh_vm_engine
+            ssh_vm_engine.install(lab, archive, busybox)
+        boot = boot.replace(b"# ENGINE_SETUP", ssh_vm_engine.START if engine else FAKE_ENGINE)
         for path in files:
             archive.add(path, arcname="audit-repo/x86_64/" + path.name)
         archive.add(kernel, arcname="audit-kernel.apk")

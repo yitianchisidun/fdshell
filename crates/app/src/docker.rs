@@ -4,6 +4,7 @@ use crate::{
     queue::{self, Item},
 };
 use serde::Serialize;
+pub(crate) mod transport;
 use zeroize::Zeroizing;
 // The loopback fixtures share lab-hello. Its lifecycle tests suspend that container.
 #[cfg(test)]
@@ -64,6 +65,7 @@ impl Command {
 }
 #[derive(Serialize)]
 struct Envelope<'a> {
+    relay: Option<&'a transport::Relay>,
     tools: String,
     driver: &'a str,
     address: String,
@@ -88,7 +90,7 @@ pub async fn run(p: &Profile, password: &str, r: &Command) -> Result<Vec<Item>, 
     }
     if p.driver != "docker"
         || p.validation_error().is_some()
-        || (!p.tls && !password.is_empty())
+        || (p.docker_pipe() && !password.is_empty())
         || r.payload.len()
             > if r.op.starts_with("compose") {
                 256 << 10
@@ -101,8 +103,10 @@ pub async fn run(p: &Profile, password: &str, r: &Command) -> Result<Vec<Item>, 
     if p.protect && r.write() {
         return Err("只读保护");
     }
+    let relay = transport::Relay::start(p, password)?;
     let data = Zeroizing::new(
         serde_json::to_vec(&Envelope {
+            relay: relay.as_ref(),
             tools: if r.cli() {
                 let path = if cfg!(debug_assertions) {
                     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bin")
@@ -118,9 +122,13 @@ pub async fn run(p: &Profile, password: &str, r: &Command) -> Result<Vec<Item>, 
                 String::new()
             },
             driver: "docker",
-            address: p.target(),
+            address: if relay.is_some() {
+                "ssh".into()
+            } else {
+                p.target()
+            },
             tls: p.tls,
-            password,
+            password: if relay.is_some() { "" } else { password },
             writable: !p.protect,
             request: r,
         })
@@ -146,13 +154,16 @@ pub async fn run(p: &Profile, password: &str, r: &Command) -> Result<Vec<Item>, 
         "missing" => Err("资源不存在，请刷新。"),
         "conflict" => Err("资源正在使用、重名或状态已变化。"),
         "unsupported" => Err("当前引擎版本不支持此操作。"),
+        "denied" if p.docker_ssh() => Err(transport::FAILED),
         "denied" => Err("请检查客户端证书与操作权限。"),
+        "connection" if p.docker_ssh() && !r.write() => Err(transport::FAILED),
         "tls" if !r.write() => Err(crate::adapter::TLS_FAILED),
         "connection" if p.tls && !r.write() => {
             Err("连接已中断。请检查网络或 VPN，确认服务可达后重新连接。")
         }
         "timeout" if !r.write() => Err("请求超时"),
         "size" if !r.write() => Err("结果过大，请减少读取条数。"),
+        _ if p.docker_ssh() && !r.write() => Err(transport::FAILED),
         _ => Err(err),
     }
 }

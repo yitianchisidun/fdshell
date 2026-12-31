@@ -383,10 +383,24 @@ pub(crate) fn styled_row(
     };
     let mut clipped = false;
     if bounds.width() > 0. {
+        // Connection times stay readable even when the server name is long.
+        let primary_width = if matches!(style, RowStyle::TreeLabel) && !suffix.is_empty() {
+            let width = painter
+                .layout_no_wrap(
+                    suffix.into(),
+                    egui::FontId::proportional(12.),
+                    ui.visuals().weak_text_color(),
+                )
+                .size()
+                .x;
+            (bounds.width() - width.max(20.) - gap - 2.).max(1.)
+        } else {
+            bounds.width()
+        };
         let galley = egui::WidgetText::from(label).into_galley(
             ui,
             Some(egui::TextWrapMode::Truncate),
-            bounds.width(),
+            primary_width,
             egui::TextStyle::Body,
         );
         clipped = galley.elided;

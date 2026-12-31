@@ -130,6 +130,13 @@ const TIMEOUT: &str = "操作超时，请检查网络和服务器状态。";
 fn connection_budget(p: &Profile) -> Duration {
     if p.driver == "dm" {
         crate::catalog::dm::SESSION_TIMEOUT
+    } else if p.docker_ssh() {
+        // Include remote CLI startup and the Engine version request.
+        Duration::from_secs(u64::from(p.ssh_settings().connect_timeout) + 10)
+    } else if p.driver == "ssh" {
+        // ConnectTimeout covers the handshake. Leave room for login and
+        // the local OpenSSH version check within the probe's outer budget.
+        Duration::from_secs(u64::from(p.ssh_settings().connect_timeout) + 5)
     } else if p.queue() {
         Duration::from_secs(13)
     } else {
@@ -372,6 +379,7 @@ enum Mode {
     TrustedTerminal,
     Files,
     Processes,
+    Docker,
     Approved,
 }
 
@@ -389,7 +397,7 @@ pub(crate) const HOST_CHANGED: &str =
 /// This path has no password, identity agent or remote shell.
 pub(crate) async fn inspect_host(p: &Profile) -> Result<String, &'static str> {
     let (cmd, _) = ssh_command(p, "", Mode::InspectHost).await?;
-    timeout(Duration::from_secs(12), read_probe(p, cmd, ""))
+    timeout(connection_budget(p), read_probe(p, cmd, ""))
         .await
         .map_err(|_| SSH_TEST)??
         .ok_or(SSH_TEST)
@@ -405,6 +413,13 @@ pub(crate) async fn trusted_terminal(
     #[cfg(test)]
     crate::terminal::trust::lab::askpass(&mut cmd);
     Ok((cmd, lease))
+}
+
+pub(crate) async fn engine_channel(
+    p: &Profile,
+    password: &str,
+) -> Result<(Command, Option<crate::askpass::Lease>), &'static str> {
+    ssh_command(p, password, Mode::Docker).await
 }
 
 pub(crate) async fn file_channel(
@@ -468,6 +483,9 @@ async fn ssh_command(
         return Err("请检查 SSH 用户名与主机。");
     }
     let inspect = matches!(mode, Mode::InspectHost | Mode::Enroll(_));
+    if (inspect || p.ssh_key_only()) && !password.is_empty() {
+        return Err(SSH_TEST);
+    }
     let probe = matches!(mode, Mode::Probe | Mode::Confirm) || inspect;
     let confirm = matches!(
         mode,
@@ -488,9 +506,6 @@ async fn ssh_command(
         command
             .arg("-o")
             .arg(format!("HostKeyAlgorithms={algorithm}"));
-        if !password.is_empty() {
-            return Err(SSH_TEST);
-        }
         // Enrollment always runs in a fresh private temporary directory.
         command.args([
             "-o",
@@ -506,14 +521,13 @@ async fn ssh_command(
         ssh_vm::secure(&mut command, p)?;
         crate::terminal::trust::lab::isolate(&mut command, p)?;
     }
+    let settings = p.ssh_settings();
+    let manual_host = matches!(mode, Mode::Sftp | Mode::Console) && password.is_empty();
     command.creation_flags(0x10).args([
         "-F",
         "NUL",
         "-o",
-        if matches!(mode, Mode::Enroll(_))
-            || (p.ssh_pin.is_none()
-                && (confirm || (matches!(mode, Mode::Sftp | Mode::Console) && password.is_empty())))
-        {
+        if matches!(mode, Mode::Enroll(_)) || (p.ssh_pin.is_none() && (confirm || manual_host)) {
             "StrictHostKeyChecking=ask"
         } else {
             "StrictHostKeyChecking=yes"
@@ -523,7 +537,13 @@ async fn ssh_command(
         "-o",
         "ForwardAgent=no",
         "-o",
-        "ConnectTimeout=10",
+        &format!("ConnectTimeout={}", settings.connect_timeout),
+        "-o",
+        &format!("ServerAliveInterval={}", settings.keepalive),
+        "-o",
+        "ServerAliveCountMax=6",
+        "-o",
+        "TCPKeepAlive=yes",
     ]);
     let mut lease = None;
     if !password.is_empty() {
@@ -570,7 +590,11 @@ async fn ssh_command(
     } else {
         p.host.clone()
     };
-    let embedded = pty || matches!(mode, Mode::Files | Mode::Processes | Mode::Approved);
+    let embedded = pty
+        || matches!(
+            mode,
+            Mode::Files | Mode::Processes | Mode::Approved | Mode::Docker
+        );
     if embedded {
         command
             .creation_flags(0x0800_0000)
@@ -592,12 +616,6 @@ async fn ssh_command(
                 "PermitLocalCommand=no",
                 "-o",
                 "ProxyCommand=none",
-                "-o",
-                "ServerAliveInterval=15",
-                "-o",
-                "ServerAliveCountMax=6",
-                "-o",
-                "TCPKeepAlive=yes",
             ]);
     }
     if probe {
@@ -624,15 +642,52 @@ async fn ssh_command(
         command.arg("-s");
     }
     if inspect {
-        command.args(["-o", "PubkeyAuthentication=no", "-o", "IdentityAgent=none"]);
+        command.args([
+            "-o",
+            "PubkeyAuthentication=no",
+            "-o",
+            "IdentityAgent=none",
+            "-o",
+            "IdentityFile=none",
+        ]);
+    } else {
+        match &settings.auth {
+            crate::model::SshAuth::Auto => {}
+            crate::model::SshAuth::Agent => {
+                // Use Windows OpenSSH's default service, never inherited
+                // agent sockets or the user's default identity files.
+                command.env_remove("SSH_AUTH_SOCK").args([
+                    "-o",
+                    "IdentityFile=none",
+                    "-o",
+                    "IdentitiesOnly=no",
+                ]);
+            }
+            crate::model::SshAuth::IdentityFile(path) => {
+                if !tokio::fs::metadata(path).await.is_ok_and(|m| m.is_file()) {
+                    return Err("SSH 私钥文件不可用，请重新选择。");
+                }
+                // A missing -i argument can leave the default identity list
+                // active. Use an explicit IdentityFile, with expansion tokens
+                // and quote characters rejected by profile validation.
+                command.args([
+                    "-o",
+                    "IdentitiesOnly=yes",
+                    "-o",
+                    "IdentityAgent=none",
+                    "-o",
+                    &format!(r#"IdentityFile="{}""#, path.replace('\\', "/")),
+                ]);
+            }
+        }
     }
-    if (probe || embedded) && password.is_empty() {
+    if (probe || embedded || p.ssh_key_only()) && password.is_empty() {
         command
             .env_remove("SSH_ASKPASS")
             .env("SSH_ASKPASS_REQUIRE", "never")
             .args([
                 "-o",
-                if confirm {
+                if confirm || manual_host {
                     "BatchMode=no"
                 } else {
                     "BatchMode=yes"
@@ -662,6 +717,9 @@ async fn ssh_command(
     } else if mode == Mode::Approved {
         // The approved program is written on stdin, never interpolated into local arguments.
         command.arg("sh -s");
+    } else if mode == Mode::Docker {
+        // Fixed remote endpoint, unaffected by DOCKER_HOST and the default context.
+        command.arg("docker --host=unix:///var/run/docker.sock system dial-stdio");
     } else if mode == Mode::Processes {
         // Single-quoted literal only, never interpolate a name, PID or profile.
         let source = include_str!("files/processes.py");
@@ -845,6 +903,8 @@ pub(crate) async fn server_time(link: &mut crate::catalog::Link) -> Result<Strin
     .map_err(|_| SQL_TEST)
 }
 
+#[cfg(test)]
+mod ssh_settings;
 #[cfg(test)]
 mod tests {
     use super::*;

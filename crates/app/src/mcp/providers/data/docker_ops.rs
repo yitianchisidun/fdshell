@@ -591,18 +591,122 @@ mod tests {
         check
     }
 
-    #[tokio::test]
-    #[ignore = "requires the disposable mTLS Engine stub on loopback"]
-    async fn docker_mtls_stub() -> Result<(), Box<dyn std::error::Error>> {
+    fn stub_profile() -> Result<Profile, Box<dyn std::error::Error>> {
         let mut p = Profile::new("docker");
+        p.id = 39;
         p.name = "test".into();
         p.host = "127.0.0.1".into();
         p.port = std::env::var("FDSHELL_STUB_PORT")?.parse()?;
+        p.tls = true;
         p.mcp_access = true;
         p.protect = false;
         let secret =
             zeroize::Zeroizing::new(std::fs::read_to_string(std::env::var("FDSHELL_STUB_PEM")?)?);
         p.set_password(&secret)?;
+        Ok(p)
+    }
+
+    #[tokio::test]
+    #[ignore = "disposable loopback mTLS stub with interleaved matching and unrelated images"]
+    async fn docker_mtls_rpc() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::mcp::{consent::Scope, providers::sql_lab::Client};
+        let p = stub_profile()?;
+        let mut client = Client::open()?;
+        client.access.refresh(std::slice::from_ref(&p), |_| None);
+        let handle = &client.discover().await?[0]["connectionId"];
+        let args = |cmd: Value| json!({"connectionId":handle,"command":cmd});
+        let list = "fdshell_docker_list";
+        let mut grant = Some(vec![Scope::DockerRead, Scope::DockerManage]);
+        for resource in ["containers", "apps", "networks", "volumes"] {
+            let text = client
+                .call(list, args(json!({"resource":resource})), grant.take(), true)
+                .await?;
+            let rows: Vec<crate::queue::Item> = serde_json::from_str(&text)?;
+            assert!(!rows.is_empty() && !text.contains("PRIVATE"));
+            if resource == "apps" {
+                let attrs: Value = serde_json::from_str(&crate::docker::decode(&rows[0]))?;
+                assert_eq!(attrs["project"], "workbench");
+                assert_eq!(attrs["service"], "worker");
+                assert!(!attrs.to_string().contains("PRIVATE"));
+            }
+        }
+        let id = "c".repeat(64);
+        for needle in [id.as_str(), "lab/probe"] {
+            let cmd = args(json!({"resource":"containers","filterText":needle}));
+            let page: Value = serde_json::from_str(&client.call(list, cmd, None, true).await?)?;
+            assert_eq!(page["rows"][0]["Key"], id);
+            assert!(page["nextOffset"].is_null());
+        }
+        let mut cmd = args(json!({"resource":"images","filterText":"-match-"}));
+        let mut names = Vec::new();
+        let mut pages = 0;
+        loop {
+            let text = client.call(list, cmd.clone(), None, true).await?;
+            let page: Value = serde_json::from_str(&text)?;
+            let rows = page["rows"].as_array().ok_or("rows")?;
+            assert!(!rows.is_empty() && text.len() < 5800);
+            for row in rows {
+                names.push(row["Name"].as_str().ok_or("name")?.to_owned());
+            }
+            pages += 1;
+            let Some(next) = page["nextOffset"].as_str() else {
+                break;
+            };
+            assert_eq!(next.parse::<usize>()?, names.len());
+            assert!(names.len() < 60);
+            cmd["command"]["offset"] = json!(next);
+        }
+        assert!(pages > 1);
+        assert_eq!(
+            names,
+            (0..60)
+                .map(|i| format!("repo/{i:03}-match-image:latest"))
+                .collect::<Vec<_>>()
+        );
+        for (tool, mut cmd) in [
+            (
+                "fdshell_docker_create",
+                json!({"action":"network","name":"lab"}),
+            ),
+            (
+                "fdshell_docker_create",
+                json!({"action":"volume","name":"lab"}),
+            ),
+            ("fdshell_docker_rename", json!({"id":id,"name":"lab"})),
+        ] {
+            cmd["confirmName"] = json!("lab");
+            let confirm = args(cmd.clone());
+            let denied = client.call(tool, confirm.clone(), None, false).await?;
+            assert!(denied.starts_with("PREVIEW_REQUIRED:"));
+            cmd["confirmName"] = json!("");
+            let preview: Value =
+                serde_json::from_str(&client.call(tool, args(cmd), None, true).await?)?;
+            assert_eq!(preview["applied"], false);
+            let mut changed = confirm.clone();
+            if tool == "fdshell_docker_rename" {
+                changed["command"]["id"] = json!("b".repeat(64));
+            } else {
+                changed["command"]["name"] = json!("different");
+                changed["command"]["confirmName"] = json!("different");
+            }
+            let denied = client.call(tool, changed, None, false).await?;
+            assert!(denied.starts_with("PREVIEW_REQUIRED:"));
+            let result: Value =
+                serde_json::from_str(&client.call(tool, confirm.clone(), None, true).await?)?;
+            assert_eq!(result["applied"], true);
+            assert_eq!(result["name"], "lab");
+            let denied = client.call(tool, confirm, None, false).await?;
+            assert!(denied.starts_with("PREVIEW_REQUIRED:"));
+        }
+        client.audited("fdshell_docker_create(…)", p.id, true, "执行完成")?;
+        client.audited("fdshell_docker_rename(…)", p.id, true, "执行完成")?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the disposable mTLS Engine stub on loopback"]
+    async fn docker_mtls_stub() -> Result<(), Box<dyn std::error::Error>> {
+        let p = stub_profile()?;
         let id = "c".repeat(64);
         for (kind, args, find) in [
             (

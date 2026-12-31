@@ -273,7 +273,7 @@ pub(crate) async fn inspect(p: Profile) -> Result<Review> {
         .spawn()
         .map_err(|_| RETRY)?;
     let mut lines = BufReader::new(rx.take(16 * 1024)).lines();
-    timeout(Duration::from_secs(13), async {
+    timeout(connection_budget(&p), async {
         let mut found = None;
         while let Some(line) = lines.next_line().await.map_err(|_| RETRY)? {
             if let Some(hash) = fingerprint(&line)
@@ -349,7 +349,7 @@ pub(crate) async fn enroll(p: Profile, review: Review, proof: String) -> Result<
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| FAILED)?;
-    timeout(Duration::from_secs(14), process.wait())
+    timeout(connection_budget(&p), process.wait())
         .await
         .map_err(|_| FAILED)?
         .map_err(|_| FAILED)?;

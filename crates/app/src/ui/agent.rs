@@ -68,7 +68,9 @@ fn permission(ui: &mut Ui, target: &Profile, grant: &Live) -> Option<&'static st
     let (level, command) = if grant.blocked {
         (l("已阻止"), "恢复申请")
     } else {
-        let level = if grant.scopes.iter().all(|s| s.read()) {
+        let level = if grant.once {
+            l("仅这一次")
+        } else if grant.scopes.iter().all(|s| s.read()) {
             l("只读")
         } else {
             l("所有权限")
@@ -96,7 +98,10 @@ fn permission(ui: &mut Ui, target: &Profile, grant: &Live) -> Option<&'static st
                 },
             );
         }
-        if !grant.blocked {
+        if grant.once {
+            ui.caption(l("正在读取"));
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        } else if !grant.blocked {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
             let n = grant.left.as_secs();
             ui.caption(l("剩余"));
@@ -174,6 +179,43 @@ pub(super) fn sessions(
     profiles: &[Profile],
     journal: Option<&Journal>,
 ) {
+    let mut events = VecDeque::new();
+    let pairs = hub.access.pairings().list();
+    let paired = !pairs.is_empty();
+    if paired {
+        ui.strong(l("配对授权"));
+        ui.caption(l("即使客户端离线，撤销也会对使用此配置的所有会话生效。"));
+        for saved in pairs {
+            let grant = &saved.grant;
+            let Some(target) = profiles.iter().find(|p| p.id == grant.target) else {
+                continue;
+            };
+            ui.push_id(("paired", grant.id), |ui| {
+                ui.caption(format!(
+                    "{} · {} {}",
+                    saved.owner.split(" #").next().unwrap_or("MCP"),
+                    l("配对编号"),
+                    saved.label
+                ));
+                if let Some(action) = permission(ui, target, grant)
+                    && hub.access.pairings().change(grant.id, grant.blocked)
+                {
+                    events.push_back(Entry {
+                        detail: None,
+                        client: saved.owner.clone(),
+                        target: Some(target.id),
+                        service: target.label(),
+                        action,
+                        command: None,
+                        at: SystemTime::now(),
+                        ok: true,
+                    });
+                    ui.ctx().request_repaint();
+                }
+            });
+            ui.separator();
+        }
+    }
     let mut ordered: Vec<_> = hub
         .slots
         .iter_mut()
@@ -184,11 +226,9 @@ pub(super) fn sessions(
             .cmp(&b.application)
             .then_with(|| a.client.cmp(&b.client))
     });
-    if ordered.is_empty() {
+    if ordered.is_empty() && !paired {
         ui.weak(l("当前没有在线的 MCP 客户端"));
-        return;
     }
-    let mut events = VecDeque::new();
     for slot in ordered {
         ui.push_id(egui::Id::new(&slot.client), |ui| {
             ui.spacing_mut().item_spacing = vec2(8., 4.);
@@ -212,10 +252,13 @@ pub(super) fn sessions(
                 })
                 .show(ui, |ui| {
                     let grants = session.live();
-                    if grants.is_empty() {
+                    if let Some(label) = session.label() {
+                        ui.caption(format!("{} {label}", l("配对编号")));
+                    }
+                    if grants.is_empty() && session.label().is_none() {
                         ui.caption(l("未授权"));
                     }
-                    for grant in grants {
+                    for grant in grants.into_iter().filter(|g| !g.paired) {
                         let Some(target) = profiles.iter().find(|p| p.id == grant.target) else {
                             continue;
                         };
@@ -296,6 +339,55 @@ mod tests {
     }
 
     #[test]
+    fn offline_pair_needs_no_live_client_to_revoke() -> Result<()> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let ctx = scene();
+        let mut hub = Hub::default();
+        let mut p = Profile::new("postgres");
+        p.id = 42;
+        p.name = "Lab".into();
+        p.mcp_access = true;
+        p.protect = true;
+        let pairs = hub.access.pairings().clone();
+        let s = pairs.fixture("Claude #89");
+        let mut req = Box::pin(s.authorize(&p, 1, Scope::Query, &ctx));
+        rt.block_on(async {
+            tokio::select!{ biased; _=&mut req=>panic!("missing prompt"), _=tokio::task::yield_now()=>{} }
+        });
+        assert!(s.remember_read(&s.pending().ok_or("prompt")?, 15));
+        rt.block_on(req)?;
+        drop(s);
+        let profiles = [p];
+        let dir = std::env::temp_dir().join(format!("fdshell-offline-{}", std::process::id()));
+        std::fs::create_dir(&dir)?;
+        let db = Journal::open(dir.join("audit.db"), ctx.clone()).ok_or("journal")?;
+        let mut draw = |ui: &mut Ui| sessions(ui, &mut hub, &profiles, Some(&db));
+        click(&ctx, l("撤销授权"), &mut draw)?;
+        assert!(pairs.list().first().is_some_and(|p| p.grant.blocked));
+        click(&ctx, l("恢复申请"), &mut draw)?;
+        assert!(!pairs.has_entries() && !hub.paused);
+        let (rows, total) = db
+            .page(None, "", None, String::new())
+            .recv_timeout(Duration::from_secs(5))?
+            .ok_or("page")?;
+        assert_eq!(total, 2);
+        assert!(
+            rows.iter()
+                .all(|(_, r)| r.target == Some(42) && r.client == "Claude #89")
+        );
+        drop(db);
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn same_app_sessions_keep_their_actions_and_audit_separate() -> Result<()> {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -348,12 +440,24 @@ mod tests {
             ("wide", egui::Theme::Light, 1580., 1.),
             ("compact", egui::Theme::Dark, 360., 1.5),
             ("medium", egui::Theme::Light, 550., 1.25),
+            ("offline", egui::Theme::Light, 510., 1.25),
         ] {
             let ctx = scene();
             ctx.set_theme(theme_id);
             theme::glass::set_enabled(&ctx, true);
             let mut hub = Hub::default();
             let (profiles, _, _) = populate(&rt, &ctx, &mut hub)?;
+            if name == "offline" {
+                hub = Hub::default();
+                let session = hub.access.pairings().fixture("WorkBuddy #12");
+                let mut req = Box::pin(session.authorize(&profiles[0], 1, Scope::Query, &ctx));
+                rt.block_on(async {
+                    tokio::select!{ biased; _=&mut req=>panic!("missing prompt"), _=tokio::task::yield_now()=>{} }
+                });
+                assert!(session.remember_read(&session.pending().ok_or("no prompt")?, 15));
+                rt.block_on(req)?;
+                assert!(hub.access.pairings().has_entries());
+            }
             let mut cap = Capture::new(&rt, &ctx)?;
             let path = root.join(format!("online-{name}.png"));
             for i in 0..4 {

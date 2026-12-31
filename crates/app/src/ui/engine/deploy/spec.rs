@@ -293,8 +293,11 @@ impl Spec {
         engine: &Profile,
         forwarded: &str,
     ) -> Option<(Profile, Zeroizing<String>)> {
+        // A remote engine's loopback belongs to that host. Never attach the
+        // service password to an arbitrary listener on the desktop.
+        let remote = !engine.docker_pipe();
         if self.driver.is_empty()
-            || (engine.tls && !port(forwarded))
+            || (remote && !port(forwarded))
             || self.host.is_empty()
             || Self::new(&self.image).port != self.port
         {
@@ -303,9 +306,7 @@ impl Spec {
         let mut p = Profile::new(self.driver);
         p.host = "127.0.0.1".into();
         p.name = self.name.clone();
-        p.port = if engine.tls { forwarded } else { &self.host }
-            .parse()
-            .ok()?;
+        p.port = if remote { forwarded } else { &self.host }.parse().ok()?;
         p.user = self.user.clone();
         p.tls = false;
         if matches!(self.driver, "mysql" | "postgres") {
@@ -313,7 +314,7 @@ impl Spec {
         }
         Some((
             p,
-            if engine.tls {
+            if remote {
                 Zeroizing::default()
             } else {
                 self.secret.clone()
@@ -324,6 +325,23 @@ impl Spec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn docker_ssh_requires_explicit_forwarding_without_a_service_secret() -> Result<(), &'static str>
+    {
+        let mut engine = Profile::new("docker");
+        let mut ssh = Profile::new("ssh");
+        ssh.name = "lab".into();
+        ssh.host = "remote.test".into();
+        ssh.user = "operator".into();
+        engine.use_docker_ssh(&ssh)?;
+        let mut spec = Spec::new("postgres:18-alpine");
+        spec.secret.push_str("db-secret");
+        assert!(spec.connection(&engine, "").is_none());
+        let (db, secret) = spec.connection(&engine, "25432").ok_or("forward")?;
+        assert_eq!(db.port, 25432);
+        assert!(secret.is_empty());
+        Ok(())
+    }
     #[test]
     fn templates_are_scoped_and_secrets_not_in_preview() -> Result<(), &'static str> {
         let mut s = Spec::new("postgres:18-alpine");

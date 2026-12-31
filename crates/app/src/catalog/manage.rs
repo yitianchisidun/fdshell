@@ -3,6 +3,7 @@ use super::{Link, Result, Table, catalog_error, ident, read_error};
 use crate::Profile;
 use sqlx::AssertSqlSafe;
 use std::path::PathBuf;
+pub(crate) mod alter;
 pub(crate) mod meter;
 pub(crate) mod migrate;
 pub(crate) mod objects;

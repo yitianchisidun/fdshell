@@ -53,7 +53,7 @@ fn number(s: &str) -> Option<u64> {
 
 // COUNT is only a hint. Resume inside the same RESP batch before moving on to
 // its successor. A changed database may return duplicates, as with SCAN itself.
-fn cursor(s: &str) -> Option<(u64, usize)> {
+pub(super) fn cursor(s: &str) -> Option<(u64, usize)> {
     let (raw, skip) = s.split_once(':').unwrap_or((s, "0"));
     Some((number(raw)?, number(skip).filter(|n| *n <= 2048)? as usize))
 }
@@ -141,6 +141,7 @@ pub(super) async fn execute(
                 &mut page,
             )
             .await?;
+            filter_keys(&mut page, &a)?;
             page.to_string()
         }
         Kind::RedisRead => {
@@ -158,6 +159,41 @@ pub(super) async fn execute(
 }
 
 // Keep each response valid JSON and never use a preview as a write precondition.
+// Filter only after advancing the SCAN cursor. A page without matches
+// can still have a continuation; filtered keys are not transport losses.
+fn filter_keys(page: &mut Value, a: &Value) -> Result<(), &'static str> {
+    let text = a["filterText"].as_str();
+    let expiry = a["expiry"].as_str();
+    let max = a["maxTtl"].as_i64();
+    if text.is_none() && expiry.is_none() && max.is_none() {
+        return Ok(());
+    }
+    let rows = page["rows"].as_array_mut().ok_or(FAILED)?;
+    let scanned = rows.len();
+    rows.retain(|r| {
+        let ttl = r["ttl"].as_i64();
+        text.is_none_or(|q| r["key"].as_str().is_some_and(|k| k.contains(q)))
+            && match expiry {
+                Some("persistent") => ttl == Some(-1),
+                Some("expiring") => ttl.is_some_and(|v| v >= 0),
+                _ => ttl != Some(-2),
+            }
+            && max.is_none_or(|limit| ttl.is_some_and(|v| (0..=limit).contains(&v)))
+    });
+    let filtered = scanned - rows.len();
+    page["filtered"] = json!(filtered);
+    Ok(())
+}
+#[test]
+fn filter_never_discards_a_continuation() -> Result<(), &'static str> {
+    let mut p = json!({"next":"12:4","rows":[{"key":"k","ttl":-1},{"key":"k2","ttl":0},{"key":"k3","ttl":25},{"key":"k4","ttl":-2}]});
+    filter_keys(&mut p, &json!({"filterText":"k","maxTtl":10}))?;
+    assert_eq!(p["rows"], json!([{"key":"k2","ttl":0}]));
+    filter_keys(&mut p, &json!({"expiry":"persistent"}))?;
+    assert_eq!(p["rows"], json!([]));
+    assert_eq!(p["next"], "12:4");
+    Ok(())
+}
 fn rows(page: &mut Value, entries: impl IntoIterator<Item = Value>) -> usize {
     let mut left = BUDGET;
     let mut out = Vec::new();

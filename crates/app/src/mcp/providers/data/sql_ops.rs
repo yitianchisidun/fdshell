@@ -2,8 +2,11 @@
 use super::*;
 use catalog::{
     Link, Table,
-    manage::{self, Action, Plan, schema, transfer},
+    manage::{self, Action, Plan, alter, schema, transfer},
 };
+mod ddl;
+pub(in crate::mcp) use ddl::ddl_parameters;
+pub(super) use ddl::{manage_schema, valid_manage};
 
 type R<T> = Result<T, &'static str>;
 const LARGE: &str = "RESULT_TOO_LARGE: narrow the search or request fewer properties.";
@@ -261,12 +264,23 @@ pub(super) async fn catalogue(p: &mut Profile, secret: &str, line: &str) -> R<St
                 ReadLease::release_sql(p, link);
                 return chunk(vec![json!({"sql":part})], page, more);
             }
-            "objects" => schema::metadata(&mut link, &target)
-                .await
-                .map_err(metadata_error)?
-                .into_iter()
-                .map(|(kind, name, detail)| json!([kind, name, detail]))
-                .collect(),
+            "objects" => {
+                let mut rows = schema::metadata(&mut link, &target)
+                    .await
+                    .map_err(metadata_error)?;
+                let checks = alter::checks(&mut link, &target)
+                    .await
+                    .map_err(metadata_error)?;
+                rows.extend(
+                    checks
+                        .into_iter()
+                        .map(|(name, detail)| ("4".into(), name, detail)),
+                );
+                rows.sort();
+                rows.into_iter()
+                    .map(|(kind, name, detail)| json!([kind, name, detail]))
+                    .collect()
+            }
             _ => return Err(INVALID),
         };
         let more = rows.len() > page * 10;
@@ -322,16 +336,7 @@ pub(super) async fn manage(p: &mut Profile, secret: &str, line: &str) -> R<Strin
     let target = if namespace { s } else { t };
     if p.mcp_protected()
         || (!confirm.is_empty() && confirm != target)
-        || (namespace && (p.driver != "postgres" || !t.is_empty()))
-        || matches!(
-            action,
-            "renameColumn" | "renameTable" | "renameSchema" | "copyTable"
-        ) == new.is_empty()
-        || matches!(
-            action,
-            "renameColumn" | "dropColumn" | "addUnique" | "addPrimary"
-        ) == field.is_empty()
-        || (action == "createTable") == raw.is_empty()
+        || (namespace && p.driver != "postgres")
     {
         return Err(INVALID);
     }
@@ -341,6 +346,18 @@ pub(super) async fn manage(p: &mut Profile, secret: &str, line: &str) -> R<Strin
     check(p, s, target)?;
     if !new.is_empty() {
         check(p, s, new)?
+    }
+    if let Some(change) = ddl::change(&a)? {
+        let table = exact(&mut link, p, s, t).await?;
+        let statement = alter::prepare(&mut link, p, &table, change)
+            .await
+            .map_err(ddl::diagnostic)?;
+        verify_ddl(statement.sql())?;
+        if confirm.is_empty() {
+            return Ok(statement.sql().into());
+        }
+        statement.run(&mut link).await.map_err(ddl::diagnostic)?;
+        return Ok("APPLIED 1".into());
     }
     let plan = match action {
         "createSchema" | "renameSchema" => {
@@ -408,12 +425,9 @@ pub(super) async fn manage(p: &mut Profile, secret: &str, line: &str) -> R<Strin
         }
     };
     let sql = plan.statement(p).map_err(|_| INVALID)?;
+    verify_ddl(&sql)?;
     if confirm.is_empty() {
-        return if sql.len() > 5800 {
-            Err(LARGE)
-        } else {
-            Ok(sql)
-        };
+        return Ok(sql);
     }
     manage::run(&mut link, p, &plan).await.map_err(|e| {
         if e == manage::UNKNOWN {
@@ -423,6 +437,18 @@ pub(super) async fn manage(p: &mut Profile, secret: &str, line: &str) -> R<Strin
         }
     })?;
     Ok("APPLIED 1".into())
+}
+
+fn verify_ddl(sql: &str) -> R<()> {
+    if sql.len() >= 5800 {
+        return Err(LARGE);
+    }
+    // A hidden character in a returned identifier or literal must not
+    // disappear in the visible preview while remaining in the statement.
+    if crate::mcp::providers::filtered(sql, "", "") != sql {
+        return Err(INVALID);
+    }
+    crate::mcp::operation::verify_ddl(sql)
 }
 
 pub(super) async fn insert(p: &mut Profile, secret: &str, line: &str) -> R<String> {

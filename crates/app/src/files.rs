@@ -15,6 +15,7 @@ pub(crate) mod processes;
 pub(crate) mod receive;
 pub(crate) mod send;
 mod snapshot;
+mod staging;
 pub(crate) mod text;
 use crate::{Profile, adapter};
 pub(crate) mod directory;
@@ -101,6 +102,7 @@ struct Channel {
     rounds: u32,
     #[cfg(test)]
     sent: bool,
+    agent: bool,
     posix_rename: bool,
     copy_data: bool,
     check_file: bool,
@@ -260,6 +262,7 @@ impl Channel {
             rounds: 0,
             #[cfg(test)]
             sent: false,
+            agent: false,
             posix_rename: false,
             copy_data: false,
             check_file: false,

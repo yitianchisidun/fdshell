@@ -5,6 +5,37 @@ use tokio::{runtime::Runtime, sync::oneshot, task::JoinHandle};
 
 type Reply<T> = Result<T, &'static str>;
 
+/// Record the first usable response on the worker, excluding any delay before
+/// the next UI frame. Each attempt has its own clock, including reconnections.
+#[derive(Clone)]
+pub(crate) struct Opening {
+    start: std::time::Instant,
+    elapsed: std::sync::Arc<std::sync::OnceLock<Option<u128>>>,
+}
+
+impl Opening {
+    pub(crate) fn start() -> Self {
+        Self {
+            start: std::time::Instant::now(),
+            elapsed: Default::default(),
+        }
+    }
+
+    pub(crate) fn finish(&self, success: bool) {
+        let _ = self
+            .elapsed
+            .set(success.then(|| self.start.elapsed().as_millis()));
+    }
+
+    pub(crate) fn ms(&self) -> Option<u128> {
+        self.elapsed.get().copied().flatten()
+    }
+
+    pub(crate) fn finished(&self) -> bool {
+        self.elapsed.get().is_some()
+    }
+}
+
 pub(crate) struct Task<T> {
     task: JoinHandle<()>,
     reply: oneshot::Receiver<Reply<T>>,

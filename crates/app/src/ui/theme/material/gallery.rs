@@ -592,6 +592,33 @@ fn document_bar_capture() -> Result<(), Box<dyn std::error::Error>> {
 #[ignore = "Native document list sizing and search at desktop scale"]
 fn document_list_capture() -> Result<(), Box<dyn std::error::Error>> {
     use crate::ui::{Desktop, Profile, tabs::Tab};
+    // The glass output hook moves complete text runs into the GPU ink
+    // plane. Inspect layout before that hook, and verify ink after rendering.
+    type LayoutRow = (String, Rect, Rect);
+    #[derive(Default, Clone)]
+    struct Rows(std::sync::Arc<std::sync::Mutex<Vec<LayoutRow>>>);
+    impl egui::Plugin for Rows {
+        fn debug_name(&self) -> &'static str {
+            "tab-list-layout-check"
+        }
+        fn output_hook(&mut self, out: &mut egui::FullOutput) {
+            let Ok(mut rows) = self.0.lock() else { return };
+            rows.clear();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.pos.y > 78.
+                    && t.galley.text().contains(" · ")
+                    && s.clip_rect.contains(t.pos + t.galley.size() * 0.5)
+                {
+                    rows.push((
+                        t.galley.text().to_owned(),
+                        Rect::from_min_size(t.pos, t.galley.size()),
+                        s.clip_rect,
+                    ));
+                }
+            }
+        }
+    }
     let root = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
     std::fs::create_dir_all(&root)?;
     let rt = tokio::runtime::Runtime::new()?;
@@ -605,6 +632,8 @@ fn document_list_capture() -> Result<(), Box<dyn std::error::Error>> {
             egui::Theme::Light
         });
         theme::glass::set_enabled(&ctx, true);
+        let rows = Rows::default();
+        ctx.add_plugin(rows.clone());
         let mut cap = Capture::new(&rt, &ctx)?;
         let mut desktop = Desktop::from_book(
             tokio::runtime::Builder::new_current_thread().build()?,
@@ -690,26 +719,30 @@ fn document_list_capture() -> Result<(), Box<dyn std::error::Error>> {
             let path = root.join(format!("choices-{name}-{frame}.png"));
             cap.push(&ctx, &out, take.then_some(path.as_path()))?;
             if take {
-                let labels = out
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t)
-                            if t.pos.y > 78.
-                                && t.galley.text().contains(" · ")
-                                && s.clip_rect.contains(t.pos + t.galley.size() * 0.5) =>
-                        {
-                            assert!(
-                                s.clip_rect
-                                    .expand(0.5)
-                                    .contains_rect(Rect::from_min_size(t.pos, t.galley.size())),
-                                "clipped {name} {frame}"
-                            );
-                            Some(t.galley.text())
+                let layout = rows.0.lock().map_err(|_| "rows")?;
+                let pixels = image::open(&path)?.into_rgb8();
+                let mut labels = Vec::new();
+                for (label, bounds, clip) in layout.iter() {
+                    assert!(
+                        clip.expand(0.5).contains_rect(*bounds),
+                        "clipped {name} {frame}"
+                    );
+                    let scale = out.pixels_per_point;
+                    let mut lo = 255u8;
+                    let mut hi = 0u8;
+                    for y in (bounds.top() * scale) as u32..(bounds.bottom() * scale) as u32 {
+                        for x in (bounds.left() * scale) as u32..(bounds.right() * scale) as u32 {
+                            let green = pixels.get_pixel(x, y)[1];
+                            lo = lo.min(green);
+                            hi = hi.max(green);
                         }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
+                    }
+                    assert!(
+                        hi.saturating_sub(lo) > 24,
+                        "missing ink {name} {frame} {label}"
+                    );
+                    labels.push(label.as_str());
+                }
                 println!("{name} {frame}: {labels:?}");
                 assert_eq!(
                     labels.len(),

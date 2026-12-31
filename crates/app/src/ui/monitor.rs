@@ -197,93 +197,147 @@ fn disk_size(n: u64) -> String {
     quantity(n as f64).replace(".0 ", " ")
 }
 
-fn metric_row(ui: &mut Ui, values: [&str; 3], header: bool) {
-    let width = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(width, 29.), Sense::hover());
-    let paint = ui.painter();
-    if header {
-        paint.rect_filled(row, 0., super::rail_color(ui));
-    }
-    paint.hline(
-        row.x_range(),
-        row.bottom(),
-        ui.visuals().widgets.noninteractive.bg_stroke,
-    );
-    let third = (width * 0.29).clamp(46., 96.);
-    let second = (width * 0.25).clamp(38., 78.);
-    let right = row.right();
-    let edges = [row.left(), right - third - second, right - third, right];
-    for (i, text) in values.into_iter().enumerate() {
-        let cell = egui::Rect::from_x_y_ranges(edges[i]..=edges[i + 1], row.y_range())
-            .shrink2(vec2(3., 0.));
-        let font = FontId::proportional(if header { 11. } else { 12. });
-        let ink = if header {
-            ui.visuals().weak_text_color()
+const DISK_ROW_HEIGHT: f32 = 79.;
+
+fn disk_row(ui: &mut Ui, d: &crate::files::metrics::Disk, blue: Color32, ready: bool) -> bool {
+    let mut open = false;
+    ui.set_min_height(DISK_ROW_HEIGHT);
+    ui.spacing_mut().item_spacing = vec2(5., 1.);
+    ui.horizontal(|ui| {
+        let w = ui.available_width();
+        let label = egui::RichText::new(&d.mount).size(13.).color(if ready {
+            blue
         } else {
             ui.visuals().text_color()
-        };
-        let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, ink);
-        job.wrap.max_width = cell.width().max(1.);
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = paint.layout_job(job);
-        let x = if i == 0 {
-            cell.left()
-        } else {
-            cell.right() - galley.size().x
-        };
-        let pos = egui::pos2(x, cell.center().y - galley.size().y * 0.5);
-        if galley.elided {
-            ui.interact(
-                cell,
-                ui.id().with(("metric", ui.next_auto_id(), i)),
-                Sense::hover(),
+        });
+        let width = (w - 66.).max(1.);
+        let hit = ui
+            .allocate_ui_with_layout(
+                vec2(width, 28.),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    ui.add(egui::Label::new(label).truncate().sense(if ready {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    }))
+                },
             )
-            .on_hover_text(text);
+            .inner;
+        if ready {
+            open = hit.clicked();
+            hit.on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{} · {}", l("打开目录"), d.mount));
+        } else {
+            hit.on_hover_text(&d.mount);
         }
-        paint
-            .with_clip_rect(cell.intersect(ui.clip_rect()))
-            .galley(pos, galley, ink);
+        if ui
+            .add_enabled_ui(ready, |ui| {
+                super::icon_button(ui, "folder", l("打开目录"), vec2(28., 28.))
+            })
+            .inner
+            .clicked()
+        {
+            open = true;
+        }
+        super::controls::copy_result(ui, l("复制路径"), || d.mount.clone());
+    });
+    let mut meta = d.device.clone();
+    if d.device != d.fs {
+        meta.push_str(" · ");
+        meta.push_str(&d.fs);
     }
+    if d.readonly {
+        meta.push_str(" · ");
+        meta.push_str(l("只读"));
+    }
+    let mut fraction = None;
+    let space = if let Some(space) = &d.space {
+        fraction = ratio(Some((space.used, space.total)));
+        format!(
+            "{} {} / {} {}    {} {}",
+            l("已用"),
+            disk_size(space.used),
+            l("容量"),
+            disk_size(space.total),
+            l("可用"),
+            disk_size(space.available)
+        )
+    } else {
+        l("容量不可用").to_owned()
+    };
+    ui.add(egui::Label::new(egui::RichText::new(&meta).size(12.).weak()).truncate())
+        .on_hover_text(meta);
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.), Sense::hover());
+    if let Some(percent) = fraction {
+        let track = line.shrink2(vec2(0., 2.));
+        ui.painter().rect_filled(
+            track,
+            2.,
+            ui.visuals().widgets.noninteractive.bg_stroke.color,
+        );
+        let mut progress = track;
+        progress.set_width(progress.width() * percent / 100.);
+        ui.painter().rect_filled(progress, 2., blue);
+    }
+    ui.add(egui::Label::new(egui::RichText::new(&space).size(12.)).truncate())
+        .on_hover_text(space);
+    open
 }
 
-fn disks(ui: &mut Ui, s: &crate::files::metrics::Sample, blue: Color32) {
+fn disks(
+    ui: &mut Ui,
+    s: &crate::files::metrics::Sample,
+    blue: Color32,
+    local_only: &mut bool,
+    ready: bool,
+) -> Option<String> {
     ui.add_space(4.);
     ui.separator();
-    ui.add_space(4.);
-    title(ui, "磁盘挂载", "SFTP · 60 s");
+    let local = s.disks.iter().take_while(|d| d.local).count();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(super::bold(l("磁盘挂载"), 14.))
+            .on_hover_text("SFTP · 60 s");
+        if local > 0 && local < s.disks.len() {
+            super::theme::choice(
+                ui,
+                local_only,
+                false,
+                format!("{} {}", l("全部"), s.disks.len()),
+            );
+            super::theme::choice(ui, local_only, true, format!("{} {}", l("磁盘"), local));
+        }
+    });
     if s.loading_details {
         super::inline_loading(ui);
-        return;
+        return None;
     }
     if s.disks.is_empty() {
         ui.caption(l("未获取磁盘容量。请检查挂载信息和 SFTP 扩展支持。"));
-        return;
+        return None;
     }
-    ui.add_space(3.);
-    for d in s.disks.iter() {
-        let used = disk_size(d.used);
-        let total = disk_size(d.total);
-        let used = match (used.split_once(' '), total.split_once(' ')) {
-            (Some((n, a)), Some((_, b))) if a == b => n,
-            _ => &used,
-        };
-        meter(
-            ui,
-            d.mount,
-            blue,
-            ratio(Some((d.used, d.total))),
-            &format!("{used} / {total}"),
-        );
-    }
-    ui.add_space(3.);
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.;
-        metric_row(ui, [l("设备"), l("挂载点"), l("可用")], true);
-        for d in s.disks.iter() {
-            metric_row(ui, [&d.device, d.mount, &disk_size(d.available)], false);
-        }
-    });
+    let rows = if !*local_only || local == 0 {
+        &s.disks[..]
+    } else {
+        &s.disks[..local]
+    };
+    let mut open = None;
+    egui::ScrollArea::vertical()
+        .id_salt(("mounts", *local_only))
+        .max_height(DISK_ROW_HEIGHT * 3. + 2. * ui.spacing().item_spacing.y)
+        .show_rows(ui, DISK_ROW_HEIGHT, rows.len(), |ui, visible| {
+            ui.set_width((ui.available_width() - 8.).max(100.));
+            for d in &rows[visible] {
+                if ui
+                    .push_id(&d.mount, |ui| disk_row(ui, d, blue, ready))
+                    .inner
+                {
+                    open = Some(d.mount.clone());
+                }
+            }
+        });
+    open
 }
 
 #[derive(Clone, Copy)]
@@ -519,6 +573,12 @@ impl Desktop {
         let Some(t) = self.terminals.get_mut(&session) else {
             return;
         };
+        let ready = t.transfer.available()
+            && !t.browser.busy()
+            && !t.editor.busy()
+            && t.editor.draft.is_none()
+            && !t.browser.editing_path;
+        let mut mount = None;
         let m = &mut t.metrics;
         m.start(&self.runtime, ui.ctx().clone(), p);
         let blue = Tone::Host.ink(ui.visuals().dark_mode);
@@ -769,8 +829,17 @@ impl Desktop {
                 });
             }
             processes::show(ui, &mut m.processes, &self.runtime, p);
-            disks(ui, s, blue);
+            mount = disks(ui, s, blue, &mut m.local_mounts, ready);
         });
+        if let Some(path) = mount {
+            t.browser.load(
+                &self.runtime,
+                ui.ctx().clone(),
+                p.clone(),
+                Default::default(),
+                path,
+            );
+        }
     }
 }
 
@@ -857,6 +926,171 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "GPU host monitor gallery, FDSHELL_GLASS_PATH"]
+    fn mount_monitor_capture() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::files::{
+            metrics::{Disk, Sample, Space},
+            processes::{Processes, Row, UNSUPPORTED},
+        };
+        let folder = std::path::PathBuf::from(std::env::var("FDSHELL_GLASS_PATH")?);
+        std::fs::create_dir_all(&folder)?;
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        let ctx = egui::Context::default();
+        crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+        crate::ui::theme::install(&ctx);
+        let mut capture = crate::ui::test_frame::Capture::new(&rt, &ctx)?;
+        let mut state = Processes::default();
+        state.rows.extend(
+            [
+                "polkitd",
+                "dbus-daemon",
+                "NetworkManager",
+                "java",
+                "milvus",
+                "systemd",
+                "sshd",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| Row {
+                pid: 14000 + i as u32,
+                start_ticks: 100,
+                name: name.to_owned(),
+                allowed: false,
+                reason: Some(UNSUPPORTED),
+                tenths: 275 / (i as u32 + 1),
+                rss: 512000,
+            }),
+        );
+        let mut sample = Sample::fixture(Instant::now(), 1)?;
+        sample.loading_details = false;
+        sample.disks = [
+            ("/", "ext4", "/dev/sdb2", true, Some((438, 344, 72))),
+            (
+                "/mnt/backups/shared/projects",
+                "xfs",
+                "/dev/mapper/test-group-v1",
+                true,
+                Some((512, 245, 267)),
+            ),
+            ("/run", "tmpfs", "tmpfs", false, Some((16, 1, 15))),
+            ("/snap/runner/12", "squashfs", "/dev/loop12", false, None),
+        ]
+        .into_iter()
+        .map(|(mount, fs, device, local, values)| Disk {
+            device: device.into(),
+            mount: mount.into(),
+            fs: fs.into(),
+            local,
+            readonly: fs == "squashfs",
+            space: values.map(|(total, used, available)| Space {
+                total: total << 30,
+                used: used << 30,
+                available: available << 30,
+            }),
+        })
+        .collect();
+        for (width, theme) in [(310, egui::Theme::Light), (385, egui::Theme::Dark)] {
+            ctx.set_theme(theme);
+            if width == 385 {
+                state.attach_fixture(&rt);
+                for row in state.rows.iter_mut().take(5) {
+                    row.allowed = true;
+                    row.reason = None;
+                }
+                for row in state.rows.iter_mut().skip(5) {
+                    row.reason = Some(crate::files::processes::PROTECTED);
+                }
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(width as f32, 675.),
+                )),
+                ..Default::default()
+            };
+            let mut local_only = false;
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 5.;
+                    ui.style_mut().override_font_id = Some(FontId::proportional(12.));
+                    processes::show(ui, &mut state, &rt, &Profile::new("ssh"));
+                    disks(
+                        ui,
+                        &sample,
+                        Tone::Host.ink(ui.visuals().dark_mode),
+                        &mut local_only,
+                        true,
+                    );
+                });
+            });
+            let file = folder.join(format!("monitor-{width}.png"));
+            capture.push(&ctx, &out, Some(&file))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mount_controls_open_only_the_requested_path_and_copy_without_navigation() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        let disk = crate::files::metrics::Disk {
+            mount: "/mnt/long mount".into(),
+            device: "/dev/sdb".into(),
+            fs: "ext4".into(),
+            local: true,
+            readonly: true,
+            space: None,
+        };
+        let frame = |events, ready| {
+            let mut open = false;
+            let mut origin = egui::Pos2::ZERO;
+            let out = ctx.run(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(330., 150.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        ui.allocate_ui(vec2(300., DISK_ROW_HEIGHT), |ui| {
+                            origin = ui.available_rect_before_wrap().min;
+                            open |= disk_row(ui, &disk, Color32::BLUE, ready);
+                        });
+                    });
+                },
+            );
+            let copy =
+                out.platform_output.commands.iter().any(
+                    |c| matches!(c, egui::OutputCommand::CopyText(text) if text == &disk.mount),
+                );
+            (open, copy, origin)
+        };
+        for (x, ready, opened, copied) in [
+            (253., true, true, false),
+            (253., false, false, false),
+            (286., true, false, true),
+            (180., true, false, false),
+        ] {
+            let (_, _, origin) = frame(vec![], ready);
+            let pos = origin + vec2(x, 14.);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos)], ready);
+            frame(vec![button(true)], ready);
+            let (open, copy, _) = frame(vec![button(false)], ready);
+            assert_eq!((open, copy), (opened, copied), "{x} {ready}");
+        }
+    }
+
+    #[test]
     fn disk_cells_and_long_values_stay_within_panel() {
         for theme in [egui::Theme::Light, egui::Theme::Dark] {
             let ctx = egui::Context::default();
@@ -876,12 +1110,15 @@ mod tests {
                             if width == 150. {
                                 assert!(ui.cursor().top() - top >= 39.);
                             }
-                            metric_row(ui, ["Device", "Mount", "Available"], true);
-                            metric_row(
-                                ui,
-                                ["/dev/mapper/long-volume-label", "/home", "1023.9 GiB"],
-                                false,
-                            );
+                            let d = crate::files::metrics::Disk {
+                                mount: format!("/home/{}", "abc".repeat(100)),
+                                device: "/dev/mapper/long-volume-label".into(),
+                                fs: "ext4".into(),
+                                local: true,
+                                readonly: true,
+                                space: None,
+                            };
+                            assert!(!disk_row(ui, &d, Color32::BLUE, true));
                             assert!(ui.min_rect().width() <= width + 1.);
                         });
                     }

@@ -35,6 +35,7 @@ impl History {
         // Only the explicit locate action may lift a conflicting filter.
         // Leave the publish draft, subscription and freeze boundary untouched.
         if clear_topic {
+            self.before_isolation = None;
             self.scope = Topic::All;
         }
         if clear_text {

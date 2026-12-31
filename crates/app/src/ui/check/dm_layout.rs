@@ -53,7 +53,7 @@ fn selected_file_focuses_store_password_only() -> Result<(), &'static str> {
     let frame = |state: &mut Check, p: &mut Profile, events| draw(&ctx, state, p, 504., 1., events);
     frame(&mut state, &mut p, vec![]);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    state.dm_picker = Some(rx);
+    state.file_picker = Some(rx);
     tx.send(Some(vec![r"C:\dm\.keystore".into()]))
         .map_err(|_| "picker")?;
     frame(&mut state, &mut p, vec![]);
@@ -74,7 +74,7 @@ fn selected_file_focuses_store_password_only() -> Result<(), &'static str> {
     assert!(!p.has_password() && p.password().is_err());
     p.set_password("login-canary")?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    state.dm_picker = Some(rx);
+    state.file_picker = Some(rx);
     tx.send(None).map_err(|_| "cancel")?;
     frame(&mut state, &mut p, vec![]);
     assert_eq!(p.dm_store_pass()?.as_str(), "store-canary");

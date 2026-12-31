@@ -276,6 +276,39 @@ impl Desktop {
         }
         self.mcp.listen(&self.runtime, ctx, db);
     }
+    fn pairing_options(ui: &mut Ui) {
+        super::theme::disclosure(l("配对客户端")).show(ui, |ui| {
+            ui.caption(l(
+                "每个客户端单独复制一份。仅保存到本机用户设置，勿分享或提交到项目。",
+            ));
+            ui.caption(l(
+                "核对配对编号后，可在限时只读审批中允许重连。复制配置不会授予权限。",
+            ));
+            let id = ui.id().with("paired-config-receipt");
+            ui.horizontal_wrapped(|ui| {
+                use crate::mcp::PairedClient;
+                for (host, title) in [
+                    (PairedClient::Codex, "复制 Codex 配对配置"),
+                    (PairedClient::WorkBuddy, "复制 WorkBuddy 配对配置"),
+                    (PairedClient::Json, "复制 JSON 配对配置"),
+                ] {
+                    if super::secondary(ui, l(title)) {
+                        let receipt =
+                            if let Some((label, config)) = crate::mcp::Hub::paired_config(host) {
+                                ui.ctx().copy_text(config);
+                                format!("{} · {} {label}", l("已复制"), l("配对编号"))
+                            } else {
+                                l("无法生成配对配置").to_owned()
+                            };
+                        ui.ctx().data_mut(|d| d.insert_temp(id, receipt));
+                    }
+                }
+            });
+            if let Some(receipt) = ui.ctx().data(|d| d.get_temp::<String>(id)) {
+                ui.caption(receipt);
+            }
+        });
+    }
     pub(super) fn mcp_controls(&mut self, ui: &mut Ui) {
         let Some(db) = self.journal.as_ref().filter(|db| !db.failed()) else {
             ui.colored_label(ui.visuals().error_fg_color, l("审计存储不可用，已禁用接入"));
@@ -327,6 +360,7 @@ impl Desktop {
                 }
             }
         });
+        Self::pairing_options(ui);
         crate::ui::theme::disclosure(l("查看配置")).show(ui, |ui| {
             if let Some(config) = crate::mcp::Hub::config(true) {
                 ui.add(egui::Label::new(egui::RichText::new(config).monospace()).wrap());
@@ -359,9 +393,7 @@ impl Desktop {
         ui.add_space(10.);
         ui.separator();
         ui.label(super::bold(l("在线客户端"), 15.));
-        ui.caption(l(
-            "按应用分组，空闲 30 分钟后断开。退出应用会结束全部会话。",
-        ));
+        ui.caption(l("有效授权期间保持连接。无授权且空闲 30 分钟后断开。"));
         super::agent::sessions(
             ui,
             &mut self.mcp,

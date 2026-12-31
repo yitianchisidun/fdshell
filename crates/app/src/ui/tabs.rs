@@ -2,6 +2,8 @@
 use super::{Category, Desktop, Profile, bold, glyph, localize as l, modal};
 use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
 
+mod local;
+
 // Equal visible insets in both the strip and the list, independent of hit target size.
 const TAB_INSET: f32 = 9.;
 const CHOICE_HEIGHT: f32 = 32.;
@@ -145,13 +147,29 @@ fn choice_row(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(l("关闭标签"));
-    let radius = super::theme::choice_radius(rect);
+    // Match other selection menus. Keep the active item's checkmark,
+    // with just one travelling highlight underneath the labels.
     let tracking = cursor != Some(false)
         && super::theme::popup_row(ui, slide, rect, &mut select, cursor.unwrap_or(false));
-    if !tracking && (cursor.is_none() || active) {
-        super::theme::surface(ui, rect, &select, Some(&close), active, radius);
-    } else if select.has_focus() {
-        super::theme::focus(ui, rect, radius);
+    // Outside the list or on its accessory the whole current row stays
+    // selected. Suppress that stationary fill while a lens crosses rows.
+    let resting = active
+        && cursor.is_none()
+        && !tracking
+        && ui
+            .input(|i| i.pointer.hover_pos())
+            .is_none_or(|p| !ui.clip_rect().contains(p) || close.rect.contains(p));
+    if resting {
+        super::theme::surface(
+            ui,
+            rect,
+            &select,
+            Some(&close),
+            true,
+            super::theme::choice_radius(rect),
+        );
+    } else if (select.has_focus() || close.has_focus()) && super::theme::keyboard_focus(ui) {
+        super::theme::focus(ui, rect, super::theme::choice_radius(rect));
     }
     let paint = ui.painter_at(rect);
     let fg = ui.visuals().text_color();
@@ -233,6 +251,7 @@ fn choice_row(
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Tab {
     Connection(u64),
+    Local(u64),
     Table(u64, u64),
     Key(u64, u64),
     Query(u64),
@@ -251,6 +270,9 @@ pub(super) enum CloseTarget {
 #[derive(Default)]
 pub(crate) struct Tabs {
     pub(super) pending: Option<CloseTarget>,
+    pub(super) active_local: Option<u64>,
+    local: std::collections::HashMap<u64, local::Session>,
+    local_serial: u64,
     group: batch::Batch,
     opened: Vec<Tab>,
     strip: Vec<Tab>,
@@ -465,7 +487,7 @@ impl Desktop {
         let owner = match tab {
             Tab::Connection(id) | Tab::Redis(id) | Tab::Table(id, _) | Tab::Key(id, _) => id,
             Tab::Query(key) => self.queries.open.get(&key)?.doc.owner,
-            Tab::Audit => return None,
+            Tab::Audit | Tab::Local(_) => return None,
         };
         self.profile(self.shell.tabs.owner(owner))
     }
@@ -485,6 +507,9 @@ impl Desktop {
     fn selected_tab(&self) -> Option<Tab> {
         if self.shell.audit {
             return Some(Tab::Audit);
+        }
+        if let Some(id) = self.shell.tabs.active_local {
+            return Some(Tab::Local(id));
         }
         if let Some(id) = self.queries.active {
             return Some(Tab::Query(id));
@@ -526,7 +551,7 @@ impl Desktop {
             else {
                 return;
             };
-            if self.terminals.len() >= 8 {
+            if self.terminal_limit() {
                 self.notice = "最多同时打开 8 个内嵌终端。".into();
                 return;
             }
@@ -763,6 +788,14 @@ impl Desktop {
                 self.queries.open.get(&id).map_or("", |d| d.label.as_str()),
             ),
             Tab::Audit => ("pulse", l("连接与审计")),
+            Tab::Local(id) => (
+                "command",
+                self.shell
+                    .tabs
+                    .local
+                    .get(&id)
+                    .map_or_else(|| l("本地终端"), |s| s.terminal.paste_target.as_str()),
+            ),
             Tab::Redis(id) => (
                 "command",
                 self.consoles
@@ -1075,7 +1108,9 @@ impl Desktop {
             || self.redis_live(owner)
     }
     pub(super) fn workspace_session(&self) -> bool {
-        self.session_live(None) || self.consoles.values().any(|c| c.connected() || c.busy())
+        self.shell.tabs.local.values().any(local::Session::live)
+            || self.session_live(None)
+            || self.consoles.values().any(|c| c.connected() || c.busy())
     }
     pub(super) fn any_session(&self) -> bool {
         self.workspace_session() || self.mcp.slots.iter().any(|slot| !slot.client.is_empty())
@@ -1095,6 +1130,7 @@ impl Desktop {
             return;
         }
         let live = match t {
+            Tab::Local(id) => self.local_live(id),
             Tab::Table(id, slot) => self.databases.get(&id).is_some_and(|b| b.dirty_slot(slot)),
             Tab::Connection(id) => {
                 if self.busy_upload(id) || self.guard_key_draft(id) {
@@ -1126,6 +1162,7 @@ impl Desktop {
             CloseTarget::Group => ("关闭多个标签？", "关闭标签", None),
             CloseTarget::Window => ("断开所有连接并退出？", "断开并退出", None),
             CloseTarget::Refresh(id) => ("断开并重新连接？", "刷新连接", Some(Tab::Connection(id))),
+            CloseTarget::Tab(t @ Tab::Local(_)) => ("结束本地终端？", "关闭标签", Some(t)),
             CloseTarget::Tab(t @ Tab::Table(..)) => ("放弃表格修改？", "放弃并关闭", Some(t)),
             CloseTarget::Tab(t) => ("断开连接并关闭？", "确认断开", Some(t)),
         };
@@ -1285,6 +1322,12 @@ impl Desktop {
             b.close(n);
         }
         let next = self.shell.tabs.close(t);
+        if let Tab::Local(id) = t {
+            self.shell.tabs.local.remove(&id);
+            if self.shell.tabs.active_local == Some(id) {
+                self.shell.tabs.active_local = None;
+            }
+        }
         if let Tab::Redis(id) = t {
             self.consoles.remove(&id);
             if self.active_console == Some(id) {
@@ -1322,6 +1365,7 @@ impl Desktop {
                 self.leave_console();
                 self.shell.audit = true;
             }
+            Tab::Local(id) => self.focus_local(id),
             Tab::Query(key) => self.focus_query(key),
             Tab::Redis(id) => self.open_console(id),
             Tab::Table(id, n) => {

@@ -95,9 +95,9 @@ fn matching_messages_keep_opposite_click_targets() {
                 let area = ui.available_rect_before_wrap();
                 let metrics = feed::Metrics::new(ui);
                 let (hit, received) = h.rows[0].row(ui, false, &metrics, None);
-                assert!(hit.rect.contains_rect(received));
+                assert_eq!(hit.rect, received);
                 let (hit, sent) = h.rows[1].row(ui, true, &metrics, None);
-                assert!(hit.rect.contains_rect(sent));
+                assert_eq!(hit.rect, sent);
                 assert!(area.contains_rect(received) && area.contains_rect(sent));
                 assert!(received.bottom() <= sent.top());
                 assert!(received.left() + 20. < sent.left());
@@ -111,6 +111,72 @@ fn matching_messages_keep_opposite_click_targets() {
                 assert!(!t.galley.text().starts_with(l("发送")));
                 assert!(!t.galley.text().starts_with(l("接收")));
             }
+        }
+    }
+}
+
+#[test]
+fn message_whitespace_never_opens_inspection_or_a_context_menu() {
+    use crate::ui::ops_lab::{frame, scene};
+    use egui::{Event, PointerButton, pos2};
+    for driver in ["mqtt", "kafka", "rocketmq", "rabbitmq"] {
+        for out in [false, true] {
+            let ctx = scene();
+            let mut h = History::default();
+            h.push(
+                Message {
+                    topic: "demo".into(),
+                    body: b"hello".to_vec(),
+                    ..Default::default()
+                },
+                out,
+            );
+            h.rows[0].queue = driver != "mqtt";
+            let draw = |h: &mut History, events| {
+                frame(&ctx, events, |ui| {
+                    h.message_list(ui, 300., driver, true);
+                })
+            };
+            draw(&mut h, vec![]);
+            for x in [
+                640.,
+                if out { 28. } else { 1250. },
+                if out { 1250. } else { 28. },
+            ] {
+                let pos = pos2(x, 30.);
+                draw(&mut h, vec![Event::PointerMoved(pos)]);
+                for button in [PointerButton::Primary, PointerButton::Secondary] {
+                    for pressed in [true, false] {
+                        draw(
+                            &mut h,
+                            vec![Event::PointerButton {
+                                pos,
+                                button,
+                                pressed,
+                                modifiers: Default::default(),
+                            }],
+                        );
+                    }
+                    assert!(
+                        h.selected.is_none() && h.menu_row.is_none(),
+                        "{driver} {out} {button:?} {x}"
+                    );
+                }
+            }
+            let pos = pos2(if out { 1180. } else { 100. }, 30.);
+            draw(&mut h, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                draw(
+                    &mut h,
+                    vec![Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    }],
+                );
+            }
+            assert_eq!(h.selected, Some(1), "{driver} {out}");
         }
     }
 }
@@ -1184,6 +1250,29 @@ fn remove_local_preserves_filters_and_updates_comparison_details() {
     assert_eq!(h.seq, 4);
 }
 
+// Check the actual popup across drivers and permission states. Keep the
+// analysis actions between the copy/reuse group and local deletion.
+pub(super) fn check_message_menu(menu: &egui::FullOutput, copy: &str, reuse: bool) {
+    let mut labels = menu
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        })
+        .skip_while(|text| *text != copy);
+    assert_eq!(labels.next(), Some(copy));
+    if reuse {
+        assert_eq!(labels.next(), Some(l("填入发布区")));
+    }
+    if copy == l("复制主题") {
+        assert_eq!(labels.next(), Some(l("只看此主题")));
+    }
+    for action in ["对比字段", "查找关联记录", "删除本地记录"] {
+        assert_eq!(labels.next(), Some(l(action)));
+    }
+}
+
 #[test]
 fn row_menu_copies_exact_wire_text_or_binary_without_changing_selection()
 -> std::result::Result<(), &'static str> {
@@ -1219,7 +1308,7 @@ fn row_menu_copies_exact_wire_text_or_binary_without_changing_selection()
                 modifiers: Default::default(),
             }]
         };
-        let at = pos2(28., 30.);
+        let at = pos2(1180., 30.);
         draw(&mut h, vec![]);
         draw(&mut h, vec![Event::PointerMoved(at)]);
         for down in [true, false] {
@@ -1247,6 +1336,8 @@ fn row_menu_copies_exact_wire_text_or_binary_without_changing_selection()
             })
         };
         let delete = find(l("删除本地记录")).ok_or("local delete action")?;
+        check_message_menu(&out, l("复制主题"), false);
+        assert!(find(l("填入发布区")).is_none());
         if body.is_empty() {
             assert!(find(label).is_none());
         }
@@ -1266,6 +1357,163 @@ fn row_menu_copies_exact_wire_text_or_binary_without_changing_selection()
         assert!(h.selected.is_none());
         assert_eq!(h.rows[0].seq, if body.is_empty() { 2 } else { 1 });
     }
+    Ok(())
+}
+
+#[test]
+fn mqtt_reused_payload_preserves_exact_bytes_for_device_logs_and_control_characters() {
+    let mut draft = Composer::new_publish();
+    for (payload, format) in [
+        ("[device] running", 0),
+        ("{status: OK}", 0),
+        ("{\"id\": 12345678901234567890}\r\n", 1),
+        (" \t\n", 2),
+        ("x\x07y", 2),
+    ] {
+        draft.reuse(&Message {
+            topic: "plant/a".into(),
+            body: payload.as_bytes().to_vec(),
+            ..Default::default()
+        });
+        assert_eq!(draft.format, format);
+        assert!(
+            draft
+                .message()
+                .is_some_and(|msg| msg.body == payload.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn mqtt_isolate_topic_restores_wildcard_and_leaves_draft_and_freeze_alone()
+-> crate::ui::ops_lab::TestResult {
+    use crate::ui::ops_lab::{click, frame, scene};
+    use egui::{Event, PointerButton, pos2};
+    let ctx = scene();
+    theme::reduce_motion(&ctx, true);
+    let mut w = Workspace::with_publish_template();
+    let filter = Topic::subscription("$share/team/plant/+");
+    w.focus_topic(filter.clone());
+    w.draft.topic = "send/elsewhere".into();
+    w.draft.body = "edited".into();
+    w.interval = 15;
+    for topic in ["plant/a", "plant/b", "plant/a/other", "field/c"] {
+        w.history.push(
+            Message {
+                topic: topic.into(),
+                body: b"sample".to_vec(),
+                ..Default::default()
+            },
+            false,
+        );
+    }
+    w.history.paused = Some(w.history.seq);
+    w.history.search = "sample".into();
+    assert_eq!(w.history.counts(), [2, 0]);
+    let pos = pos2(100., 30.);
+    let mut draw = |ui: &mut Ui| {
+        w.history.message_list(ui, 240., "mqtt", false);
+    };
+    frame(&ctx, vec![], &mut draw);
+    frame(&ctx, vec![Event::PointerMoved(pos)], &mut draw);
+    for pressed in [true, false] {
+        frame(
+            &ctx,
+            vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            }],
+            &mut draw,
+        );
+    }
+    click(&ctx, l("只看此主题"), &mut draw)?;
+    assert_eq!(w.history.scope.label(), "plant/a");
+    assert_eq!(w.history.counts(), [1, 0]);
+    w.clear_topic_filter();
+    assert!(w.history.scope == filter);
+    assert_eq!(w.history.counts(), [2, 0]);
+    assert_eq!(w.history.paused, Some(4));
+    assert_eq!(w.history.search, "sample");
+    assert_eq!(w.draft.topic, "send/elsewhere");
+    assert_eq!(w.draft.body, "edited");
+    assert_eq!(w.interval, 15);
+    assert!(w.pending.is_none() && w.timer.is_none());
+    w.history.isolate_topic("plant/b".into());
+    w.focus_topic(Topic::All);
+    assert!(w.history.before_isolation.is_none());
+    Ok(())
+}
+
+#[test]
+fn mqtt_row_reuse_is_local_and_requires_consent_for_an_edited_draft()
+-> crate::ui::ops_lab::TestResult {
+    use crate::ui::ops_lab::{click, frame, scene};
+    use egui::{Event, PointerButton, pos2};
+    let ctx = scene();
+    theme::reduce_motion(&ctx, true);
+    let mut p = Profile::new("mqtt");
+    p.name = "lab".into();
+    p.host = "localhost".into();
+    p.protect = false;
+    let mut w = Workspace::with_publish_template();
+    w.history.push(
+        Message {
+            topic: "plant/a".into(),
+            body: b"a\0b".to_vec(),
+            qos: 1,
+            retain: true,
+            ..Default::default()
+        },
+        false,
+    );
+    let mut draw = |ui: &mut Ui| {
+        w.history.message_list(ui, 240., "mqtt", true);
+    };
+    let pos = pos2(100., 30.);
+    frame(&ctx, vec![], &mut draw);
+    frame(&ctx, vec![Event::PointerMoved(pos)], &mut draw);
+    for pressed in [true, false] {
+        frame(
+            &ctx,
+            vec![Event::PointerButton {
+                pos,
+                pressed,
+                button: PointerButton::Secondary,
+                modifiers: Default::default(),
+            }],
+            &mut draw,
+        );
+    }
+    let menu = frame(&ctx, vec![], &mut draw);
+    check_message_menu(&menu, l("复制主题"), true);
+    click(&ctx, l("填入发布区"), &mut draw)?;
+    assert_eq!(w.history.pending_reuse, Some(1));
+    frame(&ctx, vec![], |ui| w.resolve_reuse(ui.ctx(), &p));
+    assert_eq!(w.draft.topic, "plant/a");
+    assert_eq!(w.draft.format, 2);
+    assert_eq!(w.draft.message().ok_or("payload")?.body, b"a\0b");
+    assert!(!w.draft.retain && w.pending.is_none() && w.timer.is_none());
+    w.draft.body = "edited".into();
+    w.interval = 15;
+    for (label, body, interval) in [("取消", "edited", 15), ("替换", "YQBi", 0)] {
+        w.history.pending_reuse = Some(1);
+        click(&ctx, l(label), |ui| w.resolve_reuse(ui.ctx(), &p))?;
+        assert_eq!(w.draft.body, body);
+        assert_eq!(w.interval, interval);
+        assert!(w.history.pending_reuse.is_none() && w.pending.is_none() && w.timer.is_none());
+    }
+    w.draft = Composer::new_publish();
+    p.protect = true;
+    w.history.pending_reuse = Some(1);
+    frame(&ctx, vec![], |ui| w.resolve_reuse(ui.ctx(), &p));
+    assert!(w.history.pending_reuse.is_none() && w.draft.topic.is_empty());
+    p.protect = false;
+    w.history.pending_reuse = Some(1);
+    w.history.remove_local(1);
+    frame(&ctx, vec![], |ui| w.resolve_reuse(ui.ctx(), &p));
+    assert!(w.history.pending_reuse.is_none() && w.draft.topic.is_empty());
     Ok(())
 }
 
@@ -1386,7 +1634,7 @@ fn refused_pause_and_failed_resume_keep_prior_intent() {
     assert!(w.subs.is_empty() && w.paused.is_empty());
 }
 #[test]
-fn tall_bubble_and_lane_have_stable_click_targets_for_both_directions() {
+fn tall_bubbles_stay_stable_and_only_the_painted_area_opens_details() {
     use crate::ui::ops_lab::{frame, scene};
     use egui::{Event, Modifiers, PointerButton, pos2};
     for out in [false, true] {
@@ -1445,7 +1693,10 @@ fn tall_bubble_and_lane_have_stable_click_targets_for_both_directions() {
                     },
                 );
             }
-            assert_eq!(h.selected, Some(h.seq), "{out} {at:?}");
+            let expected = previous
+                .is_some_and(|bubble| bubble.contains(at))
+                .then_some(h.seq);
+            assert_eq!(h.selected, expected, "{out} {at:?}");
         }
     }
 }

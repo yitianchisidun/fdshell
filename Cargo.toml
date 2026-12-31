@@ -3,7 +3,7 @@ members = ["crates/app", "crates/catalog", "crates/contracts", "crates/session"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.87"
+version = "0.1.88"
 edition = "2024"
 publish = false
 
@@ -18,6 +18,7 @@ sys-locale = "0.3"
 tokio = { version = "1", default-features=false, features=["rt-multi-thread","net","time","process","sync","macros","io-util","fs"] }
 sqlx = { version = "0.9.1", default-features=false, features=["mysql","postgres","runtime-tokio","tls-native-tls"] }
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider", "websocket"] }
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 rustls-native-certs = "0.8"
 rustls = { version="0.23", default-features=false, features=["ring","std","tls12"] }
 base64 = "0.22.1"
@@ -37,7 +38,7 @@ hmac = {version="0.13", default-features=false}
 sha2 = {version="0.11", default-features=false}
 windows-dpapi = "0.2"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp"] }
-winsafe = { version="=0.0.29", default-features=false, features=["shell", "dwm"] }
+winsafe = { version="=0.0.29", default-features=false, features=["shell", "dwm", "advapi"] }
 zeroize = "1"
 vt100 = {version="=0.18.1", default-features=false}
 

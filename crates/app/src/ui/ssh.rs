@@ -59,7 +59,7 @@ fn terminal_id(session: u64) -> egui::Id {
     egui::Id::new(("ssh_terminal", session))
 }
 
-fn retry_enter(ui: &Ui, session: u64) -> bool {
+pub(super) fn retry_enter(ui: &Ui, session: u64) -> bool {
     let terminal = terminal_id(session);
     if ui.memory(|m| {
         m.top_modal_layer().is_some()
@@ -348,7 +348,7 @@ impl Desktop {
             self.notice = e.into();
             return;
         }
-        if self.terminals.len() >= 8 {
+        if self.terminal_limit() {
             self.notice = "最多同时打开 8 个内嵌终端。".into();
         } else {
             self.notice.clear();
@@ -570,6 +570,10 @@ impl Desktop {
                 continue;
             }
             t.reported = Some(status);
+            if let Some(clock) = t.opening.take() {
+                let owner = self.shell.tabs.owner(id);
+                self.shell.record_latency(owner, clock.ms());
+            }
             if status == Status::Interactive {
                 t.was_live = true;
             }
@@ -1188,11 +1192,13 @@ impl Desktop {
             && !ui.input(|i| i.pointer.any_down())
             && let Ok(parser) = t.screen.try_lock()
         {
-            load = t
-                .follow
-                .target(ui.ctx(), &parser, &p.user, &files.home, &files.path);
-        }
-        if let Some(path) = load {
+            if let Some(path) =
+                t.follow
+                    .target(ui.ctx(), &parser, &p.user, &files.home, &files.path)
+            {
+                files.follow_path(&self.runtime, ui.ctx().clone(), p.clone(), path);
+            }
+        } else if let Some(path) = load {
             files.load(
                 &self.runtime,
                 ui.ctx().clone(),
@@ -1494,7 +1500,8 @@ impl Desktop {
             return;
         }
         if !live {
-            let needs_password = status == Some(Status::Failed(crate::terminal::DENIED));
+            let needs_password =
+                !p.ssh_key_only() && status == Some(Status::Failed(crate::terminal::DENIED));
             let fingerprint = self
                 .terminals
                 .get_mut(&session)
@@ -2097,6 +2104,11 @@ fn grid_size(size: egui::Vec2, cell: egui::Vec2) -> (u16, u16) {
     )
 }
 
+pub(super) fn fit_pending(ui: &Ui, t: &Terminal, size: egui::Vec2) {
+    let (_, cell) = terminal_font(ui, t.zoom.size());
+    fit_terminal(ui, t, size, cell);
+}
+
 fn fit_terminal(ui: &Ui, t: &Terminal, size: egui::Vec2, cell: egui::Vec2) {
     // Layout probes and a minimized viewport are not remote resize events.
     if !size.is_finite()
@@ -2316,6 +2328,7 @@ pub(super) fn paint(
                 // Resolve the click before pointer() dismisses a local selection.
                 // Never interpret the end of a drag or a completion click as input.
                 if active
+                    && !t.local
                     && !choosing
                     && !zoomed
                     && hit.clicked_by(egui::PointerButton::Primary)
@@ -2367,7 +2380,11 @@ pub(super) fn paint(
                     forwarded = true;
                     continue;
                 }
-                if console::local_key(&mut t.view, event, i.modifiers, &mut copy_now) {
+                // Local shells implement their own Ctrl+L semantics.
+                let shell_clear = t.local && matches!(event, Event::Key { key: Key::L, .. });
+                if !shell_clear
+                    && console::local_key(&mut t.view, event, i.modifiers, &mut copy_now)
+                {
                     continue;
                 }
                 if let Some(packet) = terminal_input(event, t.view.application_cursor) {
@@ -2422,7 +2439,8 @@ pub(super) fn paint(
         ) || t.view.alternate
         {
             t.view.input_origin = None;
-        } else if t.view.input_origin.is_none()
+        } else if !t.local
+            && t.view.input_origin.is_none()
             && bytes.first().is_some_and(|b| *b >= 32)
             && let Ok(parser) = t.screen.try_lock()
         {
@@ -2457,7 +2475,8 @@ pub(super) fn paint(
             .is_some_and(|screen| screen.scrollback() > 0);
     let menu_open = hit.secondary_clicked() || hit.context_menu_opened();
     let editor = console::vi_screen(t.view.frozen.as_deref().unwrap_or(s));
-    let can_clear = menu_open && editor.is_none() && crate::terminal::view::can_clear(s);
+    let can_clear =
+        menu_open && !t.local && editor.is_none() && crate::terminal::view::can_clear(s);
     let numbers = editor_gutter(ui, editor, &t.view, viewport.x);
     let inset = numbers.map_or(0., |g| g.left - 12.);
     t.view.text_inset = inset;
@@ -2524,9 +2543,11 @@ pub(super) fn paint(
         }
     }
     for (line, colors) in lines.chunks_exact(cols).zip(tones.chunks_exact_mut(cols)) {
-        prompts.push(hints::color_line(line, colors));
+        prompts.push(!t.local && hints::color_line(line, colors));
     }
-    if let Some((row, col)) = cursor.filter(|&(row, _)| shell && usize::from(row) < rows) {
+    if let Some((row, col)) =
+        cursor.filter(|&(row, _)| !t.local && shell && usize::from(row) < rows)
+    {
         let files = &t.browser;
         let start = usize::from(row) * cols;
         t.hints.complete(
@@ -2669,8 +2690,8 @@ pub(super) fn paint(
                         vec2(char_width * (col - start) as f32, line_height),
                     ),
                     0.,
-                    if mark == 3 && paper && plain {
-                        ui.visuals().selection.bg_fill
+                    if mark == 3 && plain {
+                        super::theme::text_selection(ui)
                     } else {
                         console::mark_colors(mark, dark).0
                     },

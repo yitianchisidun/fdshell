@@ -119,7 +119,7 @@ impl Studio {
                         && live > 0
                     {
                         let forwarded = self.forwarded.entry(project.clone()).or_default();
-                        if p.tls {
+                        if !p.docker_pipe() {
                             ui.caption(l("已转发的本机端口"));
                             ui.add_sized(
                                 vec2(86., theme::CONTROL),
@@ -132,7 +132,7 @@ impl Studio {
                             if secondary(ui, l("新建连接")) {
                                 self.connect = Some(profile);
                             }
-                        } else if p.tls {
+                        } else if !p.docker_pipe() {
                             ui.caption(l("端口绑定在引擎主机的回环地址。"));
                         }
                     }

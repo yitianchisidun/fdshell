@@ -32,22 +32,37 @@ def measure(file, mode, scale):
         labels.append(round(span(y, 48, 78, 9)[0] / scale, 2))
     if any(abs(x-36) > 0.75 for x in centers) or any(abs(x-51) > 1.25 for x in labels):
         raise ValueError(f"misaligned {file.name} {centers} {labels}")
-    # The release notice sits on the top-right of the existing settings icon.
-    # This is a fixture, and the same region must be clear without a release.
+    # The settings row has a 12pt rail inset and an 18pt trailing inset.
+    # Scan the whole row to catch a duplicate badge at the old icon position.
     marked = file.with_name(file.name.replace("-02.png", "-41.png"))
     target = decode(marked, 1, w, h)[0]
 
     def badge(image):
-        patch = image[round(544*scale):round(562*scale), round(35*scale):round(52*scale)].astype(np.int16)
-        return np.nonzero((patch[..., 0]-patch[..., 1] > 65) & (patch[..., 0]-patch[..., 2] > 50))
+        y0 = round(543 * scale)
+        patch = image[y0:round(577 * scale)].astype(np.int16)
+        ys, xs = np.nonzero((patch[..., 0]-patch[..., 1] > 65) & (patch[..., 0]-patch[..., 2] > 50))
+        return ys + y0, xs
 
     ys, xs = badge(target)
-    if badge(pixels)[0].size or xs.size < 50 * scale * scale:
+    if badge(pixels)[0].size or xs.size < 180 * scale * scale:
         raise ValueError(f"missing or spurious update badge in {file.name}")
-    center = (round(35 + (xs.min()+xs.max()+1)/(2*scale), 2),
-              round(544 + (ys.min()+ys.max()+1)/(2*scale), 2))
-    if abs(center[0]-43) > 1 or abs(center[1]-553) > 1.25:
+    center = (round((xs.min()+xs.max()+1)/(2*scale), 2),
+              round((ys.min()+ys.max()+1)/(2*scale), 2))
+    if abs(center[0] - (w / scale - 30)) > 1 or abs(center[1] - 560) > 1.25:
         raise ValueError(f"misplaced badge in {file.name} {center}")
+    if max(abs((np.ptp(axis) + 1) / scale - 18) for axis in (xs, ys)) > 1.5:
+        raise ValueError(f"unexpected badge size in {file.name}")
+    # The fixture shows a single white '1'. Only inspect the inner disk.
+    x, y = center
+    x0, y0 = round((x-5)*scale), round((y-6)*scale)
+    digits = target[y0:round((y+6)*scale), x0:round((x+5)*scale)]
+    dy, dx = np.nonzero(digits.min(axis=2) >= 170)
+    if dx.size < 4 * scale * scale:
+        raise ValueError(f"missing update count in {file.name}")
+    cx = (x0 + (dx.min() + dx.max() + 1) / 2) / scale
+    cy = (y0 + (dy.min() + dy.max() + 1) / 2) / scale
+    if abs(cx - x) > 1.5 or abs(cy - y) > 1.5:
+        raise ValueError(f"missing or misaligned update count in {file.name}")
     return dict(frame=file.name, centers=centers, labels=labels, badge=center)
 
 

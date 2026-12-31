@@ -178,7 +178,7 @@ def run(wix, executable):
             notices = {f.name for f in (ROOT / "bin").glob("*-LICENSE.txt")}
             assert installed(name, "OfflineRuntime") == runtime.name
             assert digest(path / runtime.name) == digest(runtime)
-            assert {"dameng-LICENSE.txt", "egui-glass-LICENSE.txt", "mqtt-LICENSE.txt", "queue-LICENSE.txt", "docker-LICENSE.txt"} <= notices
+            assert {"dameng-LICENSE.txt", "egui-glass-LICENSE.txt", "mqtt-LICENSE.txt", "mcp-LICENSE.txt", "queue-LICENSE.txt", "docker-LICENSE.txt"} <= notices
             assert {f.name for f in path.glob("*-LICENSE.txt")} == notices
             for notice in notices:
                 assert digest(path / notice) == digest(ROOT / "bin" / notice)

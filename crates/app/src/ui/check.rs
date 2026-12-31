@@ -9,6 +9,7 @@ mod destination;
 pub(super) mod identity;
 #[cfg(test)]
 mod scope_tests;
+mod ssh;
 type Outcome = Result<u128, &'static str>;
 type Pending = crate::task::Task<(u128, Option<String>)>;
 #[derive(Default)]
@@ -21,7 +22,7 @@ pub(crate) struct Check {
     directory: Option<crate::task::Task<Page>>,
     pub(super) scope_page: Option<Page>,
     warm: Option<crate::catalog::dm::Warm>,
-    dm_picker: Option<crate::files::picker::Selection>,
+    file_picker: Option<crate::files::picker::Selection>,
     dm_preview: Option<Zeroizing<String>>,
     pub(super) pem: Option<crate::task::Task<Option<Zeroizing<String>>>>,
     preview: Option<Zeroizing<String>>,
@@ -57,18 +58,16 @@ impl Check {
         };
     }
     pub(super) fn invalidate_input(&mut self) {
-        let picker = self.dm_picker.take();
+        let picker = self.file_picker.take();
         let destination = std::mem::take(&mut self.destination);
         self.reset_form();
         self.destination = destination;
-        self.dm_picker = picker;
+        self.file_picker = picker;
     }
     pub(super) fn dm_tls(&mut self, ui: &mut Ui, p: &mut Profile) {
         use super::theme::Caption as _;
-        use crate::files::picker;
-        use tokio::sync::oneshot::error::TryRecvError;
         if !p.tls {
-            self.dm_picker = None;
+            self.file_picker = None;
             self.dm_preview = None;
             p.dm_keystore.clear();
             let _ = p.set_dm_store_pass("");
@@ -80,27 +79,7 @@ impl Check {
             }
             return;
         }
-        let mut selected = false;
-        if let Some(dialog) = &mut self.dm_picker {
-            match dialog.try_recv() {
-                Err(TryRecvError::Empty) => (),
-                result => {
-                    self.dm_picker = None;
-                    match result {
-                        Ok(Some(paths)) => {
-                            if let Some(path) = paths.first().and_then(|s| s.to_str()) {
-                                p.dm_keystore = path.to_owned();
-                                selected = true;
-                            } else {
-                                self.result = Some(Err(crate::model::DM_STORE_PATH));
-                            }
-                        }
-                        Ok(None) => (),
-                        Err(_) => self.result = Some(Err(picker::FAILED)),
-                    }
-                }
-            }
-        }
+        let selected = self.poll_file(&mut p.dm_keystore, crate::model::DM_STORE_PATH);
         ui.add_space(4.);
         if ui.available_width() < 396. {
             self.dm_store_file(ui, p);
@@ -129,9 +108,44 @@ impl Check {
             ui.label(l("达梦密钥库"))
                 .on_hover_text(l("证书 SAN 须匹配主机，密钥库需包含 ca。"));
         });
-        ui.add_enabled_ui(self.dm_picker.is_none(), |ui| {
+        self.file_field(ui, &mut p.dm_keystore, Pick::DmKeystore, ".keystore");
+    }
+
+    fn poll_file(&mut self, path: &mut String, invalid: &'static str) -> bool {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let Some(dialog) = &mut self.file_picker else {
+            return false;
+        };
+        let result = dialog.try_recv();
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return false;
+        }
+        self.file_picker = None;
+        match result {
+            Ok(Some(paths)) => {
+                if let Some(value) = paths.first().and_then(|s| s.to_str()) {
+                    path.clear();
+                    path.push_str(value);
+                    return true;
+                }
+                self.result = Some(Err(invalid));
+            }
+            Ok(None) => {}
+            Err(_) => self.result = Some(Err(crate::files::picker::FAILED)),
+        }
+        false
+    }
+
+    fn file_field(
+        &mut self,
+        ui: &mut Ui,
+        path: &mut String,
+        kind: crate::files::picker::Pick,
+        hint: &str,
+    ) {
+        ui.add_enabled_ui(self.file_picker.is_none(), |ui| {
             let (outer, inner, button) = field_rects(ui, true);
-            let id = ui.next_auto_id().with("dm-file");
+            let id = ui.next_auto_id().with(kind.label());
             let picker = ui.interact(button, id.with("browse"), egui::Sense::click());
             super::theme::field_face(
                 ui,
@@ -143,15 +157,12 @@ impl Check {
                     .max_rect(inner)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 |ui| {
-                    ui.add(
-                        field_editor(ui, &mut p.dm_keystore, id, inner, ".keystore")
-                            .char_limit(32767),
-                    );
+                    ui.add(field_editor(ui, path, id, inner, hint).char_limit(32767));
                 },
             );
             if super::paint_icon_button(ui, picker, "folder", l("选择文件")).clicked() {
-                match Pick::DmKeystore.open(ui.ctx().clone()) {
-                    Ok(picker) => self.dm_picker = Some(picker),
+                match kind.open(ui.ctx().clone()) {
+                    Ok(picker) => self.file_picker = Some(picker),
                     Err(e) => self.result = Some(Err(e)),
                 }
             }
@@ -165,7 +176,7 @@ impl Check {
             let _ = p.set_dm_store_pass("");
         }
         ui.horizontal(|ui| ui.label(l("密钥库密码")).on_hover_text(l("在本机保存")));
-        let enabled = p.dm_store_valid() && self.dm_picker.is_none();
+        let enabled = p.dm_store_valid() && self.file_picker.is_none();
         ui.add_enabled_ui(enabled, |ui| {
             // Never bind a secret until the user has supplied a local keystore.
             let mut pass = Zeroizing::<String>::default();
@@ -215,7 +226,7 @@ impl Check {
         self.pending.is_some() || self.pem.is_some() || self.directory.is_some()
     }
     pub(super) fn picking(&self) -> bool {
-        self.pem.is_some() || self.dm_picker.is_some()
+        self.pem.is_some() || self.file_picker.is_some()
     }
     pub(crate) fn poll(&mut self) -> Option<bool> {
         if let Some(result) = self.directory.as_mut().and_then(crate::task::Task::poll) {
@@ -442,6 +453,9 @@ impl Check {
         ));
     }
 
+    pub(crate) fn elapsed_ms(&self) -> Option<u128> {
+        self.result?.ok()
+    }
     pub(super) fn success(&self, ui: &mut Ui) {
         if let Some(Ok(ms)) = self.result {
             let label = format!("{} · {ms} ms", l("连接成功"));

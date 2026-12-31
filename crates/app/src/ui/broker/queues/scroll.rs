@@ -77,6 +77,7 @@ fn copy_identifier_from_empty_message_never_uses_the_composite_caption()
             draw(vec![])
         };
         let menu = click(pos, PointerButton::Secondary);
+        super::super::tests::check_message_menu(&menu, l(label), false);
         let pos = text(&menu, l(label)).ok_or("missing copy action")?;
         draw(vec![Event::PointerMoved(pos)]);
         let press = |pressed| {

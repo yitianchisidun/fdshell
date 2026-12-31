@@ -90,6 +90,7 @@ def main():
                                 "--bin", "fdshell-app", "--", "--ignored", "--nocapture",
                                 "mqtt::tests::local_broker", "messages::tests::local_broker",
                                 "messages::rpc_lab::isolated_mqtt_rpc",
+                                "sql_lab::local_broker_plain_rpc",
                                 "queues::lab::local_broker_pointer_roundtrip",
                                 "queues::lab::visual::local_broker_history"],
                                env=env, check=True)

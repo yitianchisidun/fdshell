@@ -15,7 +15,7 @@ const READ: &str = "无法读取目录，请检查数据库名称和权限。";
 const FAIL: &str = "读取失败，请检查权限或重新连接。";
 pub(crate) const CLOSED: &str = "重连失败，请检查网络和登录信息后刷新重试。";
 pub(crate) const TIMEOUT: &str = "请求超时，请检查连接或缩小查询范围后重试。";
-async fn alive(link: &mut Link) -> bool {
+pub(crate) async fn alive(link: &mut Link) -> bool {
     let ping = async {
         match link {
             Link::Dm(c) => c.ping().await.map_err(|_| sqlx::Error::RowNotFound),
@@ -2148,7 +2148,21 @@ pub(crate) fn loopback_profile(driver: &str) -> Result<Profile> {
     p.name = driver.into();
     p.user = user.into();
     p.port = port;
-    p.id = port.into();
+    // Disposable test servers can avoid ports reserved by Windows. Resolve
+    // the endpoint before binding the test password to it.
+    let override_name = match driver {
+        "mysql" => Some("FDSHELL_MCP_MYSQL_TEST_PORT"),
+        "postgres" => Some("FDSHELL_MCP_PG_TEST_PORT"),
+        _ => None,
+    };
+    if let Some(value) = override_name.and_then(std::env::var_os) {
+        p.port = value
+            .to_str()
+            .and_then(|s| s.parse().ok())
+            .filter(|v| *v != 0)
+            .ok_or(FAIL)?;
+    }
+    p.id = p.port.into();
     p.database = db.into();
     p.protect = false;
     p.tls = false;

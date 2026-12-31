@@ -166,13 +166,6 @@ pub(super) fn compare(
     table.skipped = skipped;
     Ok((s, table))
 }
-pub(super) fn number(s: &str) -> Option<f64> {
-    // Limit the chart to numbers whose integer part can be represented safely.
-    s.parse::<f64>()
-        .ok()
-        .filter(|v| v.abs() < (1_u64 << 53) as f64)
-}
-
 #[test]
 fn structural_paths_order_null_dupes_and_numbers() {
     let x = br#"{"id":12345678901234567890123456,"a/b":[null,1]}"#;
@@ -184,5 +177,4 @@ fn structural_paths_order_null_dupes_and_numbers() {
     assert!(diff(br#"{"a":1,"b":2}"#, br#"{"b":2,"a":1}"#, "").is_ok_and(|s| !s.contains('→')));
     assert!(diff(b"[]", b"[null]", "").is_ok_and(|s| s.contains("∅")));
     assert!(diff(b"[71]", b"[64]", "").is_ok_and(|s| s.contains("(-7)")));
-    assert!(number("12345678901234567890123456").is_none());
 }

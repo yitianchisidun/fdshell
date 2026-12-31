@@ -8,8 +8,15 @@ import sys
 ROOT = Path(__file__).resolve().parents[1] / "crates/app/src"
 # Only shared implementations can construct the corresponding native widget.
 WIDGETS = re.compile(
-    r"\b(?:ComboBox|Checkbox|CollapsingHeader|Modal|RadioButton|SelectableLabel|Slider|Button)::(?:new|from_\w+|selectable)\b"
+    r"\b(?:ComboBox|Checkbox|CollapsingHeader|Modal|RadioButton|SelectableLabel|Slider|Button)\s*::\s*(?:new|from_\w+|selectable)\b"
     r"|\b(?:ui|col|slot|child)\s*\.\s*(?:button|small_button|selectable_label|selectable_value|checkbox|radio_value|radio|toggle_value|collapsing|text_edit_singleline|text_edit_multiline)\s*\("
+)
+# Windows, dialogs and popups must follow the same theme as controls.
+SURFACES = re.compile(
+    r"\begui\s*::\s*Window\s*::\s*new\b"
+    r"|\bFrame\s*::\s*(?:window|popup|menu)\b"
+    r"|\bVisuals\s*::\s*(?:light|dark)\b"
+    r"|\.\s*(?:(?:window|menu)_corner_radius|(?:window|popup)_shadow)\s*=(?!=)"
 )
 EDITS = re.compile(r"\b(?:TextEdit::(?:singleline|multiline)|(?:crate::ui::)?theme::line_edit|DragValue::new)\s*\(")
 WRAPPED = re.compile(r"(?:entry|number|inline_number)\(\s*(?:egui::)?$|form_lines\(\s*ui,\s*(?:egui::)?$")
@@ -23,6 +30,7 @@ COMPOUND = {
 
 
 def inspect(name, source):
+    yield from SURFACES.finditer(source)
     # Business modules choose a component. Only the theme owns its material.
     yield from re.finditer(r"\b(?:glass::(?:bed|segment_face|navigation_face|segment_end)|material::thumb)\s*\(", source)
     for match in WIDGETS.finditer(source):
@@ -43,6 +51,12 @@ def inspect(name, source):
 
 
 def main():
+    for sample in ("egui::Window::new(label)", "Frame::\n popup(style)", "Visuals::dark()",
+                   "v.menu_corner_radius = radius", "v.window_shadow = shadow", "Modal :: new(id)"):
+        if not list(inspect("ui/sample.rs", sample)):
+            sys.exit(f"shared theme check missed {sample}")
+    if list(inspect("ui/sample.rs", "theme::dialog(ctx, id); theme::popup(ui); Window::new(ttl);")):
+        sys.exit("shared theme check rejected a shared component or a non-UI type")
     cases = json.loads(Path(__file__).with_name("selector_cases.json").read_text(encoding="utf-8"))
     seen = set()
     errors = []

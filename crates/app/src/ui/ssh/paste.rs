@@ -89,9 +89,17 @@ pub(super) fn show(ui: &Ui, t: &mut Terminal, id: egui::Id, live: bool, enabled:
         if let Some(e) = error.or_else(|| (!valid(&text)).then_some(INVALID)) {
             ui.colored_label(ui.visuals().error_fg_color, l(e));
         } else if !ready {
-            ui.label(l("远端未启用括号粘贴。可改为短单行或复制内容。"));
+            ui.label(l(if t.local {
+                "本地终端未启用括号粘贴。可改为短单行或复制内容。"
+            } else {
+                "远端未启用括号粘贴。可改为短单行或复制内容。"
+            }));
         } else if needs_mode {
-            ui.label(l("将按远端粘贴模式插入，请核对内容与目标。"));
+            ui.label(l(if t.local {
+                "将按本地终端粘贴模式插入，请核对内容与目标。"
+            } else {
+                "将按远端粘贴模式插入，请核对内容与目标。"
+            }));
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {

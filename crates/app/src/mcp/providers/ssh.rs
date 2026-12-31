@@ -331,6 +331,30 @@ mod tests {
         }
         let code = tool.execute(p.clone(), "exit 255").await;
         assert!(code.is_err_and(|msg| msg.starts_with("SSH_EXIT_255:")));
+        let staged=tool.execute(p.clone(),"mkdir -p mcp-filter && touch mcp-filter/first.log mcp-filter/second.log mcp-filter/other.txt").await?;
+        assert_eq!(serde_json::from_str::<Value>(&staged)?["exitCode"], 0);
+        let listing = TOOLS
+            .iter()
+            .find(|t| t.name == "fdshell_sftp_list")
+            .ok_or("list")?;
+        let mut names = Vec::new();
+        for offset in ["0", "1"] {
+            let args = json!({"path":"mcp-filter","filterText":".log","limit":"1","offset":offset});
+            let data: Value =
+                serde_json::from_str(&listing.execute(p.clone(), &args.to_string()).await?)?;
+            assert_eq!(data["rows"].as_array().ok_or("files")?.len(), 1);
+            assert_eq!(
+                data["nextOffset"],
+                if offset == "0" {
+                    json!("1")
+                } else {
+                    Value::Null
+                }
+            );
+            names.push(data["rows"][0]["name"].as_str().ok_or("file")?.to_string());
+        }
+        names.sort();
+        assert_eq!(names, ["first.log", "second.log"]);
         // Compare the actual desktop sample (including CPU and memory sorts)
         // to the read-only PID lookup before creating more than one page.
         use crate::files::processes::{self, Processes};
@@ -392,6 +416,11 @@ mod tests {
         assert_eq!(batch["sample"]["sampleLimit"], 128);
         assert_eq!(batch["sample"]["truncated"], true);
         assert!(batch["nextOffset"].is_string());
+        let hidden=procs.execute(p.clone(),&json!({"offset":"0","limit":"1","pid":pid.to_string(),"filterText":"unmatched-test-process-name"}).to_string()).await?;
+        let hidden: Value = serde_json::from_str(&hidden)?;
+        assert_eq!(hidden["rows"], json!([]));
+        assert_eq!(hidden["sample"]["sampled"], 1);
+        assert_eq!(hidden["sample"]["matched"], 0);
         let exact = procs
             .execute(
                 p.clone(),

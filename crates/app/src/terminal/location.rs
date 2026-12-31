@@ -10,6 +10,8 @@ pub(crate) struct Location {
     last: Option<(String, Instant)>,
     title: Option<(String, usize)>,
     lossy_row: Option<usize>,
+    // A ConPTY resize replays a partial old screen before the shell redraws.
+    resized: Option<Instant>,
 }
 impl Location {
     pub fn new(host: &str) -> Self {
@@ -20,8 +22,22 @@ impl Location {
             last: None,
             title: None,
             lossy_row: None,
+            resized: None,
         }
     }
+    pub(super) fn resizing(&mut self) {
+        self.resized = Some(Instant::now());
+        // A title mapped to the old screen row is not an identity for a
+        // basename on the resized screen. Keep explicit OSC 7 reports.
+        self.title = None;
+    }
+
+    fn settle(&self) -> Duration {
+        self.resized.map_or(Duration::ZERO, |at| {
+            Duration::from_millis(250).saturating_sub(at.elapsed())
+        })
+    }
+
     fn parse(&self, data: &[u8]) -> Option<String> {
         if data.len() > 2048 {
             return None;
@@ -186,6 +202,20 @@ fn prompt_line(parser: &vt100::Parser<Location>, wrapped: bool) -> Option<(Strin
         return None;
     }
     let mut line = screen.contents_between(start, 0, row, col);
+    // Readline can repaint a prompt over a soft-wrapped old one without
+    // erasing its prefix. Reject concatenated logins even after settling.
+    // Do not infer a destination by cutting away part of a remote path.
+    if let Some((head, tail)) = line.split_once(':') {
+        let prefix = head.rsplit_once(") ").map_or(head, |(_, s)| s);
+        let login = prefix.strip_prefix('[').unwrap_or(prefix);
+        if valid_login(login)
+            && tail
+                .match_indices(login)
+                .any(|(i, _)| tail[i + login.len()..].starts_with([':', ' ']))
+        {
+            return None;
+        }
+    }
     // ConPTY can move over the final blank without writing a space.
     if col > 0 && !screen.cell(row, col - 1)?.has_contents() && line.ends_with(['$', '#']) {
         line.push(' ');
@@ -266,6 +296,9 @@ impl Follow {
         user: &str,
         home: &str,
     ) -> Option<String> {
+        if !parser.callbacks().settle().is_zero() {
+            return None;
+        }
         let (line, _) = prompt_line(parser, false)?;
         let (colon, end) = crate::hints::prompt(line.as_bytes())?;
         if end + 2 != line.len() || !self.matches_login(&line[..colon], user) {
@@ -309,6 +342,11 @@ impl Follow {
         let location = parser.callbacks();
         let screen = parser.screen();
         if screen.alternate_screen() || screen.scrollback() != 0 || screen.hide_cursor() {
+            return None;
+        }
+        let wait = location.settle();
+        if !wait.is_zero() {
+            ctx.request_repaint_after(wait);
             return None;
         }
         let live = self.observe(parser, user, home).is_some();
@@ -391,6 +429,9 @@ mod tests {
     fn incomplete_or_ambiguous_prompts_cannot_redirect_navigation() {
         for line in [
             "[dev@server data]$ ",
+            "dev@server:/work/dispatdev@server:/work/dispatch/app$ ",
+            "(venv) dev@server:/olddev@server:/fresh$ ",
+            "dev@server:/srv/app#dev@server:/srv/app# ",
             "\x1b]0;dev@server:/old/data\x07\r\n[dev@server data]$ ",
             "\x1b]0;dev@other:/srv/data\x07[dev@server data]$ ",
             "\x1b]0;root@server:/srv/data\x07[dev@server data]$ ",
@@ -411,6 +452,41 @@ mod tests {
             assert!(f.observe(&t, "dev", "/home/dev").is_none(), "{line}");
             assert!(f.current_prompt(&t, "dev", "/home/dev").is_none(), "{line}");
         }
+    }
+    #[test]
+    fn resized_screen_cannot_navigate_or_target_a_drop_during_redraw()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut t = parser();
+        let mut f = Follow::default();
+        t.process(b"dev@server:/work/dispatch/app$ ");
+        assert!(
+            f.target(&ctx, &t, "dev", "/home/dev", "/work/dispatch/app")
+                .is_none()
+        );
+        super::super::viewport::resize(&mut t, vt100::Parser::DEFAULT_ROWS, 42u16.try_into()?);
+        t.process(b"\r\x1b[2Kdev@server:/work/dispat$ ");
+        assert!(
+            f.target(&ctx, &t, "dev", "/home/dev", "/work/dispatch/app")
+                .is_none()
+        );
+        assert!(f.current_prompt(&t, "dev", "/home/dev").is_none());
+        assert_eq!(
+            f.hint.as_ref().map(|(p, _)| p.as_str()),
+            Some("/work/dispatch/app")
+        );
+        t.callbacks_mut().resized = Some(Instant::now() - Duration::from_secs(1));
+        t.process(b"\r\x1b[2Kdev@server:/work/dispatdev@server:/work/dispatch/app$ ");
+        assert!(f.observe(&t, "dev", "/home/dev").is_none());
+        t.process(b"\r\ndev@server:/srv/data$ ");
+        assert!(f.observe(&t, "dev", "/home/dev").is_some());
+        f.hint.as_mut().ok_or("missing hint")?.1 = Instant::now() - Duration::from_secs(1);
+        assert_eq!(
+            f.target(&ctx, &t, "dev", "/home/dev", "/work/dispatch/app")
+                .as_deref(),
+            Some("/srv/data")
+        );
+        Ok(())
     }
     #[test]
     fn long_prompt_uses_only_soft_wraps() -> Result<(), Box<dyn std::error::Error>> {

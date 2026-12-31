@@ -59,10 +59,7 @@ impl Frame {
         let id = valid_id(&v["id"]).then(|| v["id"].clone());
         let tool = v["method"] == "tools/call" && id.is_some();
         let name = params["name"].as_str().unwrap_or_default();
-        let used = tool && name != "fdshell_status"
-            || (v["method"] == "resources/read"
-                && params["uri"] == "fdshell://session/summary"
-                && id.is_some());
+        let used = tool && name != "fdshell_status";
         // Only a scheduling key. Every request still resolves the full handle,
         // session, revision, target, arguments and permission in operation.rs.
         let target = params["arguments"]["connectionId"]

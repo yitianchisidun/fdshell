@@ -42,6 +42,50 @@ class Processes(unittest.TestCase):
         tail = "0 " * 9 + "2 3 " + "0 " * 6 + f"{self.start} 100 30"
         return io.BytesIO(f"{pid} (worker) S 1 {tail}\n".encode())
 
+    def test_older_python_uses_pidfds_only_on_known_linux_abis(self):
+        import ctypes
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                del self.os.pidfd_open
+                del self.signal.pidfd_send_signal
+                self.os.uname.return_value.machine = arch
+                native = Mock()
+                native.syscall.side_effect = [100, 0, 101, 0, 0]
+                self.signal.SIGTERM = 15
+                with patch.object(monitor.sys, "platform", "linux"), patch.object(ctypes, "CDLL", return_value=native):
+                    self.assertTrue(monitor.desktop_pidfds())
+                    self.assertEqual(monitor.pin(81, self.identity, monitor.ancestors()), 101)
+                    self.assertEqual(monitor.submit(self.handles, b"TERM 5\n"), "sent")
+                args = [[arg.value for arg in call.args] for call in native.syscall.call_args_list]
+                self.assertEqual(args, [[434,80,0],[424,100,0,0,0],[434,81,0],[424,101,0,0,0],[424,101,15,0,0]])
+                self.os.kill.assert_not_called()
+
+    def test_unavailable_pidfd_is_visible_and_never_signals_a_pid(self):
+        self.os.pidfd_open.side_effect = OSError
+        incoming = io.BytesIO(b"TERM 0\n")
+        with patch.object(monitor.sys, "stdin", Mock(buffer=incoming)), patch.object(monitor, "sample", return_value={81:(self.identity,2,100)}), patch("builtins.print") as output:
+            monitor.main(desktop=True)
+        self.assertEqual(output.call_args_list[0].args[0], '[[81,"worker",2,100,"unsupported",123]]')
+        self.assertEqual(output.call_args.args[0], "denied")
+        self.os.kill.assert_not_called()
+        self.signal.pidfd_send_signal.assert_not_called()
+
+    def test_unknown_cpu_without_native_support_and_restricted_rows_fail_closed(self):
+        del self.os.pidfd_open
+        self.os.uname.return_value.machine = "unknown"
+        with patch.object(monitor.sys, "platform", "linux"):
+            self.assertFalse(monitor.desktop_pidfds())
+        self.assertEqual(monitor.blocked(81,self.identity,None,True), "unverified")
+        self.assertEqual(monitor.blocked(81,self.identity,{1,81},True), "protected")
+        self.assertEqual(monitor.blocked(81,self.identity,{1},True), "denied")
+
+    def test_blocked_proc_identity_keeps_read_only_diagnostics(self):
+        self.os.readlink.side_effect = PermissionError
+        self.assertIsNone(monitor.ancestors())
+        self.assertEqual(monitor.blocked(81, self.identity, None, True), "unverified")
+        self.assertEqual(monitor.submit(self.handles, b"TERM 5\n"), "denied")
+        self.signal.pidfd_send_signal.assert_not_called()
+
     def test_next_snapshot_closes_old_handles(self):
         incoming=io.BytesIO(b"NEXT\nTERM 0\n")
         with patch.object(monitor.sys,"stdin",Mock(buffer=incoming)), patch.object(monitor,"sample",side_effect=[{81:(self.identity,2,100)},{}]), patch("builtins.print") as output:

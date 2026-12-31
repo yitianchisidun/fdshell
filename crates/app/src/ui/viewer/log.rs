@@ -5,6 +5,20 @@ use crate::{
     ui::{self, theme::Caption as _},
 };
 
+fn tool_width(ui: &Ui, label: &str) -> f32 {
+    ui::controls::action_width(ui, label, ui::Role::Secondary) - 2. * ui::theme::FIND_GAP
+}
+
+fn tool(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
+    ui::theme::compact_option(
+        ui,
+        selected,
+        label,
+        Some([tool_width(ui, label), 28.]),
+        false,
+    )
+}
+
 pub(super) fn navigation(
     ui: &mut Ui,
     v: &mut Preview,
@@ -70,16 +84,11 @@ pub(super) fn navigation(
             }
             if ui
                 .add_enabled_ui(live && (!state.busy() || state.following), |ui| {
-                    ui::theme::option(
-                        ui,
-                        state.following,
-                        l(if state.search.open {
-                            "回到最新"
-                        } else {
-                            "跟随"
-                        }),
-                    )
-                    .on_hover_text(l("持续读取日志末尾，向上滚动时暂停"))
+                    tool(ui, state.following, l("跟随")).on_hover_text(l(if state.search.open {
+                        "回到最新"
+                    } else {
+                        "持续读取日志末尾，向上滚动时暂停"
+                    }))
                 })
                 .inner
                 .clicked()
@@ -95,22 +104,40 @@ pub(super) fn navigation(
                     seek = Some(Seek::Tail);
                 }
             }
-            if ui::icon_button(ui, "search", l("在当前页查找"), egui::vec2(28., 28.)).clicked()
+            ui.separator();
+            let page_open = v.find.open && !state.search.open;
+            let page = l("本页查找");
+            let whole = l("全文查找");
+            let compact = ui.available_width()
+                < tool_width(ui, page) + tool_width(ui, whole) + ui::theme::FIND_GAP;
+            if tool(ui, page_open, if compact { l("本页") } else { page })
+                .on_hover_text(l("在当前页查找"))
+                .clicked()
             {
                 state.stop();
-                if state.search.open {
-                    state.reset_search();
-                    state.search.open = false;
-                    v.find.query = state.search.query.clone();
-                    v.find.invalidate();
+                if page_open {
+                    v.find = Default::default();
+                } else {
+                    if state.search.open {
+                        state.reset_search();
+                        state.search.open = false;
+                        v.find.query = state.search.query.clone();
+                        v.find.anchor = 0;
+                        v.find.invalidate();
+                    }
+                    v.find.open = true;
+                    v.find.focus = true;
                 }
-                v.find.open = true;
-                v.find.focus = true;
             }
             if ui
                 .add_enabled_ui(live, |ui| {
-                    ui::theme::compact_option(ui, state.search.open, l("全文件查找"), None, false)
-                        .clicked()
+                    tool(
+                        ui,
+                        state.search.open,
+                        if compact { l("全文") } else { whole },
+                    )
+                    .on_hover_text(l("全文件查找"))
+                    .clicked()
                 })
                 .inner
             {
@@ -202,7 +229,7 @@ fn full_search(
     find: &mut crate::files::find::Find,
     (rt, p, source): (&Runtime, &Profile, &crate::files::preview::Source),
 ) -> Option<Seek> {
-    use egui::{Align, Align2, Key, Modifiers, vec2};
+    use egui::{Align, Key, Modifiers, vec2};
     use ui::shortcuts::Action;
     let ctx = ui.ctx();
     let input_id = id.with("input");
@@ -240,158 +267,140 @@ fn full_search(
     let mut start = None;
     let mut jump = None;
     let mut stop = false;
-    let rect = ui.available_rect_before_wrap().shrink(10.);
-    let width = (rect.width() - 12.).clamp(210., 460.);
-    let bottom = find.dock_bottom;
-    egui::Area::new(id)
-        .order(egui::Order::Foreground)
-        .pivot(if bottom {
-            Align2::RIGHT_BOTTOM
-        } else {
-            Align2::RIGHT_TOP
-        })
-        .fixed_pos(if bottom {
-            rect.right_bottom()
-        } else {
-            rect.right_top()
-        })
-        .movable(false)
-        .fade_in(false)
-        .show(ctx, |ui| {
-            ui::theme::find_panel(ui, width, |ui| {
-                let running = s.job.is_some();
-                let (count, at, more) = s
-                    .results
-                    .try_lock()
-                    .map(|r| {
-                        (
-                            r.hits.len(),
-                            s.selected
-                                .and_then(|pos| r.hits.iter().position(|h| h.0.at == pos)),
-                            r.start > 0,
-                        )
-                    })
-                    .unwrap_or_default();
-                let done = s.until.is_some() && !running;
-                let counter = if !done || width < 300. {
-                    String::new()
-                } else if let Some(i) = at {
-                    format!("{}/{}", i + 1, count)
+    let (area, width, available_height) = ui::file_find::overlay(ui, id);
+    area.default_width(width + 12.).show(ctx, |ui| {
+        ui::theme::find_panel(ui, width, |ui| {
+            let running = s.job.is_some();
+            let (count, at, more) = s
+                .results
+                .try_lock()
+                .map(|r| {
+                    (
+                        r.hits.len(),
+                        s.selected
+                            .and_then(|pos| r.hits.iter().position(|h| h.0.at == pos)),
+                        r.start > 0,
+                    )
+                })
+                .unwrap_or_default();
+            let done = s.until.is_some() && !running;
+            let counter = if !done || width < 300. {
+                String::new()
+            } else if let Some(i) = at {
+                format!("{}/{}", i + 1, count)
+            } else {
+                count.to_string()
+            };
+            ui.horizontal(|ui| {
+                let run = if running { l("停止") } else { l("查找") };
+                let button = ui::controls::action_width(ui, l("停止"), ui::Role::Secondary).max(
+                    ui::controls::action_width(ui, l("查找"), ui::Role::Secondary),
+                );
+                let field =
+                    (width - button - ui::theme::FIND_GAP - ui::theme::FIND_STEP_WIDTH).max(70.);
+                let input = ui
+                    .allocate_ui_with_layout(
+                        vec2(field, 28.),
+                        egui::Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(field);
+                            ui::search_input(
+                                ui,
+                                input_id,
+                                &mut s.query,
+                                l("从末尾查找"),
+                                &counter,
+                                28.,
+                                512,
+                            )
+                        },
+                    )
+                    .inner;
+                if std::mem::take(&mut s.focus) {
+                    input.request_focus();
+                }
+                changed = input.changed();
+                let can_start = !s.query.is_empty() && !busy && !changed;
+                if running {
+                    stop = ui::theme::compact_option(ui, false, run, Some([button, 28.]), false)
+                        .clicked();
                 } else {
-                    count.to_string()
-                };
-                ui.horizontal(|ui| {
-                    let run = if running { l("停止") } else { l("查找") };
-                    let button = ui::controls::action_width(ui, run, ui::Role::Secondary);
-                    let field = (width - button - ui::theme::FIND_GAP - ui::theme::FIND_STEP_WIDTH)
-                        .max(70.);
-                    let input = ui
-                        .allocate_ui_with_layout(
-                            vec2(field, 28.),
-                            egui::Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.set_width(field);
-                                ui::search_input(
-                                    ui,
-                                    input_id,
-                                    &mut s.query,
-                                    l("从末尾查找"),
-                                    &counter,
-                                    28.,
-                                    512,
-                                )
-                            },
-                        )
-                        .inner;
-                    if std::mem::take(&mut s.focus) {
-                        input.request_focus();
-                    }
-                    changed = input.changed();
-                    let can_start = !s.query.is_empty() && !busy && !changed;
-                    if running {
-                        stop =
+                    let scan = ui
+                        .add_enabled_ui(can_start, |ui| {
                             ui::theme::compact_option(ui, false, run, Some([button, 28.]), false)
-                                .clicked();
-                    } else {
-                        let scan = ui
-                            .add_enabled_ui(can_start, |ui| {
-                                ui::theme::compact_option(
-                                    ui,
-                                    false,
-                                    run,
-                                    Some([button, 28.]),
-                                    false,
-                                )
                                 .on_hover_text(l("从末尾查找"))
                                 .clicked()
-                            })
-                            .inner;
-                        if can_start && (scan || (enter && (!done || count == 0))) {
-                            start = Some((source.size, false));
-                        } else if enter {
-                            earlier = true;
-                        }
+                        })
+                        .inner;
+                    if can_start && (scan || (enter && (!done || count == 0))) {
+                        start = Some((source.size, false));
+                    } else if enter {
+                        earlier = true;
                     }
-                    let prev = can_start
-                        && !running
-                        && (at.is_none_or(|i| i + 1 < count) && count > 0
-                            || more
-                            || !done && state.start > 0);
-                    let next = can_start && !running && at.is_some_and(|i| i > 0);
-                    let step = ui::controls::search_arrows(ui, prev, next);
-                    earlier = prev && (earlier || step == Some(true));
-                    later = next && (later || step == Some(false));
-                    close |= ui::close_button(ui).clicked();
-                });
-                if changed || close {
-                    return;
                 }
-                if let Some(error) = s.error {
-                    ui.colored_label(ui::theme::colors(ui).failure, l(error));
+                let prev = can_start
+                    && !running
+                    && (at.is_none_or(|i| i + 1 < count) && count > 0
+                        || more
+                        || !done && state.start > 0);
+                let next = can_start && !running && at.is_some_and(|i| i > 0);
+                let step = ui::controls::search_arrows(ui, prev, next);
+                earlier = prev && (earlier || step == Some(true));
+                later = next && (later || step == Some(false));
+                close |= ui::close_button(ui).clicked();
+            });
+            if changed || close {
+                return;
+            }
+            if let Some(error) = s.error {
+                ui.colored_label(ui::theme::colors(ui).failure, l(error));
+            }
+            if running {
+                let area = ui
+                    .allocate_exact_size(vec2(width, 2.), egui::Sense::hover())
+                    .0;
+                ui::progress_line(ui, area);
+            }
+            let Ok(r) = s.results.try_lock() else {
+                ctx.request_repaint();
+                return;
+            };
+            if earlier {
+                if let Some(hit) = r.hits.get(at.map_or(0, |i| i + 1)) {
+                    jump = Some(hit.0);
+                } else {
+                    start = Some((if done { r.start } else { state.start }, true));
                 }
-                if running {
-                    let area = ui
-                        .allocate_exact_size(vec2(width, 2.), egui::Sense::hover())
-                        .0;
-                    ui::progress_line(ui, area);
-                }
-                let Ok(r) = s.results.try_lock() else {
-                    ctx.request_repaint();
-                    return;
-                };
-                if earlier {
-                    if let Some(hit) = r.hits.get(at.map_or(0, |i| i + 1)) {
-                        jump = Some(hit.0);
+            } else if later && let Some(i) = at.and_then(|i| i.checked_sub(1)) {
+                jump = r.hits.get(i).map(|hit| hit.0);
+            }
+            let Some(until) = s.until else {
+                return;
+            };
+            if s.previous && !running && !busy {
+                jump = r.hits.first().map(|hit| hit.0);
+                s.previous = false;
+            }
+            ui.horizontal(|ui| {
+                if !r.hits.is_empty() {
+                    let title = l(if s.expanded {
+                        "收起结果"
                     } else {
-                        start = Some((if done { r.start } else { state.start }, true));
+                        "显示结果"
+                    });
+                    if tool(ui, false, title).clicked() {
+                        s.expanded = !s.expanded;
                     }
-                } else if later && let Some(i) = at.and_then(|i| i.checked_sub(1)) {
-                    jump = r.hits.get(i).map(|hit| hit.0);
+                } else if !running {
+                    ui.caption(l("已查范围内未找到"));
                 }
-                let Some(until) = s.until else {
-                    return;
-                };
-                if s.previous && !running && !busy {
-                    jump = r.hits.first().map(|hit| hit.0);
-                    s.previous = false;
-                }
-                ui.horizontal_wrapped(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                     if !r.hits.is_empty() {
-                        let title = l(if s.expanded {
-                            "收起结果"
-                        } else {
-                            "显示结果"
-                        });
-                        if ui::theme::compact_option(ui, s.expanded, title, None, false).clicked() {
-                            s.expanded = !s.expanded;
-                        }
                         ui::controls::copy_result(
                             ui,
                             l("复制本批匹配片段和字节位置"),
                             || r.snippets(),
                         );
-                    } else if !running {
-                        ui.caption(l("已查范围内未找到"));
                     }
                     if running {
                         ui.caption(format!(
@@ -401,60 +410,70 @@ fn full_search(
                         ));
                     } else if r.start > 0
                         && ui
-                            .add_enabled_ui(!busy, |ui| ui::secondary(ui, l("继续向前查找")))
+                            .add_enabled_ui(!busy, |ui| {
+                                tool(ui, false, l("继续向前查找")).clicked()
+                            })
                             .inner
                     {
                         start = Some((r.start, false));
                     }
+                    if !running && until > r.start && ui.available_width() > 70. {
+                        let range = format!("{}–{} B", r.start, until - 1);
+                        let hint = format!("{} · {range}", l("已查范围"));
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(range).size(12.).weak())
+                                .truncate(),
+                        )
+                        .on_hover_text(hint);
+                    }
                 });
-                if s.expanded && !r.hits.is_empty() {
-                    ui.separator();
-                    // An Area remembers the previous frame's size. Reserve whole rows
-                    // explicitly so a newly populated list can grow past the input.
-                    let lines = (rect.height() / 96.)
-                        .floor()
-                        .clamp(1., 6.)
-                        .min(r.hits.len() as f32);
-                    let height = lines * 32. - 4.;
-                    egui::ScrollArea::vertical()
-                        .id_salt(("log-hits", until))
-                        .max_height(height)
-                        .min_scrolled_height(height)
-                        .show_rows(ui, 28., r.hits.len(), |ui, range| {
-                            for i in range {
-                                let (hit, line, context) = &r.hits[i];
-                                let (row, response) = ui.allocate_exact_size(
-                                    vec2(width - 6., 28.),
-                                    egui::Sense::click(),
-                                );
-                                let colors = ui::theme::colors(ui);
-                                if response.hovered() || at == Some(i) {
-                                    ui.painter().rect_filled(row, 7., colors.hover);
-                                }
-                                let sep = row.left()
-                                    + ((hit.at.to_string().len() as f32 + 2.) * 8. + 24.)
-                                        .min(width * 0.4);
-                                ui::cells::caption(
-                                    ui,
-                                    row.with_max_x(sep),
-                                    &format!("{} B", hit.at),
-                                    true,
-                                    colors.muted,
-                                );
-                                result_line(ui, row.with_min_x(sep), line, &s.query, hit.column);
-                                if response
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(format!("{} B\n{context}", hit.at))
-                                    .clicked()
-                                    && !busy
-                                {
-                                    jump = Some(*hit);
-                                }
-                            }
-                        });
-                }
             });
+            if s.expanded && !r.hits.is_empty() {
+                ui.separator();
+                // An Area remembers the previous frame's size. Reserve whole rows
+                // explicitly so a newly populated list can grow past the input.
+                let lines = (available_height / 96.)
+                    .floor()
+                    .clamp(1., 6.)
+                    .min(r.hits.len() as f32);
+                let height = lines * 32. - 4.;
+                let offset_width =
+                    ((until.to_string().len() as f32 + 2.) * 8. + 24.).min(width * 0.4);
+                egui::ScrollArea::vertical()
+                    .id_salt(("log-hits", until))
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .show_rows(ui, 28., r.hits.len(), |ui, range| {
+                        for i in range {
+                            let (hit, line, context) = &r.hits[i];
+                            let (row, response) =
+                                ui.allocate_exact_size(vec2(width - 6., 28.), egui::Sense::click());
+                            let colors = ui::theme::colors(ui);
+                            if response.hovered() || at == Some(i) {
+                                ui.painter().rect_filled(row, 7., colors.hover);
+                            }
+                            let sep = row.left() + offset_width;
+                            ui::cells::caption(
+                                ui,
+                                row.with_max_x(sep),
+                                &format!("{} B", hit.at),
+                                true,
+                                colors.muted,
+                            );
+                            result_line(ui, row.with_min_x(sep), line, &s.query, hit.column);
+                            if response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!("{} B\n{context}", hit.at))
+                                .clicked()
+                                && !busy
+                            {
+                                jump = Some(*hit);
+                            }
+                        }
+                    });
+            }
         });
+    });
     if close || changed {
         state.reset_search();
         state.search.open = !close;

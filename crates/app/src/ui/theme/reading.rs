@@ -551,11 +551,11 @@ pub(crate) fn file_paper(ui: &Ui) -> bool {
 /// backgrounds. Every table and nested inspector inherits the same material.
 pub(crate) fn style_content(ui: &mut Ui) {
     let ink = colors(ui).ink;
-    let accent = colors(ui).primary;
+    let selection = super::text_selection(ui);
     let v = ui.visuals_mut();
     v.faint_bg_color = ink.gamma_multiply(if v.dark_mode { 0.09 } else { 0.055 });
     v.widgets.noninteractive.bg_stroke.color = ink.gamma_multiply(0.14);
-    v.selection.bg_fill = accent.gamma_multiply(if v.dark_mode { 0.30 } else { 0.16 });
+    v.selection.bg_fill = selection;
 }
 pub(crate) fn workspace_paper(ui: &Ui) -> bool {
     surface(ui).visible()

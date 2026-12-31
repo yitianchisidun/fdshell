@@ -1,6 +1,8 @@
 //! Edit a profile draft without mutating the live connection.
 use super::*;
 
+mod docker;
+
 fn mcp_level(ui: &mut Ui, p: &mut Profile, confirm: &mut bool) {
     let ssh = p.driver == "ssh";
     let current = if !p.mcp_access {
@@ -196,6 +198,7 @@ impl Desktop {
         // Only fields scroll. The identity, page switcher and test/save controls
         // stay visible even when the viewport is short or the font is scaled.
         let mut needs_consent = false;
+        let mut docker_error = None;
         let mut scope_request = None;
         let status_height = if self.notice.is_empty() && !self.check.has_message() {
             0.
@@ -254,25 +257,13 @@ impl Desktop {
                             ui.caption(localize("主机和端口必填，账号与密码按服务端要求填写"));
                         }
                         if docker {
-                            let mut mode = usize::from(p.tls);
-                            theme::segments(
-                                ui,
-                                &mut mode,
-                                &["Windows  ·  docker_engine", "TCP  ·  mTLS"],
-                            );
-                            p.tls = mode == 1;
-                            if !p.tls {
-                                p.host = "localhost".into();
-                                p.port = 2376;
+                            docker_error = docker::transport(ui, p, &self.book.profiles).err();
+                            // Only mTLS accepts a file in the draft secret. Docker over SSH
+                            // uses the separately sealed password of the selected profile.
+                            if !p.tls || original.tls != p.tls {
+                                self.draft_secret = Default::default();
+                                self.check.destination = Default::default();
                                 port_text = p.port.to_string();
-                            }
-                            if original.tls != p.tls {
-                                // The local pipe must never inherit a remote PEM bundle.
-                                if !p.tls {
-                                    self.draft_secret = Default::default();
-                                    self.check.destination = Default::default();
-                                }
-                                p.mcp_access = false;
                             }
                             ui.add_space(8.);
                         }
@@ -331,7 +322,7 @@ impl Desktop {
                             if original.target() != p.target() || original.tls != p.tls {
                                 self.check.pem = None;
                             }
-                            self.shell.remember = p.tls;
+                            self.shell.remember = p.tls || p.docker_ssh() && p.has_password();
                             if p.tls {
                                 if let Some(reply) =
                                     self.check.pem.as_mut().and_then(crate::task::Task::poll)
@@ -383,6 +374,11 @@ impl Desktop {
                                 ui.caption(localize("PEM 需包含客户端证书、私钥和 CA 证书。"));
                             }
                         } else {
+                            if ssh && self.check.ssh_method(ui, p) {
+                                self.draft_secret = Default::default();
+                                self.shell.remember = false;
+                                self.shell.password_cleared = false;
+                            }
                             ui.columns(2, |c| {
                                 field(
                                     &mut c[0],
@@ -400,6 +396,10 @@ impl Desktop {
                                         localize("用户名")
                                     },
                                 );
+                                if ssh && p.ssh_key_only() {
+                                    self.check.ssh_identity(&mut c[1], p);
+                                    return;
+                                }
                                 c[1].horizontal(|ui| {
                                     ui.label(if rocket {
                                         "SecretKey"
@@ -431,6 +431,8 @@ impl Desktop {
                                 });
                                 let hint = if saved.is_some() {
                                     "••••••••"
+                                } else if ssh {
+                                    localize("留空使用密钥")
                                 } else if (rocket || p.driver == "kafka") && p.user.is_empty() {
                                     localize("可选")
                                 } else {
@@ -456,11 +458,18 @@ impl Desktop {
                             });
                         }
                     }
+                    if ssh {
+                        self.check.ssh_timing(ui, p, &original);
+                    }
                     self.check.destination.stage_auxiliary(&original, p);
                     let stored = self.book.profiles.iter().find(|entry| entry.id == p.id);
                     let endpoint_changed = original.user != p.user
                         || original.host != p.host
                         || original.port != p.port;
+                    if docker && endpoint_changed && p.mcp_access {
+                        p.mcp_access = false;
+                        ui.caption(localize("连接目标已更改，请重新设置 MCP 权限。"));
+                    }
                     if endpoint_changed
                         && (p.sync_workspace(stored.unwrap_or(&original))
                             || !original.database.is_empty() && p.database.is_empty())
@@ -476,7 +485,9 @@ impl Desktop {
                             "修改目标后请重新选择数据库。"
                         }));
                     }
-                    let saved = stored.filter(|old| old.has_password());
+                    // A Docker SSH password is never a candidate for the PEM reuse prompt.
+                    let saved =
+                        stored.filter(|old| old.has_password() && (!docker || old.tls && p.tls));
                     if password_changed {
                         let source =
                             saved.filter(|_| !docker && remember && !self.shell.password_cleared);
@@ -622,6 +633,11 @@ impl Desktop {
                         }
                         mcp_level(ui, p, &mut self.check.confirm_full);
                         if p.mcp_access {
+                            if p.docker_ssh() {
+                                ui.caption(localize(
+                                    "仅授权 Docker 工具，不开放 SSH 命令或文件访问。",
+                                ));
+                            }
                             if matches!(p.driver.as_str(), "mysql" | "postgres" | "dm") {
                                 let page = stored
                                     .filter(|s| {
@@ -754,6 +770,9 @@ impl Desktop {
                     self.check.port_input = Some(port_text);
                 })
         });
+        if let Some(error) = docker_error {
+            self.notice = error.into();
+        }
         ui.separator();
         if !self.notice.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, localize(&self.notice));
@@ -761,7 +780,8 @@ impl Desktop {
         self.check.status(ui);
         let mut cancel = false;
         let mut save = false;
-        let unavailable = dm && p.tls && !p.has_dm_store_pass();
+        let unavailable =
+            dm && p.tls && !p.has_dm_store_pass() || p.docker_ssh() && p.host.is_empty();
         if let Some(cursor) = scope_request
             && !needs_consent
             && !unavailable

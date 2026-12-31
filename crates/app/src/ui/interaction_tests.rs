@@ -1,6 +1,117 @@
 use super::*;
 
 #[test]
+fn latency_belongs_to_the_connection_in_both_lists() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = ops_lab::scene();
+    let rt = tokio::runtime::Builder::new_current_thread().build()?;
+    let mut book = crate::model::Book::default();
+    let mut profile = Profile::new("ssh");
+    profile.name = "a very long name for a server that must be truncated".into();
+    profile.host = "localhost".into();
+    profile.user = "demo".into();
+    let ssh = book.put(profile.clone()).ok_or("ssh")?;
+    let mut redis = Profile::new("redis");
+    redis.name = "demo".into();
+    redis.host = "localhost".into();
+    redis.database = "0".into();
+    let redis = book.put(redis).ok_or("redis")?;
+    let mut app = Desktop::from_book(rt, &ctx, None, book, String::new());
+    app.shell.branches.normal.groups[navigation::slot(Category::All)] = true;
+    app.shell.record_latency(ssh, Some(123));
+    app.shell.record_latency(redis, Some(0));
+    let draw = |app: &mut Desktop| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(960., 760.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::SidePanel::left("tree")
+                    .exact_width(220.)
+                    .show(ctx, |ui| app.sidebar(ui));
+                egui::CentralPanel::default().show(ctx, |ui| app.home(ui, 0.));
+            },
+        )
+    };
+    for hide in [false, true, false] {
+        let mut edited = app.book.clone();
+        edited.hide_latency = hide;
+        app.replace_book(edited);
+        draw(&mut app);
+        let out = draw(&mut app);
+        for label in ["123 ms", "<1 ms"] {
+            let count = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+                .count();
+            assert_eq!(count, if hide { 0 } else { 2 }, "{label}");
+        }
+        assert!(app.probe.is_none());
+    }
+    let mut edited = app.book.clone();
+    profile.id = ssh;
+    profile.host = "other.invalid".into();
+    edited.put(profile).ok_or("edit")?;
+    app.replace_book(edited);
+    assert!(!app.shell.latency.contains_key(&ssh));
+    assert_eq!(app.shell.latency.get(&redis), Some(&0));
+    Ok(())
+}
+
+#[test]
+fn ssh_elapsed_time_follows_the_saved_owner_of_a_background_tab()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ctx = ops_lab::scene();
+    // This runtime is never driven. The synthetic terminal cannot contact a server.
+    let rt = tokio::runtime::Builder::new_current_thread().build()?;
+    let mut book = crate::model::Book::default();
+    let mut p = Profile::new("ssh");
+    p.host = "localhost".into();
+    p.user = "demo".into();
+    let owner = book.put(p).ok_or("profile")?;
+    let other = book.duplicate(owner, "copy").ok_or("duplicate")?;
+    let mut app = Desktop::from_book(rt, &ctx, None, book, String::new());
+    app.connection_action(&ctx, owner, tabs::Action::NewTerminal);
+    let session = app.selected.ok_or("terminal")?;
+    assert_ne!(session, owner);
+    app.select(Some(other));
+    app.poll_terminals(&ctx);
+    assert!(app.shell.latency.is_empty());
+    let terminal = app.terminals.get_mut(&session).ok_or("session")?;
+    let clock = terminal.opening.clone().ok_or("opening")?;
+    clock.finish(true);
+    terminal.simulate_live();
+    app.poll_terminals(&ctx);
+    assert_eq!(app.shell.latency.get(&owner).copied(), clock.ms());
+    assert_eq!(app.shell.latency.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn worker_timing_is_consumed_once_and_cannot_switch_owners() {
+    let mut shell = tools::ShellState::default();
+    let clock = crate::task::Opening::start();
+    let mut pending = Some(clock.clone());
+    shell.poll_latency(7, &mut pending);
+    assert!(pending.is_some() && shell.latency.is_empty());
+    clock.finish(true);
+    let sample = clock.ms();
+    clock.finish(false);
+    shell.poll_latency(7, &mut pending);
+    shell.poll_latency(8, &mut pending);
+    assert_eq!(shell.latency.get(&7).copied(), sample);
+    assert!(sample.is_some() && pending.is_none() && !shell.latency.contains_key(&8));
+    let failed = crate::task::Opening::start();
+    failed.finish(false);
+    shell.poll_latency(7, &mut Some(failed));
+    assert!(shell.latency.is_empty());
+}
+
+#[test]
 fn logo_drag_moves_the_native_window_and_spares_toolbar_actions() -> std::io::Result<()> {
     for (x, expected) in [(55., true), (164., true), (258., false)] {
         let ctx = egui::Context::default();

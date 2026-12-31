@@ -359,7 +359,7 @@ impl Studio {
                             ui.horizontal_wrapped(|ui| {
                                 ui.strong(&self.draft.project);
                                 ui.label("→");
-                                ui.monospace(p.target());
+                                ui.monospace(p.docker_endpoint());
                                 ui.caption(&plan.engine);
                             });
                             ui.label(l(

@@ -19,6 +19,7 @@ const DENIED: &str =
 const EXECUTION_TIMEOUT: &str =
     "EXECUTION_TIMEOUT: remote outcome unknown. Check state before retrying.";
 pub(super) const LIST: &str = "fdshell_connections";
+pub(super) const REQUEST: &str = "fdshell_request_access";
 const PAGE: usize = 16;
 mod coverage;
 
@@ -33,14 +34,19 @@ struct Catalog {
     metrics: RwLock<HashMap<u64, (Instant, Stats)>>,
 }
 #[derive(Clone)]
-pub(crate) struct Access(watch::Sender<Option<Arc<Catalog>>>);
+pub(crate) struct Access(watch::Sender<Option<Arc<Catalog>>>, consent::Pairings);
 impl Default for Access {
     fn default() -> Self {
-        Self(watch::channel(None).0)
+        Self(watch::channel(None).0, Default::default())
     }
 }
 impl Access {
+    pub(crate) fn pairings(&self) -> &consent::Pairings {
+        &self.1
+    }
+
     pub(super) fn clear(&self) {
+        self.1.reset(None);
         self.0.send_replace(None);
     }
     pub(crate) fn needs_refresh(&self, online: bool) -> bool {
@@ -91,6 +97,7 @@ impl Access {
                 directories: Default::default(),
                 metrics: Default::default(),
             });
+            self.1.reset(Some(revision));
             self.0.send_replace(Some(c.clone()));
             c
         };
@@ -128,6 +135,8 @@ impl Access {
 }
 enum Action {
     List(usize),
+    Capabilities,
+    Approve(&'static str, Scope),
     Metric(&'static str),
     Run(&'static Tool, String),
 }
@@ -137,6 +146,39 @@ pub(super) struct Request {
     client: String,
     command: &'static str,
     database: Option<String>,
+}
+// Resolve only a known capability. No business arguments or remote execution
+// are accepted on the approval-only path.
+fn approval(args: &serde_json::Map<String, Value>) -> Option<Action> {
+    use super::providers::{EXEC, SQL};
+    let name = args.get("tool")?.as_str()?;
+    let preset = if args.len() == 3 {
+        Some(args.get("preset")?.as_str()?)
+    } else {
+        None
+    };
+    if let Some(snapshot) = [
+        "fdshell_ssh_metrics",
+        "fdshell_sql_summary",
+        "fdshell_redis_summary",
+    ]
+    .into_iter()
+    .find(|n| *n == name)
+    {
+        return preset
+            .is_none()
+            .then_some(Action::Approve(snapshot, Scope::Snapshot));
+    }
+    let tool = TOOLS.iter().find(|t| t.name == name)?;
+    let need = match (name, preset) {
+        (EXEC, Some("shell")) => Scope::Shell,
+        (EXEC, Some(key)) => Scope::Command(tool.preset(key)?),
+        (EXEC, None) => return None,
+        (SQL, Some("loaded_databases")) => Scope::Directory,
+        (_, None) => consent::scope(tool, "")?,
+        _ => return None,
+    };
+    Some(Action::Approve(tool.name, need))
 }
 pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
     if !params
@@ -154,7 +196,7 @@ pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
     };
     let mut handle = String::new();
     let mut database = None;
-    let (action, command) = if name == LIST {
+    let (action, command) = if name == LIST && !args.contains_key("connectionId") {
         if args.keys().any(|k| k != "offset") {
             return None;
         }
@@ -170,6 +212,8 @@ pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
         }
         raw.clone_into(&mut handle);
         match (name, args.len()) {
+            (LIST, 1) => (Action::Capabilities, "fdshell_connections()"),
+            (REQUEST, 2 | 3) => (approval(args)?, "fdshell_request_access()"),
             ("fdshell_ssh_metrics", 1) => (Action::Metric("ssh"), "fdshell_ssh_metrics()"),
             ("fdshell_sql_summary", 1) => (Action::Metric("sql"), "fdshell_sql_summary()"),
             ("fdshell_redis_summary", 1) => (Action::Metric("redis"), "fdshell_redis_summary()"),
@@ -213,9 +257,45 @@ pub(super) fn request(params: &Value, client: &str) -> Option<Request> {
 }
 enum Plan<'a> {
     Info(Value),
+    Capabilities(&'a crate::Profile),
+    Approve(&'a crate::Profile, Scope),
     Directory(&'a crate::Profile),
     Snapshot(&'a crate::Profile, &'static str),
     Execute(&'a Tool, &'a crate::Profile, &'a str),
+}
+// Bind the actual rendered DDL as well as the requested fields. A change in
+// server metadata between preview and confirmation must not silently change SQL.
+#[derive(Default)]
+struct Rendered {
+    expected: Option<[u8; 32]>,
+    observed: std::sync::OnceLock<[u8; 32]>,
+}
+tokio::task_local! { static DDL: Arc<Rendered>; }
+pub(in crate::mcp) fn verify_ddl(sql: &str) -> Result<(), &'static str> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(sql.as_bytes()).into();
+    let check = DDL.try_with(|plan| {
+        if plan.expected.is_some_and(|expected| expected != digest) {
+            return Err(
+                "PLAN_CHANGED: the rendered DDL changed. Inspect the table and preview again.",
+            );
+        }
+        plan.observed.set(digest).map_err(|_| DENIED)
+    });
+    #[cfg(test)]
+    if check.is_err() {
+        return Ok(());
+    }
+    check.map_err(|_| DENIED)?
+}
+fn confirmation(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        "fdshell_sql_manage" => "confirmTarget",
+        "fdshell_redis_hset" | "fdshell_redis_expire" => "confirmKey",
+        "fdshell_docker_create" | "fdshell_docker_rename" => "confirmName",
+        "fdshell_sql_insert" | "fdshell_sql_add_column" => "confirmTable",
+        _ => return None,
+    })
 }
 /// Tie a successful preview to every argument except the explicit
 /// confirmation. Session, connection and revision are bound by the permit.
@@ -225,10 +305,8 @@ fn preview_key(
     line: &str,
 ) -> Result<Option<([u8; 32], bool)>, &'static str> {
     use sha2::{Digest, Sha256};
-    let field = match tool {
-        "fdshell_sql_manage" => "confirmTarget",
-        "fdshell_sql_insert" | "fdshell_sql_add_column" => "confirmTable",
-        _ => return Ok(None),
+    let Some(field) = confirmation(tool) else {
+        return Ok(None);
     };
     let mut input: Value = serde_json::from_str(line).map_err(|_| DENIED)?;
     let args = input.as_object_mut().ok_or(DENIED)?;
@@ -245,6 +323,15 @@ fn preview_key(
         if target.and_then(Value::as_str) != Some(name) {
             return Err("CONFIRM_TARGET_MISMATCH: confirm the exact target shown by preview.");
         }
+    }
+    if !name.is_empty()
+        && match field {
+            "confirmKey" => args.get("key").and_then(Value::as_str) != Some(name),
+            "confirmName" => args.get("name").and_then(Value::as_str) != Some(name),
+            _ => false,
+        }
+    {
+        return Err("CONFIRM_TARGET_MISMATCH: confirm the exact target shown by preview.");
     }
     let canonical = serde_json::to_vec(&(tool, database, args)).map_err(|_| DENIED)?;
     Ok(Some((Sha256::digest(canonical).into(), name.is_empty())))
@@ -305,8 +392,7 @@ impl Request {
                 })
                 .collect();
             let next = offset.saturating_add(items.len());
-            let mut page =
-                json!({"connections":items,"nextOffset":(next<c.profiles.len()).then_some(next)});
+            let mut page = json!({"session":session,"approvalTool":REQUEST,"autoPrompt":true,"connections":items,"nextOffset":(next<c.profiles.len()).then_some(next)});
             if offset == 0 && c.profiles.is_empty() {
                 page["hint"] = json!(
                     "NO_ENABLED_CONNECTIONS: check Allow MCP access on the saved desktop connection and refresh this list."
@@ -326,6 +412,14 @@ impl Request {
             .ok_or(EXPIRED)?;
         *target = Some((p.id, p.label()));
         match &self.action {
+            Action::Capabilities => Ok(Plan::Capabilities(p)),
+            Action::Approve(name, scope)
+                if (super::providers::snapshot_tool(&p.driver) == Some(*name)
+                    || TOOLS.iter().any(|t| t.name == *name && t.eligible(p)))
+                    && consent::options(p).contains(scope) =>
+            {
+                Ok(Plan::Approve(p, *scope))
+            }
             Action::Run(t, line)
                 if t.name == super::providers::SQL
                     && line == "loaded_databases"
@@ -434,6 +528,7 @@ impl Request {
             .and_then(|c| self.plan(c, &mut target));
         let mut permit = None;
         let need = match &plan {
+            Ok(Plan::Approve(p, scope)) => Some((*p, Some(*scope))),
             Ok(Plan::Directory(p)) => Some((*p, Some(Scope::Directory))),
             Ok(Plan::Snapshot(p, _)) => Some((*p, Some(Scope::Snapshot))),
             Ok(Plan::Execute(t, p, line)) => Some((*p, consent::scope(t, line))),
@@ -441,10 +536,15 @@ impl Request {
         };
         if let Some((p, need)) = need {
             let c = catalog.as_ref()?;
+            let intent = if matches!(plan, Ok(Plan::Approve(..))) {
+                consent::Intent::Preflight
+            } else {
+                consent::Intent::Operation(self.database.as_deref())
+            };
             let auth = tokio::select! {
                 biased;
                 _=revision.changed()=>Err(EXPIRED),
-                grant=session.authorize(p,c.revision,need?,ctx)=>grant,
+                grant=session.authorize_request(p,c.revision,need?,intent,ctx)=>grant,
             };
             match auth {
                 Ok((grant, fresh)) => {
@@ -467,6 +567,22 @@ impl Request {
         let mut cache = None;
         let (action, result) = match plan {
             Err(reason) => ("拒绝调用", Err(reason)),
+            Ok(Plan::Capabilities(p)) => {
+                let first = TOOLS.iter().find(|tool| tool.eligible(p))?;
+                let mut value = first.describe(p, self.handle.clone());
+                value["name"] = json!(p.name);
+                session.describe(p, catalog.as_ref()?.revision, &mut value);
+                value["session"] = json!(self.client.rsplit_once(" #").map(|(_, n)| n));
+                value["approvalTool"] = json!(REQUEST);
+                value["autoPrompt"] = json!(true);
+                value["capabilities"] = capabilities(p, &value);
+                ("工具调用", Ok(value.to_string()))
+            }
+            Ok(Plan::Approve(p, _)) => {
+                let mut value = json!({"session": self.client.rsplit_once(" #").map(|(_, n)| n),"connectionId": self.handle, "executed": false});
+                session.describe(p, catalog.as_ref()?.revision, &mut value);
+                ("工具调用", Ok(value.to_string()))
+            }
             Ok(Plan::Directory(p)) => {
                 let page = Self::directory(catalog.as_ref()?, p.id).map(|(at, value)| {
                     cache = Some((at, "databaseList", "fdshell_sql_inspect databases"));
@@ -555,18 +671,21 @@ impl Request {
                     self.database.as_deref().unwrap_or(&p.database),
                     line,
                 );
+                let mut rendered = Rendered::default();
                 let ready=ready.and_then(|()| {
-                    if let Some((key,false))=check? && !session.preview(p.id, grant, key,false) {
-                        return Err("PREVIEW_REQUIRED: preview the exact same database, action and arguments in this session before confirming. Verify the target and obtain approval again.");
+                    if let Some((key,false))=check? {
+                        rendered.expected = Some(session.preview(p.id, grant,key,None)
+                            .ok_or("PREVIEW_REQUIRED: preview the same target and arguments in this session before confirming.")?);
                     }
                     Ok(())
                 });
+                let rendered = Arc::new(rendered);
                 let execution = async {
                     let mut target = p.clone();
                     if let Some(db) = &self.database {
                         target.database.clone_from(db);
                     }
-                    let call = tool.execute(target, line);
+                    let call = DDL.scope(rendered.clone(), tool.execute(target, line));
                     if let Some(read) = lease {
                         read.run(call).await
                     } else {
@@ -590,8 +709,14 @@ impl Request {
                 };
                 if outcome.1.is_ok()
                     && let Ok(Some((key, true))) = check
+                    && (tool.name != "fdshell_sql_manage" || rendered.observed.get().is_some())
                 {
-                    session.preview(p.id, grant, key, true);
+                    session.preview(
+                        p.id,
+                        grant,
+                        key,
+                        Some(rendered.observed.get().copied().unwrap_or(key)),
+                    );
                 }
                 finished = guard.entry.take();
                 outcome
@@ -638,20 +763,176 @@ impl Request {
         // redaction and durable completion. Never reinterpret raw user text.
         if succeeded
             && let Ok(text) = &result
-            && (matches!(&self.action, Action::List(_))
-                || matches!(&self.action,Action::Run(t,_) if matches!(t.name, "fdshell_sql_query"|"fdshell_sql_catalog"|"fdshell_sftp_log"|"fdshell_sftp_list"|"fdshell_sftp_read"|"fdshell_redis_scan"|"fdshell_redis_read"|"fdshell_mqtt_subscribe"|"fdshell_mqtt_shared")))
-            && text.len() < 6000
+            && (matches!(
+                &self.action,
+                Action::List(_) | Action::Capabilities | Action::Approve(..)
+            ) || matches!(&self.action,Action::Run(t,_) if t.name=="fdshell_ssh_processes" || t.name.strip_prefix("fdshell_").is_some_and(coverage::queue_page) || matches!(t.name, "fdshell_sql_query"|"fdshell_sql_catalog"|"fdshell_sftp_log"|"fdshell_sftp_list"|"fdshell_sftp_read"|"fdshell_redis_scan"|"fdshell_redis_read"|"fdshell_mqtt_subscribe"|"fdshell_mqtt_shared")))
+            && (text.len() < 6000 || matches!(self.action, Action::List(_) | Action::Capabilities))
             && text.starts_with('{')
             && let Ok(value @ Value::Object(_)) = serde_json::from_str::<Value>(text)
         {
             envelope["result"]["structuredContent"] = value;
         }
+        if let Err(reason) = &result {
+            let next = match reason.split(':').next() {
+                Some("CONNECTION_EXPIRED") => Some(LIST),
+                Some("ACCESS_DENIED" | "PERMISSION_DENIED" | "APPROVAL_NOT_COVERED") => {
+                    Some("stop")
+                }
+                Some("ACCESS_ENDED" | "EXECUTION_TIMEOUT" | "OUTCOME_UNKNOWN") => {
+                    Some("verify_outcome")
+                }
+                Some("APPROVAL_TIMEOUT" | "APPROVAL_CANCELLED") => Some("check_desktop"),
+                Some("PREVIEW_REQUIRED" | "PLAN_CHANGED") => Some("preview"),
+                Some("DATABASE_REQUIRED" | "INVALID_DATABASE") => Some(super::providers::SQL),
+                Some("DATABASE_OUT_OF_SCOPE" | "CONFIRM_TARGET_MISMATCH") => Some("stop"),
+                Some("RUNTIME_UNAVAILABLE" | "SSH_CLIENT_UNAVAILABLE") => Some("check_desktop"),
+                Some(
+                    "AUTHENTICATION_FAILED"
+                    | "SSH_AUTHENTICATION_FAILED"
+                    | "TLS_HANDSHAKE_FAILED"
+                    | "TLS_REQUIRED_BY_SERVER"
+                    | "CONNECTION_REJECTED"
+                    | "CONNECTION_FAILED"
+                    | "CONNECTION_TIMEOUT"
+                    | "HANDSHAKE_FAILED"
+                    | "SSH_RESOLUTION_FAILED",
+                ) => Some("check_connection"),
+                _ => None,
+            };
+            if let Some(next) = next {
+                let mut details = json!({"code":reason.split(':').next(),"nextAction":next,"automaticRetry":false});
+                if next == super::providers::SQL {
+                    details["command"] = json!("databases");
+                }
+                if matches!(next, "stop" | "check_desktop" | "verify_outcome")
+                    && let Some(c) = catalog.as_ref()
+                    && let Some((target_id, _)) = target
+                    && let Some(p) = c.profiles.iter().find(|p| p.id == target_id)
+                {
+                    session.describe(p, c.revision, &mut details);
+                    details["session"] = json!(self.client.rsplit_once(" #").map(|(_, n)| n));
+                }
+                envelope["result"]["structuredContent"] = details;
+            }
+        }
         coverage::add(&mut envelope, &self, result.as_deref().map_err(|&e| e));
         envelope["result"]["isError"] = json!(result.is_err() || !succeeded);
         envelope["result"]["content"][0]["text"] =
             Value::String(result.unwrap_or_else(String::from));
-        Some(envelope.to_string().into_bytes())
+        Some(encode_result(envelope))
     }
+}
+// Derive the per-connection guide from the same descriptors used by the
+// dispatcher, not a second capability table. Server privileges may be narrower.
+fn capabilities(p: &crate::Profile, item: &Value) -> Value {
+    let mut out = json!({});
+    let Some(names) = item["tools"].as_array() else {
+        return out;
+    };
+    for name in names.iter().filter_map(Value::as_str) {
+        let granted = item["authorization"]["tools"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == name));
+        let mut spec = json!({"granted":granted,"readOnly":true});
+        if let Some(tool) = TOOLS.iter().find(|t| t.name == name) {
+            let schema = tool.schema();
+            let cmd = &schema["inputSchema"]["properties"]["command"];
+            spec["readOnly"] = schema["annotations"]["readOnlyHint"].clone();
+            if cmd["required"].is_array() {
+                spec["required"] = cmd["required"].clone();
+            }
+            if let Some(props) = cmd["properties"].as_object() {
+                let optional = props
+                    .keys()
+                    .filter(|f| {
+                        !cmd["required"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|v| v == f.as_str()))
+                    })
+                    .collect::<Vec<_>>();
+                if !optional.is_empty() {
+                    spec["optional"] = json!(optional);
+                }
+                for field in ["action", "resource"] {
+                    if let Some(choices) = props.get(field).and_then(|v| v["enum"].as_array()) {
+                        spec[field] = Value::Array(
+                            choices
+                                .iter()
+                                .filter(|v| {
+                                    !(p.driver != "postgres"
+                                        && name == "fdshell_sql_manage"
+                                        && matches!(
+                                            v.as_str(),
+                                            Some("createSchema" | "renameSchema")
+                                        ))
+                                })
+                                .cloned()
+                                .collect(),
+                        );
+                    }
+                }
+            }
+            if cmd["enum"].is_array() {
+                spec["commands"] = cmd["enum"].clone();
+            }
+            if name == super::providers::EXEC {
+                spec["accessPresetRequired"] = json!(true);
+                spec["presets"] = json!(tool.presets().collect::<Vec<_>>());
+                if !p.mcp_protected() {
+                    spec["arbitraryCommandPreset"] = json!("shell");
+                }
+                spec["readOnly"] = json!(p.mcp_protected());
+            }
+            if let Some(field) = confirmation(name) {
+                spec["previewWithEmptyField"] = json!(field);
+                spec["previewSeconds"] = json!(consent::PREVIEW_TTL.as_secs());
+            } else if let Some(field) = cmd["required"].as_array().and_then(|fields| {
+                fields
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .find(|f| f.starts_with("confirm"))
+            }) {
+                // These operations validate the echoed target without a separate preview.
+                spec["confirmField"] = json!(field);
+            }
+            if name == "fdshell_sql_manage"
+                && let Some(actions) = spec["action"].as_array()
+            {
+                spec["actionFields"] = super::providers::ddl_parameters(actions);
+                spec["unusedRequiredStrings"] = json!("");
+            }
+            if name == super::providers::SQL && granted {
+                spec["grantedCommands"] = item["authorization"]["inspect"].clone();
+            }
+            if name == super::providers::EXEC && granted {
+                spec["grantedShell"] = item["authorization"]["shell"].clone();
+                spec["grantedPresets"] = item["authorization"]["commands"].clone();
+            }
+        }
+        out[name] = spec;
+    }
+    out
+}
+fn encode_result(mut envelope: Value) -> Vec<u8> {
+    use super::transport::MAX_REPLY;
+    let mut bytes = envelope.to_string().into_bytes();
+    if bytes.len() <= MAX_REPLY {
+        return bytes;
+    }
+    if let Some(result) = envelope["result"].as_object_mut()
+        && result.remove("structuredContent").is_some()
+    {
+        bytes = envelope.to_string().into_bytes();
+        if bytes.len() <= MAX_REPLY {
+            return bytes;
+        }
+    }
+    let result = &mut envelope["result"];
+    result["isError"] = json!(true);
+    result["content"] = json!([{"type":"text","text":"RESULT_TOO_LARGE: response exceeds transport budget. Narrow the read or request fewer rows. Verify any changes before retrying."}]);
+    result["_meta"] = json!({"fdshell/coverage":{"status":"failed","code":"RESULT_TOO_LARGE"}});
+    envelope.to_string().into_bytes()
 }
 struct Canceled<'a> {
     db: &'a Journal,
@@ -829,6 +1110,11 @@ mod tests {
                 }
                 object
             };
+            let input = if t.name == "fdshell_sql_manage" {
+                json!({"action":"renameColumn","schema":"public","table":"lab","field":"old","newName":"new","columns":"","confirmTarget":""})
+            } else {
+                input
+            };
             let params =
                 json!({"name":t.name,"arguments":{"connectionId":"local","command":input}});
             let req = request(&params, "Codex #19").ok_or(t.name)?;
@@ -843,12 +1129,62 @@ mod tests {
                 if input.get("payload").is_some() {
                     assert!(!detail.contains("private-message"));
                     assert!(detail.contains("15 B"));
+                } else if input.get("filterText").is_some() {
+                    let redacted: Value = serde_json::from_str(&detail).map_err(|_| "detail")?;
+                    assert_ne!(redacted["filterText"], input["filterText"]);
+                    assert_eq!(redacted["target"], input["target"]);
                 } else {
                     assert_eq!(detail, expected, "{}", t.name);
                 }
             }
             assert!(req.event(None, "拒绝调用", false).detail.is_none());
         }
+        Ok(())
+    }
+    #[test]
+    fn docker_ssh_preserves_docker_scopes_and_expires_handles_on_rebind() -> Result<(), &'static str>
+    {
+        let mut ssh = profile();
+        ssh.protect = false;
+        let mut p = crate::Profile::new("docker");
+        p.id = 42;
+        p.name = "lab".into();
+        p.use_docker_ssh(&ssh)?;
+        assert!(!discoverable(&p));
+        p.mcp_access = true;
+        assert!(consent::options(&p).iter().all(|s| s.read()));
+        p.protect = false;
+        assert!(consent::options(&p).contains(&Scope::DockerControl));
+        assert!(!consent::options(&p).contains(&Scope::Shell));
+        let access = Access::default();
+        access.refresh(std::slice::from_ref(&p), |_| None);
+        let catalog = access.0.borrow().clone().ok_or("catalog")?;
+        let client = "Codex #7";
+        let list = request(&json!({"name":LIST}), client).ok_or("list")?;
+        let Plan::Info(page) = list.plan(&catalog, &mut None)? else {
+            return Err("page");
+        };
+        let item = &page["connections"][0];
+        assert_eq!(item["transport"], "ssh");
+        assert_eq!(item["driver"], "docker");
+        assert!(!item.to_string().contains(&ssh.user));
+        assert!(item["tools"].as_array().ok_or("tools")?.iter().all(|name| {
+            name.as_str()
+                .is_some_and(|s| s.starts_with("fdshell_docker_"))
+        }));
+        let exec = request(
+            &json!({"name":EXEC,"arguments":{"connectionId":item["connectionId"],"command":"pwd"}}),
+            client,
+        )
+        .ok_or("exec")?;
+        assert!(matches!(exec.plan(&catalog, &mut None), Err(DENIED)));
+        ssh.port += 1;
+        p.use_docker_ssh(&ssh)?;
+        assert!(p.protect && !p.mcp_access);
+        p.mcp_access = true;
+        access.refresh(&[p], |_| None);
+        let updated = access.0.borrow().clone().ok_or("updated")?;
+        assert!(matches!(exec.plan(&updated, &mut None), Err(EXPIRED)));
         Ok(())
     }
     #[test]
@@ -903,6 +1239,48 @@ mod tests {
                     assert_eq!(items[0]["transport"], transport);
                     assert_eq!(p.mcp_unencrypted(), transport == "plaintext");
                     let advertised = items[0]["tools"].as_array().ok_or("tools")?;
+                    let selected = request(
+                        &json!({"name":LIST,"arguments":{"connectionId":items[0]["connectionId"]}}),
+                        "Codex #7",
+                    )
+                    .ok_or("select")?;
+                    assert!(matches!(
+                        selected.plan(&c, &mut None),
+                        Ok(Plan::Capabilities(_))
+                    ));
+                    let report = capabilities(&p, &items[0]);
+                    assert_eq!(
+                        report.as_object().ok_or("capabilities")?.len(),
+                        advertised.len()
+                    );
+                    for name in advertised {
+                        let cap = &report[name.as_str().ok_or("tool name")?];
+                        assert_eq!(cap["granted"], false);
+                        if protect {
+                            assert_eq!(cap["readOnly"], true);
+                        }
+                    }
+                    if advertised.contains(&json!("fdshell_sql_manage")) {
+                        let ops = report["fdshell_sql_manage"]["action"]
+                            .as_array()
+                            .ok_or("DDL")?;
+                        let rules = &report["fdshell_sql_manage"]["actionFields"];
+                        assert_eq!(rules.as_object().ok_or("rules")?.len(), ops.len());
+                        assert_eq!(
+                            rules["addCheck"]["use"],
+                            json!(["schema", "table", "field", "newName", "operator", "value"])
+                        );
+                        assert_eq!(
+                            rules["setDefault"]["exactlyOneOf"],
+                            json!(["value", "defaultFunction"])
+                        );
+                        assert_eq!(
+                            rules["createIndex"]["use"],
+                            json!(["schema", "table", "newName", "columns"])
+                        );
+                        assert!(ops.contains(&json!("createIndex")));
+                        assert_eq!(ops.contains(&json!("createSchema")), driver == "postgres");
+                    }
                     if protect {
                         assert_eq!(items[0]["readOnly"], true, "{driver}");
                         assert!(consent::options(&p).iter().all(|s| s.read()));
@@ -913,6 +1291,17 @@ mod tests {
                         "{driver} {tls}"
                     );
                     for tool in TOOLS {
+                        let mut preflight = json!({"name":REQUEST,"arguments":{"connectionId":items[0]["connectionId"],"tool":tool.name}});
+                        if tool.name == EXEC {
+                            preflight["arguments"]["preset"] = json!("pwd");
+                        }
+                        let approval = request(&preflight, "Codex #7").ok_or(tool.name)?;
+                        assert_eq!(
+                            matches!(approval.plan(&c, &mut None), Ok(Plan::Approve(..))),
+                            advertised.contains(&json!(tool.name)),
+                            "{driver} {} preflight",
+                            tool.name
+                        );
                         let available = tool.eligible(&p)
                             && (tool.name == EXEC
                                 || consent::scope(tool, "").is_some_and(|s| !protect || s.read()));
@@ -1146,6 +1535,79 @@ mod tests {
         Ok(())
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn oversized_tool_results_keep_the_request_id_and_session_alive()
+    -> Result<(), serde_json::Error> {
+        for n in [42_000, 80_000] {
+            let bytes = encode_result(
+                json!({"id":3,"jsonrpc":"2.0","result":{"isError":false,"content":[{"type":"text","text":"x".repeat(n)}],"structuredContent":{"a":"x".repeat(n)}}}),
+            );
+            assert!(bytes.len() <= super::super::transport::MAX_REPLY);
+            let reply: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(reply["id"], 3);
+            assert_eq!(reply["result"]["isError"], n > 65536);
+            assert!(reply["result"].get("structuredContent").is_none());
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn actual_ddl_and_arguments_must_match_the_preview() -> Result<(), &'static str> {
+        let plan = Arc::new(Rendered::default());
+        DDL.scope(plan.clone(), async { verify_ddl("ALTER OLD") })
+            .await?;
+        let confirmed = Arc::new(Rendered {
+            expected: plan.observed.get().copied(),
+            ..Default::default()
+        });
+        assert!(
+            DDL.scope(confirmed.clone(), async { verify_ddl("ALTER NEW") })
+                .await
+                .is_err()
+        );
+        DDL.scope(confirmed.clone(), async { verify_ddl("ALTER OLD") })
+            .await?;
+        for (name, field, key) in [
+            ("fdshell_sql_manage", "confirmTarget", "table"),
+            ("fdshell_redis_expire", "confirmKey", "key"),
+            ("fdshell_docker_create", "confirmName", "name"),
+        ] {
+            let line = |value, confirm| json!({field:confirm,key:"x","value":value}).to_string();
+            let ticket = |v, c| preview_key(name, "db", &line(v, c))?.ok_or("missing");
+            let (before, preview) = ticket(3, "")?;
+            assert!(preview);
+            assert_eq!(ticket(3, "x")?, (before, false));
+            assert_ne!(ticket(4, "x")?.0, before);
+            assert!(ticket(3, "y").is_err());
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn preflight_only_accepts_typed_permissions() {
+        let parse = |tool: &str, extra: Value| {
+            let mut args = json!({"connectionId":"1.1.1","tool":tool});
+            if let Some(map) = extra.as_object() {
+                for (k, v) in map {
+                    args[k] = v.clone();
+                }
+            }
+            request(&json!({"name":REQUEST,"arguments":args}), "Codex #1").map(|r| r.action)
+        };
+        assert!(matches!(
+            parse("fdshell_sql_query", json!({})),
+            Some(Action::Approve(_, Scope::Query))
+        ));
+        assert!(matches!(
+            parse("fdshell_ssh_exec", json!({"preset":"pwd"})),
+            Some(Action::Approve(_, Scope::Command("pwd")))
+        ));
+        assert!(matches!(
+            parse("fdshell_ssh_exec", json!({"preset":"shell"})),
+            Some(Action::Approve(_, Scope::Shell))
+        ));
+        assert!(parse("fdshell_ssh_exec", json!({})).is_none());
+        assert!(parse("fdshell_sql_query", json!({"command":"SELECT 1"})).is_none());
+        assert!(parse(REQUEST, json!({})).is_none());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sessions_are_isolated_and_audited() -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!(
             "fdshell-journal-{:016x}",
@@ -1165,7 +1627,8 @@ mod tests {
         let revision = a.0.borrow().as_ref().ok_or("catalog")?.revision;
         let req = json!({"name":"fdshell_ssh_metrics","arguments":{"connectionId":format!("55.{revision}.123")}});
         let reply = json!({"result":{"content":[{}]}}).to_string().into_bytes();
-        let w1 = request(&req, "Codex #55").ok_or("request")?;
+        let preflight = json!({"name":REQUEST,"arguments":{"connectionId":req["arguments"]["connectionId"],"tool":"fdshell_ssh_metrics"}});
+        let w1 = request(&preflight, "Codex #55").ok_or("request")?;
         let w2 = request(&req, "Codex #56").ok_or("request")?;
         let session = consent::Session::default();
         let ctx = eframe::egui::Context::default();
@@ -1176,19 +1639,53 @@ mod tests {
         };
         let (first, second, approved) = tokio::join!(biased;
             w1.complete(&db, reply.clone(), a.clone(),&session,&ctx),
-            w2.complete(&db, reply, a,&session,&ctx),approve
+            w2.complete(&db, reply.clone(), a.clone(),&session,&ctx),approve
         );
         approved?;
+        let direct = consent::Session::default();
+        let new_req = request(&req, "WorkBuddy #55").ok_or("request")?;
+        let (response, checked) = tokio::join!(biased;
+            new_req.complete(&db,reply.clone(),a.clone(),&direct,&ctx),
+            async {
+                let q=direct.pending().ok_or("missing read")?;
+                assert!(direct.allow_once(&q));
+                Ok::<(), &'static str>(())
+            }
+        );
+        checked?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.ok_or("single read")?)?["result"]["isError"],
+            false
+        );
+        assert!(direct.live().is_empty() && direct.remaining().is_zero());
         let first: Value = serde_json::from_slice(&first.ok_or("first")?)?;
         let second: Value = serde_json::from_slice(&second.ok_or("second")?)?;
         assert_eq!(first["result"]["isError"], false);
         assert_eq!(second["result"]["isError"], true);
+        let approved = &first["result"]["structuredContent"];
+        assert_eq!(approved["executed"], false);
+        assert_eq!(approved["authorization"]["status"], "granted");
+        assert!(session.remaining() > Duration::from_secs(3500));
+        let op = request(&req, "Codex #55").ok_or("business")?;
+        let bytes = tokio::time::timeout(
+            Duration::from_secs(3),
+            op.complete(&db, reply, a, &session, &ctx),
+        )
+        .await?
+        .ok_or("result")?;
+        let result: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(result["result"]["isError"], false);
+        assert!(session.pending().is_none());
         let rows = db
             .page(None, "", None, String::new())
             .recv_timeout(Duration::from_secs(3))?
             .ok_or("page")?
             .0;
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 6);
+        assert!(
+            rows.iter()
+                .any(|(_, r)| r.client == "WorkBuddy #55" && r.action == "单次读取授权" && r.ok)
+        );
         assert_eq!(
             rows.iter()
                 .filter(|(_, r)| r.target == Some(123)
@@ -1196,7 +1693,7 @@ mod tests {
                     && r.ok
                     && r.action == "工具调用")
                 .count(),
-            1
+            2
         );
         assert!(
             rows.iter()

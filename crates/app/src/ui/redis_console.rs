@@ -6,6 +6,7 @@ use egui::{Key, Modifiers, RichText, Ui};
 
 impl Desktop {
     pub(crate) fn leave_console(&mut self) {
+        self.shell.tabs.active_local = None;
         self.queries.active = None;
         if let Some(id) = self.active_console.take()
             && let Some(c) = self.consoles.get_mut(&id)

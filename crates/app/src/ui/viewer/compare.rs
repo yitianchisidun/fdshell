@@ -151,6 +151,7 @@ fn rows(ui: &mut Ui, view: &mut Comparison, draft: &str, eol: &str) {
     let stripes = theme::reading_stripes(ui);
     let gutter = ruling::Gutter::new(ui, view.rows.len(), false, ui.available_width() * 0.5 - 8.);
     scroll.show_rows(ui, h, view.rows.len(), |ui, range| {
+        ui.visuals_mut().selection.bg_fill = theme::text_selection(ui);
         for j in range {
             let (a, b, changed) = view.rows[j];
             let current = view

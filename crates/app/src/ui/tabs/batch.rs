@@ -157,7 +157,7 @@ impl Desktop {
                     || self.engines.get(&id).is_some_and(|e| e.live())
                     || self.queues.get(&id).is_some_and(|q| q.has_work())
             }
-            Tab::Audit => false,
+            Tab::Audit | Tab::Local(_) => false,
         }
     }
 
@@ -190,6 +190,7 @@ impl Desktop {
             return;
         }
         let live = targets.iter().any(|&t| match t {
+            Tab::Local(id) => self.local_live(id),
             Tab::Connection(id) => self.session_live(Some(id)),
             Tab::Redis(id) => self.consoles.get(&id).is_some_and(|c| c.connected()),
             Tab::Key(id, n) => self

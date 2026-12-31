@@ -32,6 +32,7 @@ zeroize.workspace = true
 vt100.workspace = true
 sqlx.workspace = true
 redis.workspace = true
+ed25519-dalek.workspace = true
 rustls-native-certs.workspace = true
 rustls.workspace = true
 rumqttc.workspace = true

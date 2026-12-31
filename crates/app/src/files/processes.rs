@@ -26,6 +26,7 @@ pub(crate) struct Row {
     pub tenths: u32,
     pub rss: u64,
     pub allowed: bool,
+    pub reason: Option<&'static str>,
 }
 
 fn decode(line: &[u8]) -> Result<Vec<Row>> {
@@ -35,7 +36,28 @@ fn decode(line: &[u8]) -> Result<Vec<Row>> {
     checked_rows(serde_json::from_slice(line).map_err(|_| READ_FAILED)?)
 }
 
-type Record = (u32, String, u32, u64, bool, u64);
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Blocked {
+    Unsupported,
+    Unverified,
+    Protected,
+    Denied,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Access {
+    Allowed(bool),
+    Blocked(Blocked),
+}
+
+pub(crate) const UNSUPPORTED: &str = "主机无法使用 pidfd。仅可查看进程和复制名称或 PID。";
+pub(crate) const UNVERIFIED: &str = "无法核验会话进程，已禁用停止操作。";
+pub(crate) const PROTECTED: &str = "系统或会话进程受保护。";
+pub(crate) const UNAVAILABLE: &str = "进程受保护、权限不足或主机不支持 pidfd。";
+
+type Record = (u32, String, u32, u64, Access, u64);
 
 fn checked_rows(data: Vec<Record>) -> Result<Vec<Row>> {
     if data.len() > LIMIT {
@@ -43,10 +65,19 @@ fn checked_rows(data: Vec<Record>) -> Result<Vec<Row>> {
     }
     let mut seen = HashSet::new();
     data.into_iter()
-        .map(|(pid, name, tenths, rss, allowed, start_ticks)| {
+        .map(|(pid, name, tenths, rss, access, start_ticks)| {
+            let reason = match access {
+                Access::Allowed(true) => None,
+                Access::Allowed(false) => Some(UNAVAILABLE),
+                Access::Blocked(Blocked::Unsupported) => Some(UNSUPPORTED),
+                Access::Blocked(Blocked::Unverified) => Some(UNVERIFIED),
+                Access::Blocked(Blocked::Protected) => Some(PROTECTED),
+                Access::Blocked(Blocked::Denied) => Some(DENIED),
+            };
+            let allowed = reason.is_none();
             if !(1..=4_194_304).contains(&pid)
                 || !seen.insert(pid)
-                || (pid == 1 && allowed)
+                || (allowed && (pid == 1 || start_ticks == 0))
                 || name.trim().is_empty()
                 || !super::valid_path(&name)
                 || name.chars().count() > 64
@@ -60,6 +91,7 @@ fn checked_rows(data: Vec<Record>) -> Result<Vec<Row>> {
                 tenths,
                 rss,
                 allowed,
+                reason,
             })
         })
         .collect()
@@ -179,7 +211,8 @@ async fn run(p: Profile, ctx: &egui::Context, events: &mpsc::Sender<Event>) -> R
         let password = tokio::task::spawn_blocking(move || profile.password())
             .await
             .map_err(|_| READ_FAILED)??;
-        let (command, _lease) = adapter::process_channel(&p, &password).await?;
+        let (mut command, _lease) = adapter::process_channel(&p, &password).await?;
+        command.arg("desktop");
         let super::Pipes { child, rx, tx } = super::Pipes::spawn(command)
             .await
             .map_err(|_| READ_FAILED)?;
@@ -270,6 +303,20 @@ pub(crate) struct Processes {
 }
 
 impl Processes {
+    #[cfg(test)]
+    pub(crate) fn attach_fixture(&mut self, rt: &Runtime) {
+        let (tx, events) = mpsc::channel(1);
+        let (submit, rx) = oneshot::channel();
+        let task = rt.spawn(async move {
+            let _ = rx.await;
+            drop(tx);
+        });
+        self.worker = Some(Worker {
+            task,
+            events,
+            submit: Some(submit),
+        });
+    }
     // Sort indices only. The worker expects the original snapshot index when confirming a PID.
     pub fn sorted_indices(&mut self) -> &[usize] {
         let term = self.filter.trim();
@@ -412,6 +459,24 @@ mod tests {
         let data: Vec<_> = (2..131).map(|i| (i, "a", 1, 10, true, 54)).collect();
         let line = serde_json::to_string(&data).map_err(|_| READ_FAILED)? + "\n";
         assert!(decode(line.as_bytes()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_capability_reasons_never_grant_access() -> Result<()> {
+        for (wire, reason) in [
+            ("unsupported", UNSUPPORTED),
+            ("unverified", UNVERIFIED),
+            ("protected", PROTECTED),
+            ("denied", DENIED),
+        ] {
+            let rows = decode(format!("[[88,\"app\",0,0,\"{wire}\",1]]\n").as_bytes())?;
+            assert!(!rows[0].allowed);
+            assert_eq!(rows[0].reason, Some(reason));
+            assert!(stop_index(&rows, (88, 1, "app")).is_err());
+        }
+        assert!(decode(b"[[88,\"app\",0,0,\"true\",1]]\n").is_err());
+        assert!(decode(b"[[88,\"app\",0,0,true,0]]\n").is_err());
         Ok(())
     }
 

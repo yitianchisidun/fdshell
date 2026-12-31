@@ -1,37 +1,6 @@
 //! A broker does not expose a list of topics. Index only the bounded local history.
 use super::*;
 
-#[test]
-fn trend_cache_tracks_pause_clear_and_message_direction() {
-    let ctx = crate::ui::ops_lab::scene();
-    let mut history = History::default();
-    let reading = |n: u64| Message {
-        topic: "lab/meter".into(),
-        body: format!(r#"{{"value":{n}}}"#).into_bytes(),
-        ..Default::default()
-    };
-    for i in 1..=110 {
-        history.push(reading(i), false);
-    }
-    history.push(reading(202), true);
-    history.select(7, 5);
-    let draw = |h: &mut History| {
-        crate::ui::ops_lab::frame(&ctx, vec![], |ui| h.chart(ui, 180.));
-    };
-    draw(&mut history);
-    assert_eq!(history.trend.values().len(), 100);
-    assert_eq!(history.trend.values().first(), Some(&11.));
-    assert_eq!(history.trend.values().last(), Some(&110.));
-    history.paused = Some(10);
-    draw(&mut history);
-    assert_eq!(history.trend.values().len(), 10);
-    history.clear_visible();
-    history.paused = None;
-    history.select(111, 5);
-    draw(&mut history);
-    assert_eq!(history.trend.values(), [202.]);
-}
-
 // A frozen feed may interleave hidden deliveries with live sends. The
 // revision tracks visible appends, selective clears and index-changing evictions.
 // Retain only the first row index and count per topic, never payloads or names.
@@ -177,10 +146,7 @@ impl History {
         });
         chosen
     }
-    pub(super) fn baseline(&self, row: &Record, pin: Option<u64>) -> Option<&Record> {
-        if let Some(id) = pin {
-            return self.record(id);
-        }
+    fn previous_visible(&self, row: &Record) -> Option<&Record> {
         self.rows.iter().rev().find(|r| {
             r.seq < row.seq && r.source() == row.source() && r.out == row.out && self.visible(r)
         })
@@ -199,7 +165,7 @@ impl History {
         row: &Record,
         a: &inspect::Analysis,
     ) -> (String, Option<Box<comparison::Table>>) {
-        let Some(previous) = self.baseline(row, a.active_pin()) else {
+        let Some(previous) = self.previous_visible(row) else {
             return (l("没有上一条消息").into(), None);
         };
         let mut lines = format!("#{} → #{}\n", previous.seq, row.seq);
@@ -255,30 +221,4 @@ impl History {
         }
         (lines, None)
     }
-}
-
-#[test]
-fn nested_trend_ignores_duplicate_keys_and_preserves_sequence() {
-    let ctx = crate::ui::ops_lab::scene();
-    let mut h = History::default();
-    for data in [
-        r#"{"a/b":[{"n":3}]}"#,
-        r#"{"a/b":[{"n":7,"n":9}]}"#,
-        r#"{"a/b":[{"n":5}]}"#,
-    ] {
-        h.push(
-            Message {
-                body: data.as_bytes().to_vec(),
-                ..Default::default()
-            },
-            false,
-        );
-    }
-    h.select(3, 5);
-    crate::ui::ops_lab::frame(&ctx, vec![], |ui| h.chart(ui, 180.));
-    assert_eq!(
-        h.trend.chosen.first().map(String::as_str),
-        Some("/a~1b/0/n")
-    );
-    assert_eq!(h.trend.values(), [3., 5.]);
 }

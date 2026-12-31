@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 	"time"
 )
 
@@ -40,10 +42,38 @@ type engine struct {
 	base   string
 }
 
+// The app launches one authenticated OpenSSH channel for each Engine
+// connection. The bridge receives neither an SSH password nor a command.
+type engineRelay struct {
+	Name, Ticket string
+	PID          uint32
+}
+
+var relayID = regexp.MustCompile("^[0-9a-f]{32}$")
+
+func (q request) enginePipe() (string, error) {
+	if q.Password != "" || q.TLS {
+		return "", invalid
+	}
+	if r := q.Relay; r != nil {
+		if q.Address != "ssh" || r.PID == 0 || !relayID.MatchString(r.Name) || !relayID.MatchString(r.Ticket) {
+			return "", invalid
+		}
+		return "\\\\.\\pipe\\fdshell-engine-" + r.Name, nil
+	}
+	if q.Address != "localhost:2376" {
+		return "", invalid
+	}
+	return "\\\\.\\pipe\\docker_engine", nil
+}
+
 func newEngine(ctx context.Context, q request) (*engine, error) {
 	tr := &http.Transport{DisableCompression: true, MaxResponseHeaderBytes: 65536, TLSHandshakeTimeout: 6 * time.Second}
 	base := "http://local"
 	if q.TLS {
+		if q.Relay != nil {
+			return nil, invalid
+		}
 		if len(q.Password) > 16384 {
 			return nil, invalid
 		}
@@ -64,11 +94,14 @@ func newEngine(ctx context.Context, q request) (*engine, error) {
 		tr.TLSClientConfig.Certificates = []tls.Certificate{key}
 		base = "https://" + q.Address
 	} else {
-		if q.Address != "localhost:2376" || q.Password != "" {
-			return nil, invalid
+		path, err := q.enginePipe()
+		if err != nil {
+			return nil, err
 		}
-		tr.DialContext = func(context.Context, string, string) (net.Conn, error) {
-			const path = "\\\\.\\pipe\\docker_engine"
+		if q.Relay != nil {
+			base = "http://ssh"
+		}
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 			name, err := syscall.UTF16PtrFromString(path)
 			if err != nil {
 				return nil, err
@@ -76,11 +109,33 @@ func newEngine(ctx context.Context, q request) (*engine, error) {
 			// net/http reads and writes concurrently. A synchronous Windows
 			// pipe can block the first write behind the response read.
 			const securitySQOSPresent = 0x00100000 // anonymous impersonation level
-			handle, err := syscall.CreateFile(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OVERLAPPED|securitySQOSPresent, 0)
+			var handle syscall.Handle
+			for i := 0; ; i++ {
+				handle, err = syscall.CreateFile(name, syscall.GENERIC_READ|syscall.GENERIC_WRITE, 0, nil, syscall.OPEN_EXISTING, syscall.FILE_FLAG_OVERLAPPED|securitySQOSPresent, 0)
+				if q.Relay == nil || !errors.Is(err, windows.ERROR_PIPE_BUSY) || i >= 100 {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
 			if err != nil {
 				return nil, err
 			}
 			f := os.NewFile(uintptr(handle), path)
+			if r := q.Relay; r != nil {
+				var pid uint32
+				if windows.GetNamedPipeServerProcessId(windows.Handle(handle), &pid) != nil || pid != r.PID {
+					f.Close()
+					return nil, errDenied
+				}
+				if _, err = f.WriteString(r.Ticket); err != nil {
+					f.Close()
+					return nil, err
+				}
+			}
 			return pipeConn{f}, nil
 		}
 	}

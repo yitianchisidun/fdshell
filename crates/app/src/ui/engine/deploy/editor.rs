@@ -179,7 +179,7 @@ impl Studio {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     ui.caption(l("目标"));
-                    ui.monospace(p.target());
+                    ui.monospace(p.docker_endpoint());
                     if !spec.host.is_empty() {
                         ui.monospace(format!("127.0.0.1:{} → {}", spec.host, spec.port));
                     }
@@ -206,7 +206,7 @@ impl Studio {
                     }
                 });
                 *dirty |= entry(ui, "已有网络", &mut spec.network, l("默认网络"));
-                if p.tls {
+                if !p.docker_pipe() {
                     ui.caption(l("端口绑定在引擎主机的回环地址。"));
                 }
             }

@@ -1,5 +1,7 @@
-//! One owner per stdio attachment. No cached decisions survive reconnection.
+//! Session-local by default. Only explicitly paired, timed reads may be restored.
+mod resume;
 use super::providers::{EXEC, REDIS, SQL};
+pub(crate) use resume::{Pairings, fingerprint};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -11,7 +13,9 @@ use std::{
 use tokio::sync::watch;
 
 const DENIED: &str = "ACCESS_DENIED: desktop approval declined or outside granted scope. Do not retry automatically.";
-const WAIT: &str = "APPROVAL_TIMEOUT: no operation was sent.";
+const OTHER_REQUEST: &str = "APPROVAL_NOT_COVERED: a one-time decision belongs to another request. Nothing was executed for this request. Do not retry automatically.";
+const CANCELLED: &str = "APPROVAL_CANCELLED: the original request was withdrawn. No operation was sent. Check the desktop before requesting again.";
+const WAIT: &str = "APPROVAL_TIMEOUT: no operation was sent. Check fdshell_connections and ask the user to review desktop approval before requesting again.";
 pub const ENDED: &str =
     "ACCESS_ENDED: approval expired or revoked. Verify remote outcome before any retry.";
 pub const MINUTES: [u64; 4] = [15, 60, 240, 480];
@@ -62,30 +66,49 @@ pub enum Scope {
 }
 impl Scope {
     pub fn read(self) -> bool {
-        !matches!(
-            self,
+        // Classify every new capability explicitly. No implicit read access.
+        match self {
+            Self::Monitor
+            | Self::Processes
+            | Self::FileList
+            | Self::FileRead
+            | Self::LogRead
+            | Self::DockerRead
+            | Self::DockerLogs
+            | Self::DockerHub
+            | Self::QueueBrowse
+            | Self::QueueRead
+            | Self::Snapshot
+            | Self::Directory
+            | Self::Inspect
+            | Self::Query
+            | Self::SqlCatalog
+            | Self::Get
+            | Self::RedisBrowse
+            | Self::Subscribe
+            | Self::Command(_) => true,
             Self::ProcessStop
-                | Self::FileWrite
-                | Self::FileManage
-                | Self::DockerControl
-                | Self::DockerDeploy
-                | Self::DockerManage
-                | Self::Requeue
-                | Self::QueueManage
-                | Self::Acknowledge
-                | Self::Shared
-                | Self::Retain
-                | Self::ClearRetained
-                | Self::Update
-                | Self::AddColumn
-                | Self::SqlInsert
-                | Self::SqlManage
-                | Self::Set
-                | Self::RedisHset
-                | Self::RedisExpire
-                | Self::Publish
-                | Self::Shell
-        )
+            | Self::FileWrite
+            | Self::FileManage
+            | Self::DockerControl
+            | Self::DockerDeploy
+            | Self::DockerManage
+            | Self::Requeue
+            | Self::QueueManage
+            | Self::Acknowledge
+            | Self::Shared
+            | Self::Retain
+            | Self::ClearRetained
+            | Self::Update
+            | Self::AddColumn
+            | Self::SqlInsert
+            | Self::SqlManage
+            | Self::Set
+            | Self::RedisHset
+            | Self::RedisExpire
+            | Self::Publish
+            | Self::Shell => false,
+        }
     }
     pub fn label(self) -> &'static str {
         match self {
@@ -244,44 +267,132 @@ impl Window {
 #[derive(Clone)]
 enum State {
     Pending,
+    // A sibling session was explicitly granted a paired read while we waited.
+    Follow(u64),
+    Cancelled,
+    Once(Window),
     Allowed(Vec<Scope>, Window),
     Blocked,
+    Revoked,
 }
+// A cancelled request must wake any joined requests, even when there
+// is no further traffic. A weak handle must not keep an expired channel open.
+struct Origin(std::sync::Weak<watch::Sender<State>>);
+impl Drop for Origin {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.upgrade() {
+            tx.send_if_modified(|state| {
+                if matches!(state, State::Pending) {
+                    *state = State::Cancelled;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+}
+
+pub(crate) enum Intent<'a> {
+    Preflight,
+    Operation(Option<&'a str>),
+}
+
 #[derive(Clone)]
 pub struct Prompt {
     pub id: u64,
     pub target: u64,
     pub need: Scope,
     pub choices: Vec<Scope>,
+    pub database: Option<String>,
+    once: bool,
+    // Every prompt belongs to its originating call, including preflights and writes.
+    // A sibling may wait for a decision but cannot keep a cancelled prompt alive.
+    original: Option<std::sync::Weak<Origin>>,
     revision: u64,
     wait: Window,
 }
 impl Prompt {
+    pub fn offers_once(&self) -> bool {
+        self.once
+    }
+    fn active(&self) -> bool {
+        self.original.as_ref().is_none_or(|r| r.strong_count() != 0)
+    }
     pub fn seconds(&self) -> u64 {
         self.wait.left().as_secs() + 1
     }
 }
 mod reads;
 pub(super) use reads::ReadLease;
+struct Receipt {
+    key: [u8; 32],
+    plan: [u8; 32],
+    at: Instant,
+}
 struct Slot {
+    paired: bool,
+    restored: bool,
     // Single-use preview receipts belong to exactly one approval. Keep no SQL,
     // literals or connection credentials. Expiry and revocation invalidate them.
-    previews: Vec<([u8; 32], Instant)>,
+    previews: Vec<Receipt>,
     fresh: bool,
+    timed_out: bool,
     prompt: Prompt,
-    tx: watch::Sender<State>,
+    tx: Arc<watch::Sender<State>>,
     dm_schema: Option<Arc<std::sync::OnceLock<String>>>,
 }
 #[derive(Default, Clone)]
-pub struct Session(Arc<Mutex<BTreeMap<u64, Slot>>>, reads::Cache);
+pub struct Session(
+    Arc<Mutex<BTreeMap<u64, Slot>>>,
+    reads::Cache,
+    Option<resume::Binding>,
+);
 pub struct Permit {
+    paired: bool,
+    restored: bool,
+    original: Option<Arc<Origin>>,
     rx: watch::Receiver<State>,
     scope: Scope,
     dm_schema: Option<Arc<std::sync::OnceLock<String>>>,
 }
+impl Slot {
+    // Ordinary and paired approvals compete with cancellation and sibling
+    // grants. Commit only while the original request still owns this prompt.
+    fn decide_pending(&self, decision: State) -> bool {
+        self.tx.send_if_modified(|state| {
+            if !matches!(state, State::Pending)
+                || !self.prompt.active()
+                || self.prompt.wait.left().is_zero()
+                || self.tx.receiver_count() == 0
+            {
+                return false;
+            }
+            *state = decision;
+            true
+        })
+    }
+    fn permit(&mut self, scope: Scope) -> Result<(Permit, bool), &'static str> {
+        let permit = Permit {
+            paired: self.paired,
+            restored: self.restored,
+            original: None,
+            rx: self.tx.subscribe(),
+            scope,
+            dm_schema: self.dm_schema.clone(),
+        };
+        if !permit.valid() {
+            return Err(DENIED);
+        }
+        Ok((permit, std::mem::take(&mut self.fresh)))
+    }
+}
 impl Permit {
     pub fn audit(&self, profile: &crate::Profile) -> &'static str {
         match &*self.rx.borrow() {
+            State::Once(_) => "单次读取授权",
+            State::Allowed(..) if self.restored => "恢复配对只读",
+            State::Allowed(..) if self.paired => "配对只读授权",
             State::Allowed(s, _) if s.iter().all(|k| k.read()) => "只读授权",
             State::Allowed(s, _) if s.len() == options(profile).len() => "完整授权",
             _ => "自定义授权",
@@ -289,12 +400,16 @@ impl Permit {
     }
     pub fn valid(&self) -> bool {
         self.rx.has_changed().is_ok()
-            && matches!(&*self.rx.borrow(), State::Allowed(list,w) if list.contains(&self.scope)&&!w.left().is_zero())
+            && match &*self.rx.borrow() {
+                State::Allowed(list, w) => list.contains(&self.scope) && !w.left().is_zero(),
+                State::Once(w) => self.original.is_some() && !w.left().is_zero(),
+                _ => false,
+            }
     }
     pub async fn ended(&mut self) {
         loop {
             let left = match &*self.rx.borrow() {
-                State::Allowed(_, w) => w.left(),
+                State::Allowed(_, w) | State::Once(w) => w.left(),
                 _ => return,
             };
             if left.is_zero() {
@@ -313,36 +428,45 @@ pub struct Live {
     pub scopes: Vec<Scope>,
     pub left: Duration,
     pub blocked: bool,
+    pub once: bool,
+    pub paired: bool,
 }
+pub(super) const PREVIEW_TTL: Duration = Duration::from_secs(300);
+
 impl Session {
-    pub(super) fn preview(&self, id: u64, permit: &Permit, key: [u8; 32], store: bool) -> bool {
-        let Ok(mut slots) = self.0.lock() else {
-            return false;
-        };
-        let Some(slot) = slots
+    pub(super) fn preview(
+        &self,
+        id: u64,
+        permit: &Permit,
+        key: [u8; 32],
+        store: Option<[u8; 32]>,
+    ) -> Option<[u8; 32]> {
+        let mut slots = self.0.lock().ok()?;
+        let slot = slots
             .get_mut(&id)
-            .filter(|slot| permit.rx.same_channel(&slot.tx.subscribe()) && permit.valid())
-        else {
-            return false;
-        };
-        let mut found = false;
-        slot.previews.retain(|(old, at)| {
-            if at.elapsed() >= Duration::from_secs(300) {
+            .filter(|slot| permit.rx.same_channel(&slot.tx.subscribe()) && permit.valid())?;
+        let mut found = None;
+        slot.previews.retain(|old| {
+            if old.at.elapsed() >= PREVIEW_TTL {
                 return false;
             }
-            if old == &key {
-                found = true;
+            if old.key == key {
+                found = Some(old.plan);
                 return false;
             }
             true
         });
-        if store {
+        if let Some(plan) = store {
             if slot.previews.len() >= 8 {
                 slot.previews.remove(0);
             }
-            slot.previews.push((key, Instant::now()));
+            slot.previews.push(Receipt {
+                key,
+                plan,
+                at: Instant::now(),
+            });
         }
-        store || found
+        found
     }
     pub fn clear(&self) {
         if let Ok(mut slots) = self.0.lock() {
@@ -356,24 +480,55 @@ impl Session {
             .ok()?
             .values()
             .find(|v| {
-                v.tx.receiver_count() != 0
+                v.prompt.active()
+                    && v.tx.receiver_count() != 0
                     && !v.prompt.wait.left().is_zero()
                     && matches!(*v.tx.borrow(), State::Pending)
             })
             .map(|v| v.prompt.clone())
     }
+    // Idle slot collection must never shorten a desktop decision.
+    pub(super) fn remaining(&self) -> Duration {
+        self.0.lock().map_or(Duration::ZERO, |slots| {
+            slots
+                .values()
+                .map(|slot| match &*slot.tx.borrow() {
+                    State::Allowed(_, w) => w.left(),
+                    State::Once(w) if slot.prompt.active() => w.left(),
+                    State::Pending if slot.prompt.active() && slot.tx.receiver_count() > 0 => {
+                        slot.prompt.wait.left()
+                    }
+                    _ => Duration::ZERO,
+                })
+                .max()
+                .unwrap_or_default()
+        })
+    }
     pub(super) fn describe(&self, p: &crate::Profile, revision: u64, item: &mut serde_json::Value) {
         use serde_json::json;
         let mut status = "unapproved";
+        let mut receipt = json!({"state":"no_request"});
         let mut seconds = 0;
         let mut approved = Vec::new();
-        if let Ok(slots) = self.0.lock()
-            && let Some(slot) = slots.get(&p.id).filter(|s| s.prompt.revision == revision)
+        let mut slots = self.0.lock().ok();
+        if let Some(rows) = slots.as_mut() {
+            self.sync_pair(rows, p, revision);
+        }
+        if let Some(slot) = slots
+            .as_ref()
+            .and_then(|rows| rows.get(&p.id))
+            .filter(|s| s.prompt.revision == revision)
         {
-            status = match &*slot.tx.borrow() {
-                State::Blocked => "blocked",
+            // A transport request ID is owned by the client. Only a desktop
+            // approval slot can supply this server-issued receipt.
+            let state = slot.tx.borrow();
+            status = match &*state {
+                State::Once(_) => "unapproved",
+                State::Blocked | State::Revoked => "blocked",
                 State::Pending
-                    if slot.tx.receiver_count() > 0 && !slot.prompt.wait.left().is_zero() =>
+                    if slot.prompt.active()
+                        && slot.tx.receiver_count() > 0
+                        && !slot.prompt.wait.left().is_zero() =>
                 {
                     seconds = slot.prompt.seconds();
                     "pending"
@@ -385,7 +540,31 @@ impl Session {
                 }
                 _ => "expired",
             };
+            let outcome = match &*state {
+                State::Blocked => "declined",
+                State::Revoked => "revoked",
+                State::Pending
+                    if slot.timed_out
+                        || (slot.tx.receiver_count() > 0 && slot.prompt.wait.left().is_zero()) =>
+                {
+                    "timed_out"
+                }
+                State::Pending if !slot.prompt.active() || slot.tx.receiver_count() == 0 => {
+                    "cancelled"
+                }
+                State::Once(w) if slot.prompt.active() && !w.left().is_zero() => "one_shot_in_use",
+                State::Once(_) => "one_shot_consumed",
+                State::Cancelled if slot.timed_out => "timed_out",
+                State::Cancelled => "cancelled",
+                _ => status,
+            };
+            receipt = json!({"state":outcome,"approvalId":slot.prompt.id.to_string()});
+            if slot.paired && status == "granted" {
+                receipt["sharedBy"] = json!("paired_configuration");
+                receipt["restored"] = json!(slot.restored);
+            }
         }
+        drop(slots);
         let mut tools = Vec::new();
         let mut commands = Vec::new();
         let mut inspect = Vec::new();
@@ -437,6 +616,21 @@ impl Session {
                 grant["database"] = json!(p.database);
             }
         }
+        grant["request"] = receipt;
+        grant["nextAction"] = json!(match status {
+            "blocked" => "stop",
+            "pending" => "wait",
+            "unapproved" if grant["request"]["state"] == "one_shot_in_use" => "wait",
+            "granted" => "reuse",
+            "expired"
+                if matches!(
+                    grant["request"]["state"].as_str(),
+                    Some("cancelled" | "timed_out")
+                ) =>
+                "check_desktop",
+            "unapproved" | "expired" => "call_intended_tool",
+            _ => "stop",
+        });
         item["authorization"] = grant;
         item["environment"] = json!(p.environment);
     }
@@ -446,14 +640,20 @@ impl Session {
         };
         rows.values()
             .filter_map(|slot| {
-                let (scopes, left, blocked) = match &*slot.tx.borrow() {
+                let state = slot.tx.borrow();
+                let (scopes, left, blocked) = match &*state {
+                    State::Once(w) if slot.prompt.active() && !w.left().is_zero() => {
+                        (vec![slot.prompt.need], w.left(), false)
+                    }
                     State::Allowed(s, w) if !w.left().is_zero() => (s.clone(), w.left(), false),
-                    State::Blocked => (vec![], Duration::ZERO, true),
+                    State::Blocked | State::Revoked => (vec![], Duration::ZERO, true),
                     _ => return None,
                 };
                 Some(Live {
                     target: slot.prompt.target,
                     id: slot.prompt.id,
+                    once: matches!(*state, State::Once(_)),
+                    paired: slot.paired,
                     scopes,
                     left,
                     blocked,
@@ -468,26 +668,45 @@ impl Session {
         let Some(slot) = slots.get(&target).filter(|s| s.prompt.id == id) else {
             return false;
         };
+        if slot.paired {
+            if !self.2.as_ref().is_some_and(|b| b.change(id, unblock)) {
+                return false;
+            }
+            self.1.clear_for(&slot.tx);
+            if unblock {
+                slots.remove(&target);
+            }
+            return true;
+        }
         if unblock {
-            if !matches!(*slot.tx.borrow(), State::Blocked) {
+            if !matches!(*slot.tx.borrow(), State::Blocked | State::Revoked) {
                 return false;
             }
             slots.remove(&target);
         } else {
-            slot.tx.send_replace(State::Blocked);
+            slot.tx.send_replace(State::Revoked);
             self.1.clear_for(&slot.tx);
         }
         true
     }
+    pub fn allow_once(&self, p: &Prompt) -> bool {
+        self.resolve(p, None, true)
+    }
     pub fn decide(&self, p: &Prompt, allow: Option<(Vec<Scope>, u64)>) -> bool {
+        self.resolve(p, allow, false)
+    }
+    fn resolve(&self, p: &Prompt, allow: Option<(Vec<Scope>, u64)>, once: bool) -> bool {
         let Ok(slots) = self.0.lock() else {
             return false;
         };
         let Some(v) = slots.get(&p.target).filter(|v| v.prompt.id == p.id) else {
             return false;
         };
-        if v.prompt.wait.left().is_zero() || !matches!(*v.tx.borrow(), State::Pending) {
-            return false;
+        if once {
+            // Bound the in-flight operation. This is never a reusable time grant.
+            return v.prompt.offers_once()
+                && v.prompt.need.read()
+                && v.decide_pending(State::Once(Window::new(Duration::from_secs(120))));
         }
         let state = match allow {
             Some((scopes, mins))
@@ -507,8 +726,9 @@ impl Session {
             Some(_) => return false,
             None => State::Blocked,
         };
-        v.tx.send(state).is_ok()
+        v.decide_pending(state)
     }
+    #[cfg(test)]
     pub async fn authorize(
         &self,
         p: &crate::Profile,
@@ -516,34 +736,45 @@ impl Session {
         need: Scope,
         ctx: &eframe::egui::Context,
     ) -> Result<(Permit, bool), &'static str> {
+        self.authorize_request(p, revision, need, Intent::Preflight, ctx)
+            .await
+    }
+    pub(crate) async fn authorize_request(
+        &self,
+        p: &crate::Profile,
+        revision: u64,
+        need: Scope,
+        intent: Intent<'_>,
+        ctx: &eframe::egui::Context,
+    ) -> Result<(Permit, bool), &'static str> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let (mut rx, dm_schema, wait) = 'slot: {
+        let (mut rx, dm_schema, wait, original) = 'slot: {
             let mut slots = self.0.lock().map_err(|_| DENIED)?;
+            self.sync_pair(&mut slots, p, revision);
             if let Some(v) = slots
                 .get_mut(&p.id)
                 .filter(|v| v.prompt.revision == revision)
             {
-                match &*v.tx.borrow() {
+                let observer = v.tx.subscribe();
+                let current = observer.borrow();
+                match &*current {
                     State::Pending
-                        if v.tx.receiver_count() > 0 && !v.prompt.wait.left().is_zero() =>
+                        if v.prompt.active()
+                            && v.tx.receiver_count() > 1
+                            && !v.prompt.wait.left().is_zero() =>
                     {
                         // A second call cannot overwrite the visible consent prompt or
                         // extend its deadline. Each waiter checks its own exact scope.
-                        break 'slot (v.tx.subscribe(), v.dm_schema.clone(), v.prompt.wait);
+                        drop(current);
+                        break 'slot (observer, v.dm_schema.clone(), v.prompt.wait, None);
                     }
-                    State::Blocked => return Err(DENIED),
-                    State::Allowed(scopes, w) if !w.left().is_zero() => {
-                        if !scopes.contains(&need) {
-                            return Err(DENIED);
-                        }
-                        return Ok((
-                            Permit {
-                                rx: v.tx.subscribe(),
-                                scope: need,
-                                dm_schema: v.dm_schema.clone(),
-                            },
-                            std::mem::take(&mut v.fresh),
-                        ));
+                    State::Once(w) if v.prompt.active() && !w.left().is_zero() => {
+                        return Err(OTHER_REQUEST);
+                    }
+                    State::Blocked | State::Revoked => return Err(DENIED),
+                    State::Allowed(_, w) if !w.left().is_zero() => {
+                        drop(current);
+                        return v.permit(need);
                     }
                     _ => {}
                 }
@@ -552,7 +783,16 @@ impl Session {
             if !choices.contains(&need) {
                 return Err(DENIED);
             }
+            let (sender, rx) = watch::channel(State::Pending);
+            let tx = Arc::new(sender);
+            let original = Arc::new(Origin(Arc::downgrade(&tx)));
             let prompt = Prompt {
+                once: need.read() && matches!(intent, Intent::Operation(_)),
+                original: Some(Arc::downgrade(&original)),
+                database: match intent {
+                    Intent::Operation(database) => database.map(str::to_owned),
+                    Intent::Preflight => None,
+                },
                 id: NEXT.fetch_add(1, Ordering::Relaxed),
                 target: p.id,
                 need,
@@ -561,13 +801,16 @@ impl Session {
                 wait: Window::new(DECIDE),
             };
             let wait = prompt.wait;
-            let (tx, rx) = watch::channel(State::Pending);
+            self.register_prompt(&prompt, &tx);
             let dm_schema = (p.driver == "dm" && p.database.is_empty()).then(Arc::default);
             if let Some(old) = slots.insert(
                 p.id,
                 Slot {
+                    paired: false,
+                    restored: false,
                     previews: Vec::new(),
                     fresh: true,
+                    timed_out: false,
                     prompt,
                     tx,
                     dm_schema: dm_schema.clone(),
@@ -575,20 +818,51 @@ impl Session {
             ) {
                 self.1.clear_for(&old.tx);
             }
-            (rx, dm_schema, wait)
+            (rx, dm_schema, wait, Some(original))
         };
         ctx.request_repaint();
-        tokio::time::timeout(wait.left(), rx.changed())
-            .await
-            .map_err(|_| WAIT)?
-            .map_err(|_| ENDED)?;
-        let permit = Permit {
+        match tokio::time::timeout(wait.left(), rx.changed()).await {
+            Ok(result) => result.map_err(|_| ENDED)?,
+            Err(_) => {
+                if let Ok(mut slots) = self.0.lock()
+                    && let Some(slot) = slots.get_mut(&p.id)
+                    && rx.same_channel(&slot.tx.subscribe())
+                {
+                    slot.timed_out = true;
+                }
+                ctx.request_repaint();
+                return Err(WAIT);
+            }
+        }
+        let paired = match &*rx.borrow() {
+            State::Follow(id) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = paired {
+            // Resolve through the live desktop record. Never transfer scopes or
+            // deadlines through the notification, or attach to a replacement.
+            let mut slots = self.0.lock().map_err(|_| DENIED)?;
+            self.sync_pair(&mut slots, p, revision);
+            let slot = slots
+                .get_mut(&p.id)
+                .filter(|s| s.paired && s.prompt.id == id && s.prompt.revision == revision)
+                .ok_or(ENDED)?;
+            return slot.permit(need);
+        }
+        let mut permit = Permit {
+            paired: false,
+            restored: false,
+            original,
             rx,
             scope: need,
             dm_schema,
         };
         if !permit.valid() {
-            return Err(DENIED);
+            return Err(match &*permit.rx.borrow() {
+                State::Once(_) if permit.original.is_none() => OTHER_REQUEST,
+                State::Cancelled => CANCELLED,
+                _ => DENIED,
+            });
         }
         // The first valid recipient records approval, even if the original
         // requester was cancelled while the user was deciding.
@@ -597,6 +871,7 @@ impl Session {
             .get_mut(&p.id)
             .filter(|s| s.prompt.revision == revision && permit.rx.same_channel(&s.tx.subscribe()))
             .ok_or(ENDED)?;
+        permit.paired = slot.paired;
         Ok((permit, std::mem::take(&mut slot.fresh)))
     }
 }
@@ -811,6 +1086,77 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
+    async fn paired_read_is_bounded_and_revoked_on_all_attachments() -> Result<(), &'static str> {
+        let p = target("redis", false);
+        let ctx = Context::default();
+        for reset in [true, false] {
+            let index = Pairings::default();
+            index.reset(Some(1));
+            let bound = |name| {
+                let mut s = Session::default();
+                s.bind([2; 32], name, &index);
+                s
+            };
+            let first = bound("Claude #1");
+            let second = bound("Claude #2");
+            let other = bound("Codex #3");
+            let (result, decision) = tokio::join!(biased; first.authorize(&p,1,Scope::Get,&ctx),async{
+                let q=first.pending().ok_or("no approval")?;
+                assert!(first.can_remember(&q));
+                assert!(!first.remember_read(&q,0));
+                assert!(first.remember_read(&q,15));
+                assert!(!first.can_remember(&q));
+                Ok::<_,&'static str>(q)
+            });
+            let q = decision?;
+            let (mut a, _) = result?;
+            assert_eq!(a.audit(&p), "配对只读授权");
+            let (mut b, _) = second.authorize(&p, 1, Scope::Get, &ctx).await?;
+            assert_eq!(b.audit(&p), "恢复配对只读");
+            assert!(matches!(
+                second.authorize(&p, 1, Scope::Set, &ctx).await,
+                Err(DENIED)
+            ));
+            other.describe(&p, 1, &mut serde_json::json!({}));
+            assert!(other.live().is_empty());
+            assert_eq!(index.list().len(), 1);
+            if reset {
+                index.reset(Some(2));
+            } else {
+                assert!(index.change(q.id, false));
+            }
+            tokio::time::timeout(Duration::from_millis(150), async {
+                tokio::join!(a.ended(), b.ended());
+            })
+            .await
+            .map_err(|_| "still authorized")?;
+            assert!(!a.valid() && !b.valid());
+            if !reset {
+                assert!(index.change(q.id, true));
+                second.describe(&p, 1, &mut serde_json::json!({}));
+                assert!(second.live().is_empty());
+            }
+            assert!(index.list().is_empty());
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn paired_write_requests_cannot_be_saved() -> Result<(), &'static str> {
+        let s = Session::paired_fixture("Claude #1");
+        let p = target("redis", false);
+        let ctx = Context::default();
+        let (result, decision) = tokio::join!(biased; s.authorize(&p,1,Scope::Set,&ctx),async{
+            let q=s.pending().ok_or("no approval")?;
+            assert!(!s.can_remember(&q));
+            assert!(!s.remember_read(&q,15));
+            assert!(s.decide(&q,None));
+            Ok::<_,&'static str>(())
+        });
+        decision?;
+        assert!(matches!(result, Err(DENIED)));
+        Ok(())
+    }
+    #[tokio::test]
     async fn narrowed_grants_are_isolated_cancellable_and_never_slide() -> Result<(), &'static str>
     {
         let a = Session::default();
@@ -850,6 +1196,235 @@ mod tests {
         assert!(a.live().is_empty());
         Ok(())
     }
+    #[tokio::test]
+    async fn direct_read_is_owned_only_by_the_initiating_call() -> Result<(), &'static str> {
+        let s = Session::default();
+        let ctx = Context::default();
+        let p = target("postgres", true);
+        let request =
+            || s.authorize_request(&p, 1, Scope::Query, Intent::Operation(Some("sales")), &ctx);
+        let status = || {
+            let mut item = serde_json::json!({});
+            s.describe(&p, 1, &mut item);
+            item["authorization"].clone()
+        };
+        assert_eq!(status()["nextAction"], "call_intended_tool");
+        let (first, duplicate, preflight, approval) = tokio::join!(biased;
+            request(), request(),s.authorize(&p,1,Scope::Query,&ctx),
+            async {
+                let q=s.pending().ok_or("no prompt")?;
+                assert!(q.offers_once());
+                assert_eq!(q.database.as_deref(),Some("sales"));
+                assert!(s.allow_once(&q));
+                assert!(!s.allow_once(&q));
+                Ok::<_, &'static str>(q)
+            }
+        );
+        let old = approval?;
+        let (permit, fresh) = first?;
+        assert!(fresh && permit.valid());
+        assert!(matches!(duplicate, Err(OTHER_REQUEST)));
+        assert!(matches!(preflight, Err(OTHER_REQUEST)));
+        assert_eq!(permit.audit(&p), "单次读取授权");
+        assert!(request().await.is_err());
+        assert!(s.live().first().is_some_and(|g| g.once));
+        assert_eq!(status()["status"], "unapproved");
+        assert_eq!(status()["request"]["state"], "one_shot_in_use");
+        assert_eq!(status()["nextAction"], "wait");
+        assert_eq!(status()["tools"], serde_json::json!([]));
+        drop(permit);
+        assert!(s.remaining().is_zero() && s.live().is_empty());
+        assert_eq!(status()["request"]["state"], "one_shot_consumed");
+        assert_eq!(status()["nextAction"], "call_intended_tool");
+        let (new, checked) = tokio::join!(biased;
+            request(),
+            async {
+                let q=s.pending().ok_or("fresh prompt")?;
+                assert_ne!(q.id,old.id);
+                assert!(!s.allow_once(&old));
+                assert!(s.allow_once(&q));
+                Ok::<_, &'static str>(q)
+            }
+        );
+        let (permit, _) = new?;
+        assert!(s.revoke(p.id, checked?.id, false));
+        assert_eq!(status()["nextAction"], "stop");
+        assert!(!permit.valid() && request().await.is_err());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn cancelled_origin_never_transfers_consent_to_a_waiter() -> Result<(), &'static str> {
+        let s = Session::default();
+        let ctx = Context::default();
+        let p = target("redis", true);
+        let request = || s.authorize_request(&p, 1, Scope::Get, Intent::Operation(None), &ctx);
+        let mut first = Box::pin(request());
+        let mut other = Box::pin(request());
+        tokio::select! {
+            biased;
+            _=&mut first=>return Err("unexpected first result"),
+            _=&mut other=>return Err("unexpected second result"),
+            _=std::future::ready(())=>{}
+        }
+        let q = s.pending().ok_or("prompt")?;
+        drop(first);
+        assert!(!s.allow_once(&q));
+        assert!(!s.decide(&q, Some((vec![Scope::Get], 15))));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), other)
+                .await
+                .map_err(|_| "stranded waiter")?
+                .is_err()
+        );
+        assert!(s.pending().is_none() && s.live().is_empty());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn cancelling_a_write_or_preflight_retires_the_prompt_for_all_waiters()
+    -> Result<(), &'static str> {
+        let p = target("redis", false);
+        let ctx = Context::default();
+        for (scope, intent) in [
+            (Scope::Get, Intent::Preflight),
+            (Scope::Set, Intent::Operation(None)),
+        ] {
+            let pairs = Pairings::default();
+            let session = pairs.fixture("Codex #1");
+            let mut owner = Box::pin(session.authorize_request(&p, 1, scope, intent, &ctx));
+            let mut waiter = Box::pin(session.authorize(&p, 1, Scope::Get, &ctx));
+            tokio::select! { biased;
+                _=&mut owner => return Err("unexpected approval"),
+                _=&mut waiter => return Err("unexpected waiter result"),
+                _=std::future::ready(())=>{}
+            }
+            let stale = session.pending().ok_or("missing prompt")?;
+            drop(owner);
+            assert!(!session.remember_read(&stale, 15));
+            assert!(!pairs.has_entries());
+            assert!(!session.decide(&stale, Some((options(&p), 15))));
+            assert!(session.pending().is_none());
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(1), waiter).await,
+                Ok(Err(CANCELLED))
+            ));
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn paired_approval_resolves_siblings_without_extending_to_writes()
+    -> Result<(), &'static str> {
+        let p = target("redis", false);
+        let ctx = Context::default();
+        for revoke in [false, true] {
+            let pairs = Pairings::default();
+            let owner = pairs.fixture("Codex #1");
+            let sibling = |name| {
+                let mut s = Session::default();
+                s.bind([3; 32], name, &pairs);
+                s
+            };
+            let reader = sibling("Codex #2");
+            let writer = sibling("Codex #3");
+            let unrelated = sibling("Claude #4");
+            let (a, b, c, d, decision) = tokio::join!(biased;
+            owner.authorize(&p,1,Scope::Get,&ctx),
+            reader.authorize(&p,1,Scope::Get,&ctx),
+            writer.authorize(&p,1,Scope::Set,&ctx),
+            unrelated.authorize(&p,1,Scope::Get,&ctx),
+            async {
+                let prompt = owner.pending().ok_or("owner")?;
+                let old = reader.pending().ok_or("second prompt")?;
+                assert!(owner.remember_read(&prompt,15));
+                assert!(reader.pending().is_none() && writer.pending().is_none());
+                assert!(!reader.decide(&old, Some((options(&p), 15))));
+                let other = unrelated.pending().ok_or("app isolation")?;
+                assert!(unrelated.decide(&other, None));
+                if revoke {
+                    assert!(pairs.change(prompt.id,false));
+                }
+                // Discovery may consume the wakeup before the waiter runs.
+                let mut info=serde_json::json!({});
+                reader.describe(&p,1,&mut info);
+                assert_eq!(info["authorization"]["status"], if revoke { "blocked" } else { "granted" });
+                Ok::<_, &'static str>(())
+            });
+            decision?;
+            assert!(c.is_err() && d.is_err());
+            if revoke {
+                assert!(a.is_err() && b.is_err());
+            } else {
+                assert!(a?.0.valid());
+                let (permit, fresh) = b?;
+                assert!(fresh && permit.restored && permit.valid());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn preflight_and_write_cannot_claim_one_time_reads() -> Result<(), &'static str> {
+        let p = target("redis", false);
+        let ctx = Context::default();
+        for (scope, intent) in [
+            (Scope::Get, Intent::Preflight),
+            (Scope::Set, Intent::Operation(None)),
+        ] {
+            let s = Session::default();
+            let (result, checked) = tokio::join!(biased;
+                s.authorize_request(&p,1,scope,intent,&ctx),
+                async {
+                    let q=s.pending().ok_or("prompt")?;
+                    assert!(!q.offers_once() && !s.allow_once(&q));
+                    assert!(s.decide(&q,None));
+                    Ok::<_, &'static str>(())
+                }
+            );
+            checked?;
+            assert!(result.is_err());
+        }
+        Ok(())
+    }
+    #[tokio::test]
+    async fn receipt_distinguishes_cancel_timeout_and_expiry() -> Result<(), &'static str> {
+        let a = Session::default();
+        let p = target("postgres", true);
+        let ctx = eframe::egui::Context::default();
+        let receipt = |revision| {
+            let mut item = serde_json::json!({});
+            a.describe(&p, revision, &mut item);
+            item["authorization"]["request"].clone()
+        };
+        assert_eq!(receipt(1)["state"], "no_request");
+        let prompt = {
+            let mut pending = std::pin::pin!(a.authorize(&p, 1, Scope::Query, &ctx));
+            tokio::select! {
+                biased;
+                _ = &mut pending => return Err("authorization must wait"),
+                _ = std::future::ready(()) => a.pending().ok_or("prompt")?,
+            }
+        };
+        assert_eq!(receipt(1)["state"], "cancelled");
+        assert_eq!(receipt(1)["approvalId"], prompt.id.to_string());
+        assert_eq!(receipt(2)["state"], "no_request");
+        let (response, timed) = tokio::join!(biased;
+            a.authorize(&p,1,Scope::Query,&ctx),
+            async {
+                let now = a.pending().ok_or("new prompt")?;
+                assert_ne!(now.id, prompt.id);
+                a.0.lock().map_err(|_| "slots")?.get_mut(&p.id).ok_or("slot")?.prompt.wait.wall -= DECIDE;
+                assert!(a.pending().is_none());
+                assert!(!a.decide(&now,None));
+                assert_eq!(receipt(1)["state"], "timed_out");
+                a.clear();
+                Ok::<(), &'static str>(())
+            }
+        );
+        timed?;
+        assert!(response.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn denial_cancel_expiry_and_replacement() -> Result<(), &'static str> {
         let a = Session::default();

@@ -9,6 +9,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 #[cfg(test)]
 mod queue_lab;
+mod read;
 #[cfg(test)]
 mod rpc_lab;
 #[cfg(test)]
@@ -19,18 +20,45 @@ mod tests;
 const LIMIT: usize = 5799;
 const LARGE: &str = "RESULT_TOO_LARGE: reduce limit or inspect in desktop. Do not retry writes.";
 
+pub(super) fn directory(kind: Kind) -> bool {
+    use Kind::*;
+    matches!(
+        kind,
+        KafkaList
+            | KafkaBrokers
+            | KafkaPartitions
+            | KafkaGroups
+            | KafkaLag
+            | RocketList
+            | RocketRoute
+            | RabbitList
+            | RabbitExchanges
+            | RabbitBindings
+    )
+}
+
 pub(super) fn optional(kind: Kind) -> &'static [&'static str] {
     match kind {
+        _ if directory(kind) => &["offset", "filterText"],
         Kind::KafkaRead => &[
             "timestamp",
             "includeHeaders",
             "messageKey",
             "keyEncoding",
             "headers",
+            "filterText",
+            "metadataOnly",
+            "withProgress",
         ],
-        Kind::RocketRead => &["timestamp", "messageKey"],
+        Kind::RocketRead => &[
+            "timestamp",
+            "messageKey",
+            "filterText",
+            "metadataOnly",
+            "withProgress",
+        ],
         Kind::KafkaPublish => &["encoding", "keyEncoding", "headers"],
-        Kind::Subscribe | Kind::Shared => &["qos", "includeProperties", "encoding"],
+        Kind::Subscribe | Kind::Shared => &["qos", "includeProperties", "encoding", "metadataOnly"],
         Kind::Publish | Kind::Retain => &[
             "encoding",
             "expiry",
@@ -45,7 +73,8 @@ pub(super) fn optional(kind: Kind) -> &'static [&'static str] {
 
 fn choices(kind: Kind, field: &str) -> &'static [&'static str] {
     match (kind, field) {
-        (Kind::Subscribe | Kind::Shared, "includeProperties")
+        (Kind::Subscribe | Kind::Shared, "includeProperties" | "metadataOnly")
+        | (Kind::KafkaRead | Kind::RocketRead, "metadataOnly" | "withProgress")
         | (Kind::KafkaRead, "includeHeaders") => &["false", "true"],
         (Kind::ClearRetained, "qos") => &["1", "2"],
         (Kind::Publish | Kind::Retain | Kind::Subscribe | Kind::Shared, "qos") => &["0", "1", "2"],
@@ -70,6 +99,23 @@ pub(super) fn schema(kind: Kind, props: &mut Value) {
         }
         let prop = &mut props[field];
         match (kind, field) {
+            (_, "offset") if directory(kind) => {
+                *prop = json!({"type":"string","pattern":"^(0|[1-9][0-9]{0,8})$","description":"Start at 0 for rows + nextOffset."});
+            }
+            (_, "filterText") if directory(kind) => {
+                *prop = json!({"type":"string","minLength":1,"maxLength":256,"description":"Literal in Name, Key or Info. Paged."});
+            }
+            (KafkaRead | RocketRead, "filterText") => {
+                *prop = json!({"type":"string","minLength":1,"maxLength":256,"description":"Case-sensitive substring in UTF-8 bodies of this batch only."});
+            }
+            (KafkaRead | RocketRead, "withProgress") => {
+                prop["description"] = json!(
+                    "Return rows, scanned and nextOffset even on a filtered miss. Omit timestamp on continuation."
+                );
+            }
+            (KafkaRead | RocketRead | Subscribe | Shared, "metadataOnly") => {
+                prop["description"] = json!("Return byte count instead of payload.");
+            }
             (KafkaPartitions | KafkaLag | KafkaRead | KafkaPublish | KafkaCreate, "target")
             | (KafkaCreate, "confirmTarget") => {
                 let mut excluded = vec![".", ".."];
@@ -281,6 +327,26 @@ pub(super) fn validate(kind: Kind, args: &Value) -> Option<()> {
             return None;
         }
     }
+    if optional(kind).contains(&"filterText")
+        && let Some(filter) = args.get("filterText")
+    {
+        let filter = filter.as_str()?;
+        if filter.trim().is_empty() || filter.len() > 256 || filter.chars().any(char::is_control) {
+            return None;
+        }
+    }
+    if directory(kind)
+        && let Some(offset) = args.get("offset")
+    {
+        let offset = offset.as_str()?;
+        if offset.is_empty()
+            || offset.len() > 9
+            || (offset != "0" && offset.starts_with('0'))
+            || !offset.bytes().all(|c| c.is_ascii_digit())
+        {
+            return None;
+        }
+    }
     let target = text(args, "target");
     if matches!(
         kind,
@@ -368,7 +434,12 @@ fn request(kind: Kind, op: &str, args: &Value) -> Option<Request> {
         .parse()
         .unwrap_or_default(),
         timestamp: get("timestamp").parse().unwrap_or_default(),
-        offset: get("offset").parse().unwrap_or(-1),
+        // The directory cursor is local. Never reinterpret it as a message position.
+        offset: if op == "read" {
+            get("offset").parse().ok()?
+        } else {
+            -1
+        },
         limit: get("limit").parse().unwrap_or(1),
         key: match op {
             "lag" => get("group"),
@@ -389,26 +460,6 @@ fn request(kind: Kind, op: &str, args: &Value) -> Option<Request> {
         r.binary = get("encoding") == "base64";
     }
     Some(r)
-}
-
-fn queue_result(items: &[queue::Item], headers: bool) -> Result<String, &'static str> {
-    let mut out = String::from("[");
-    for item in items {
-        if out.len() != 1 {
-            out.push(',');
-        }
-        let mut value = serde_json::to_value(item).map_err(|_| FAILED)?;
-        if headers {
-            value["Kafka"] =
-                serde_json::to_value(item.kafka.as_ref().ok_or(FAILED)?).map_err(|_| FAILED)?;
-        }
-        out.push_str(&value.to_string());
-        if out.len() >= LIMIT {
-            return Err(LARGE);
-        }
-    }
-    out.push(']');
-    Ok(out)
 }
 
 // Keep explicit broker replies. A transport failure cannot tell us whether
@@ -462,26 +513,27 @@ pub(super) async fn queue_call(
     {
         return Err(INVALID);
     }
-    let mut items = queue::run(p, secret, &r)
+    let items = queue::run(p, secret, &r)
         .await
         .map_err(|error| queue_error(error, r.write()))?;
     if matches!(op, "probe" | "declare" | "exchange" | "bind" | "create") {
         return Ok(format!("OK {op}"));
     }
-    if matches!(kind, Kind::KafkaRead) {
-        filter_kafka(&mut items, &args)?;
-    }
-    queue_result(&items, args["includeHeaders"] == "true")
+    read::queue_result(kind, items, &args)
 }
 
 fn sample(m: Message, args: &Value) -> Result<String, &'static str> {
-    if m.body.len() + m.topic.len() > LIMIT
-        || (args["includeProperties"] == "true" && m.size() > LIMIT)
+    let metadata = args["metadataOnly"] == "true";
+    let omitted = if metadata { m.body.len() } else { 0 };
+    if m.body.len() + m.topic.len() - omitted > LIMIT
+        || (args["includeProperties"] == "true" && m.size() - omitted > LIMIT)
     {
         return Err(LARGE);
     }
     let mut result = json!({"topic":m.topic,"retained":m.retain,"qos":m.qos});
-    if args["encoding"] != "base64"
+    if metadata {
+        result["payloadBytes"] = json!(m.body.len());
+    } else if args["encoding"] != "base64"
         && let Ok(s) = std::str::from_utf8(&m.body)
     {
         result["payload"] = json!(s);

@@ -1,5 +1,6 @@
 """Test real OpenSSH in a disposable Alpine guest. --desktop waits for a local stop file."""
 import argparse
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -60,7 +61,7 @@ def pin(guest, root, port, package_count):
     print(f"Verified {package_count} packages and pinned Ed25519 login as UID 1044", flush=True)
 
 
-def exercise(root, tests, app, minutes, python_packages=None, editor_packages=None):
+def exercise(root, tests, app, minutes, python_packages=None, editor_packages=None, engine=False):
     with socket.socket() as reservation:
         reservation.bind((HOST, 0))
         port = reservation.getsockname()[1]
@@ -68,9 +69,9 @@ def exercise(root, tests, app, minutes, python_packages=None, editor_packages=No
     (root / "expires").write_text(str(expires), encoding="ascii")
     (root / "port").write_text(str(port), encoding="ascii")
     lab = Path(os.environ["LOCALAPPDATA"]) / "fdshell-test-services/docker"
-    package_count = build_image(lab, root, python_packages, editor_packages)
+    package_count = build_image(lab, root, python_packages, editor_packages, engine)
     args = [lab / "qemu/qemu-system-x86_64.exe", "-name", "fdshell-ssh-test",
-            "-machine", "pc,accel=tcg", "-cpu", "max", "-smp", "2", "-m", "1024",
+            "-machine", "pc,accel=tcg", "-cpu", "max", "-smp", "2", "-m", "2048" if engine else "1024",
             "-display", "none", "-monitor", "none", "-no-reboot", "-serial", "file:serial.log",
             "-kernel", lab / "linux", "-initrd", "ssh.initrd",
             "-append", "console=ttyS0 quiet panic=1 random.trust_cpu=on",
@@ -80,12 +81,18 @@ def exercise(root, tests, app, minutes, python_packages=None, editor_packages=No
     (root / "serial.log").unlink(missing_ok=True)
     with subprocess.Popen(args, cwd=root, creationflags=subprocess.CREATE_NO_WINDOW) as guest:
         try:
-            pin(guest, root, port, package_count)
+            try:
+                pin(guest, root, port, package_count)
+            except (RuntimeError,TimeoutError):
+                if engine and (root / "serial.log").is_file():
+                    print((root / "serial.log").read_bytes()[-1300:].decode(errors="replace"))
+                raise
             data = str(root / "test")
             env = dict(os.environ, LOCALAPPDATA=data, APPDATA=data, TEMP=data, TMP=data)
             env.pop("FDSHELL_SSH_VM_EXPECT_PROC", None)
             env.pop("FDSHELL_SSH_VM_VIM", None)
-            cases = ["ui::ssh::reconnect::vm::ssh_vm_real",
+            cases = ["docker::transport::ssh_engine_roundtrip",
+                     "ui::ssh::reconnect::vm::ssh_vm_real",
                      "ui::ssh::reconnect::vm::editor::editor_navigation"]
             if editor_packages is not None:
                 env["FDSHELL_SSH_VM_VIM"] = "1"
@@ -95,6 +102,12 @@ def exercise(root, tests, app, minutes, python_packages=None, editor_packages=No
                 # it last so it cannot obscure the single verified sleeper.
                 cases.extend(["ui::viewer::log::tests::ssh_vm_log_windows",
                               "mcp::providers::ssh::tests::ssh_mcp_isolated_exec_and_sample"])
+            if engine:
+                serial = (root / "serial.log").read_bytes()
+                if b"Engine fixture 29.10.2" not in serial:
+                    raise RuntimeError("Unexpected Engine version")
+                print("Verified isolated Docker Engine 29.10.2", flush=True)
+                cases = ["docker::transport::ssh_engine_roundtrip"]
             for case in cases:
                 result = subprocess.run(
                     [tests, case, "--exact", "--ignored", "--nocapture"],
@@ -125,9 +138,27 @@ def exercise(root, tests, app, minutes, python_packages=None, editor_packages=No
     print("Guest stopped", flush=True)
 
 
+@contextmanager
+def guest_directory():
+    directory = tempfile.TemporaryDirectory(prefix="fdshell-ssh-")
+    try:
+        yield Path(directory.name)
+    finally:
+        # Windows sometimes holds a handle to the test or protocol helper after exit.
+        for attempt in range(30):
+            try:
+                directory.cleanup()
+                break
+            except PermissionError:
+                if attempt == 29:
+                    raise
+                time.sleep(.1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--desktop", action="store_true")
+    parser.add_argument("--docker", action="store_true", help="Run only the SSH transport test against an isolated Docker Engine 29.10.2")
     extras = parser.add_mutually_exclusive_group()
     extras.add_argument("--python-packages", type=Path, metavar="DIR",
                         help="signed Alpine APKINDEX.tar.gz plus OpenSSH, Python 3 and their APK dependencies")
@@ -137,8 +168,7 @@ def main():
     args = parser.parse_args()
     if not 5 <= args.minutes <= 240:
         parser.error("Choose 5 to 240 minutes")
-    with tempfile.TemporaryDirectory(prefix="fdshell-ssh-") as folder:
-        root = Path(folder)
+    with guest_directory() as root:
         records, built = compile_tests(REPO)
         # Another local job may relink the shared Cargo output while the VM boots.
         tests = root / "ssh-tests.exe"
@@ -149,7 +179,7 @@ def main():
                         "-N", "", "-C", "fixture", "-f", "identity"], check=True, cwd=root)
         with ThreadPoolExecutor(max_workers=1) as worker:
             app = worker.submit(desktop, REPO, root, records) if args.desktop else None
-            exercise(root, tests, app, args.minutes, args.python_packages, args.editor_packages)
+            exercise(root, tests, app, args.minutes, args.python_packages, args.editor_packages, args.docker)
 
 
 if __name__ == "__main__":

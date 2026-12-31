@@ -514,24 +514,9 @@ fn mqtt_service_views() -> TestResult {
     );
     steps(
         &mut mqtt,
-        &[
-            l("消息详情"),
-            "Base64",
-            l("对比上一条"),
-            "#mqtt-compare",
-            l("对比上一条"),
-            l("趋势"),
-            "reading",
-            "#mqtt-fields",
-            "voltage",
-            "#mqtt-trend",
-        ],
+        &[l("消息详情"), "Base64", l("对比上一条"), "#mqtt-compare"],
     )?;
-    assert_eq!(
-        mqtt.history.trend.chosen.first().map(String::as_str),
-        Some("/voltage")
-    );
-    assert_eq!(mqtt.history.trend.values(), [212., 208.]);
+    assert!(mqtt.history.rendered.contains("/voltage  212 → 208"));
     let selected = mqtt.history.selected;
     steps(
         &mut mqtt,

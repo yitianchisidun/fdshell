@@ -1,49 +1,36 @@
-use super::view::{copy, icon};
+use super::view::copy;
 use super::*;
 
 #[derive(Default)]
 pub(super) struct Analysis {
-    pub pin: Option<u64>,
     pub ignore: String,
     pub inspect: Option<u64>,
     pub listening: bool,
-    pub removed: bool,
-    pub previous: bool,
     pub dirty: bool,
     trace: trace::Trace,
     comparison: String,
     table: Option<Box<comparison::Table>>,
-    tab: usize,
+    action: Action,
 }
+#[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Action {
-    Pin,
+    #[default]
     Diff,
     Trace,
-    Trend,
+}
+pub(super) fn menu(ui: &mut Ui) -> Option<Action> {
+    for (icon, name, act) in [
+        ("sync-data", "对比字段", Action::Diff),
+        ("search", "查找关联记录", Action::Trace),
+    ] {
+        if menu_item(ui, icon, l(name)).clicked() {
+            return Some(act);
+        }
+    }
+    ui.separator();
+    None
 }
 impl Analysis {
-    pub(super) fn active_pin(&self) -> Option<u64> {
-        self.pin.filter(|_| !self.previous)
-    }
-    pub(super) fn menu(&self, ui: &mut Ui, r: &Record) -> Option<Action> {
-        let pin = if self.pin == Some(r.seq) {
-            ("unpin-column", "取消固定基准", Action::Pin)
-        } else {
-            ("pin-column", "固定为基准", Action::Pin)
-        };
-        for (icon, name, act) in [
-            pin,
-            ("sync-data", "对比字段", Action::Diff),
-            ("search", "查找关联记录", Action::Trace),
-            ("pulse", "趋势", Action::Trend),
-        ] {
-            if menu_item(ui, icon, l(name)).clicked() {
-                return Some(act);
-            }
-        }
-        ui.separator();
-        None
-    }
     fn close(&mut self) {
         self.inspect = None;
         self.trace = trace::Trace::default();
@@ -51,30 +38,16 @@ impl Analysis {
         self.table = None;
         self.listening = false;
     }
-    fn unpin(&mut self) {
-        self.pin = None;
-        self.previous = false;
-        self.removed = true;
-        self.comparison.clear();
-        self.table = None;
-    }
 }
 impl History {
     pub(super) fn removed(&mut self, id: u64) {
         if self.analysis.inspect == Some(id) {
             self.analysis.close();
         }
-        if self.analysis.pin == Some(id) {
-            self.analysis.unpin();
-        }
-        if self.mode == 4
-            && self
-                .selected
-                .is_some_and(|seq| id < seq || self.analysis.removed)
-        {
+        if self.mode == 4 && self.selected.is_some_and(|seq| id < seq) {
             self.analysis.dirty = true;
         }
-        if self.analysis.inspect.is_some_and(|i| id < i) && self.analysis.active_pin().is_none() {
+        if self.analysis.inspect.is_some_and(|i| id < i) {
             self.analysis.comparison.clear();
             self.analysis.table = None;
         }
@@ -88,38 +61,16 @@ impl History {
     pub(super) fn inspect(&mut self, ui: &Ui, action: Option<(u64, Action)>) {
         let ctx = ui.ctx();
         let mut a = std::mem::take(&mut self.analysis);
-        if std::mem::take(&mut a.removed) {
-            feedback::post(ctx, feedback::Tone::Warning, "基准消息已移除");
-        }
         let mut refresh = false;
         if let Some((id, act)) = action {
             a.close();
             a.inspect = Some(id);
-            a.tab = match act {
-                Action::Pin => {
-                    a.pin = (a.pin != Some(id)).then_some(id);
-                    a.previous = false;
-                    a.inspect = None;
-                    feedback::success(
-                        ctx,
-                        if a.pin.is_some() {
-                            "已固定基准"
-                        } else {
-                            "已取消固定基准"
-                        },
-                    );
-                    refresh = true;
-                    0
-                }
-                Action::Diff => 0,
-                Action::Trace => {
-                    if let Some(r) = self.record(id) {
-                        a.trace = trace::Trace::open(self, r);
-                    }
-                    1
-                }
-                Action::Trend => 2,
-            };
+            a.action = act;
+            if act == Action::Trace
+                && let Some(r) = self.record(id)
+            {
+                a.trace = trace::Trace::open(self, r);
+            }
             ctx.request_repaint();
         }
         if let Some(id) = a.inspect {
@@ -136,50 +87,31 @@ impl History {
             return false;
         };
         let ctx = ui.ctx();
-        let header = if a.tab == 2 {
-            format!("{} · {}", r.label(), r.msg.topic)
-        } else {
-            format!("#{id} · {} · {} · {}", r.label(), r.stamp(), r.msg.topic)
-        };
+        let header = format!("#{id} · {} · {} · {}", r.label(), r.stamp(), r.msg.topic);
         let mut refresh = false;
         let mut close = false;
         let mut jump = None;
         let dialog = theme::dialog(ctx, ui.id().with(("message-inspect", id))).show(ctx, |ui| {
             ui.set_width((ctx.content_rect().width() - 70.).clamp(230., 720.));
-            // Modal areas start at 400 pt. Let the screen bound the plot and
-            // its labels together instead of clipping the time axis.
             ui.set_max_height((ctx.content_rect().height() - 64.).max(120.));
-            close = theme::inspection_heading(ui, l(["对比字段", "查找关联记录", "趋势"][a.tab]));
+            close = theme::inspection_heading(
+                ui,
+                l(match a.action {
+                    Action::Diff => "对比字段",
+                    Action::Trace => "查找关联记录",
+                }),
+            );
             ui.add(egui::Label::new(header).truncate());
-            if a.tab == 2 {
-                ui.add_space(5.);
-            }
             let body = (ctx.content_rect().height() - 150.).max(80.);
-            let height = (body - if a.tab == 0 { 73. } else { 0. }).clamp(146., 412.);
+            let height = (body - if a.action == Action::Diff { 73. } else { 0. }).clamp(146., 412.);
             egui::ScrollArea::vertical()
-                .id_salt(("inspection-body", a.tab, id))
+                .id_salt(("inspection-body", a.action, id))
                 .max_height(body)
-                .show(ui, |ui| match a.tab {
-                    0 => {
+                .show(ui, |ui| match a.action {
+                    Action::Diff => {
                         let Some(row) = self.record(id) else { return };
                         ui.horizontal_wrapped(|ui| {
-                            if let Some(pin) = a.pin {
-                                for (prev, label) in [
-                                    (true, l("对比上一条").to_owned()),
-                                    (false, format!("{} #{pin}", l("固定基准"))),
-                                ] {
-                                    if theme::option(ui, a.previous == prev, label).clicked() {
-                                        a.previous = prev;
-                                        refresh = true;
-                                    }
-                                }
-                                if icon(ui, "unpin-column", "取消固定基准") {
-                                    a.unpin();
-                                    refresh = true;
-                                }
-                            } else {
-                                ui.label(l("对比上一条"));
-                            }
+                            ui.label(l("对比上一条"));
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -201,11 +133,7 @@ impl History {
                             (a.comparison, a.table) = self.comparison(row, a);
                         }
                         if let Some(table) = &mut a.table {
-                            if let Some(path) = table.show(ui, height) {
-                                self.focus_field(id, path);
-                                a.tab = 2;
-                                ctx.request_repaint();
-                            }
+                            table.show(ui, height);
                             return;
                         }
                         egui::ScrollArea::both().max_height(height).show(ui, |ui| {
@@ -213,23 +141,12 @@ impl History {
                             ui.monospace(text);
                         });
                     }
-                    1 => {
+                    Action::Trace => {
                         let Some(r) = self.record(id) else { return };
                         if r.out && !r.msg.response.is_empty() && !a.listening {
                             ui.label(l("未监听响应主题"));
                         }
                         jump = a.trace.show(ui, self, r, height);
-                    }
-                    _ => {
-                        if a.table.is_some() && theme::option(ui, false, l("返回对比")).clicked()
-                        {
-                            a.tab = 0;
-                            ctx.request_repaint();
-                            return;
-                        }
-                        let selected = self.selected.replace(id);
-                        self.chart(ui, height);
-                        self.selected = selected;
                     }
                 });
         });
@@ -238,6 +155,7 @@ impl History {
         {
             let mode = r.detail_mode();
             if !self.visible(r) {
+                self.before_isolation = None;
                 self.scope = Topic::All;
                 self.direction = None;
                 self.search.clear();
@@ -288,7 +206,7 @@ fn responses_match_direction_topic_and_bytes() {
 }
 
 #[test]
-fn pin_survives_filters_and_previous_mode_but_not_removal_or_clear() {
+fn previous_visible_updates_on_removal_and_clear() {
     let mut h = History::default();
     for n in 1..=3 {
         h.push(
@@ -300,22 +218,11 @@ fn pin_survives_filters_and_previous_mode_but_not_removal_or_clear() {
             false,
         );
     }
-    h.analysis.pin = Some(1);
-    h.search = "3".into();
     h.select(3, 4);
-    assert!(h.rendered.contains("#1 → #3"));
-    h.analysis.previous = true;
-    assert!(h.baseline(&h.rows[2], h.analysis.active_pin()).is_none());
-    assert_eq!(h.analysis.pin, Some(1));
-    h.search.clear();
-    assert!(h.compare(&h.rows[2]).contains("#2 → #3"));
-    h.analysis.previous = false;
-    h.remove_local(1);
-    assert!(h.analysis.removed && h.analysis.pin.is_none());
     assert!(h.rendered.contains("#2 → #3"));
-    h.analysis.pin = Some(2);
+    h.remove_local(2);
+    assert!(h.rendered.contains("#1 → #3"));
     h.clear_visible();
-    assert!(h.analysis.pin.is_none() && h.analysis.removed);
     assert!(h.rendered.is_empty());
 }
 
@@ -378,7 +285,7 @@ fn analysis_sheets_have_accessible_close_and_stable_content() -> crate::ui::ops_
             );
             h.rows.back_mut().ok_or("missing row")?.time = 1798513286000 + i * 1000;
         }
-        for tab in 0..3 {
+        for tab in 0..2 {
             let mut pos = egui::Pos2::ZERO;
             for frame in 0..11 {
                 let events = match frame {
@@ -407,7 +314,6 @@ fn analysis_sheets_have_accessible_close_and_stable_content() -> crate::ui::ops_
                                 14,
                                 match tab {
                                     0 => Action::Diff,
-                                    1 => Action::Trend,
                                     _ => Action::Trace,
                                 },
                             ));
@@ -431,25 +337,6 @@ fn analysis_sheets_have_accessible_close_and_stable_content() -> crate::ui::ops_
                     assert_eq!(h.analysis.inspect, Some(14));
                     if tab == 0 {
                         assert!(h.analysis.table.is_some());
-                    }
-                    if tab == 1 {
-                        assert_eq!(h.trend.values().len(), 14);
-                        for shape in &out.shapes {
-                            if let egui::Shape::Text(t) = &shape.shape {
-                                assert!(
-                                    t.pos.x + t.galley.size().x <= width + 1.,
-                                    "{} outside {width}",
-                                    t.galley.text()
-                                );
-                            }
-                        }
-                        assert!(
-                            out.shapes
-                                .iter()
-                                .any(|s| matches!(&s.shape,egui::Shape::Text(t)
-                            if t.galley.text().contains("#14") && s.clip_rect.contains(t.pos))),
-                            "trend sample readout must be visible without scrolling"
-                        );
                     }
                 }
             }

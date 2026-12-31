@@ -5,6 +5,9 @@ use std::num::NonZeroU16;
 type Parser = vt100::Parser<Location>;
 
 pub(super) fn resize(p: &mut Parser, rows: NonZeroU16, cols: NonZeroU16) {
+    if p.screen().size() != (rows, cols) {
+        p.callbacks_mut().resizing();
+    }
     let old = p.screen().cursor_position().0;
     p.set_size(rows, cols);
     if p.screen().alternate_screen() {

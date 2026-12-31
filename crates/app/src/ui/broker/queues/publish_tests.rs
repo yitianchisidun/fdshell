@@ -167,3 +167,50 @@ fn queue_lab_one_click() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn queue_reuse_requires_confirmation_and_preserves_routing() -> crate::ui::ops_lab::TestResult {
+    use crate::ui::ops_lab::{click, frame, scene};
+    for driver in ["kafka", "rocketmq", "rabbitmq"] {
+        let ctx = scene();
+        theme::reduce_motion(&ctx, true);
+        let mut p = Profile::new(driver);
+        p.name = "lab".into();
+        p.host = "localhost".into();
+        p.protect = false;
+        let mut w = Workspace::default();
+        w.request.op = driver.to_owned();
+        w.request.payload = "draft".into();
+        w.request.target = "destination".into();
+        w.request.key = "key1".into();
+        w.append(
+            Item {
+                name: "source".into(),
+                body: Some(STANDARD.encode("new text")),
+                ..Default::default()
+            },
+            false,
+        );
+        let seq = w.history.seq;
+        for (label, body) in [("取消", "draft"), ("替换", "new text")] {
+            w.history.pending_reuse = Some(seq);
+            click(&ctx, l(label), |ui| w.resolve_reuse(ui.ctx(), &p))?;
+            assert_eq!(w.request.payload, body);
+            assert_eq!(w.request.target, "destination");
+            assert_eq!(w.request.key, "key1");
+            assert!(w.pending.is_none() && w.history.pending_reuse.is_none());
+        }
+        assert!(w.compose && !w.format && w.valid_payload());
+        w.request.payload.clear();
+        p.protect = true;
+        w.history.pending_reuse = Some(seq);
+        frame(&ctx, vec![], |ui| w.resolve_reuse(ui.ctx(), &p));
+        assert!(w.request.payload.is_empty() && w.history.pending_reuse.is_none());
+        p.protect = false;
+        w.history.pending_reuse = Some(seq);
+        w.history.remove_local(seq);
+        frame(&ctx, vec![], |ui| w.resolve_reuse(ui.ctx(), &p));
+        assert!(w.request.payload.is_empty() && w.history.pending_reuse.is_none());
+    }
+    Ok(())
+}

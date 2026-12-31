@@ -456,10 +456,36 @@ pub(super) fn branch_row(
     hit.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+#[derive(Clone, Copy)]
+enum Creation {
+    Connection(&'static str),
+    Local(crate::terminal::LocalShell),
+}
+
+// Folder menus can create saved connections only.
 pub(super) fn creation_choices(ui: &mut Ui, scope: Category) -> Option<&'static str> {
+    match creation_menu(ui, scope, false)? {
+        Creation::Connection(driver) => Some(driver),
+        Creation::Local(_) => None,
+    }
+}
+
+fn creation_menu(ui: &mut Ui, scope: Category, local: bool) -> Option<Creation> {
     ui.set_width(MENU_WIDTH);
     ui.spacing_mut().item_spacing.y = 0.;
-    let mut rows = Vec::with_capacity(10);
+    let mut rows = Vec::with_capacity(15);
+    if local {
+        use crate::terminal::LocalShell;
+        for shell in [LocalShell::PowerShell, LocalShell::Cmd] {
+            rows.push((
+                menu_item(ui, "command", shell.label()).on_hover_text(LocalShell::privilege_hint()),
+                Creation::Local(shell),
+            ));
+        }
+        ui.add_space(3.);
+        ui.separator();
+        ui.add_space(3.);
+    }
     for group in [
         Category::Ssh,
         Category::Database,
@@ -477,14 +503,18 @@ pub(super) fn creation_choices(ui: &mut Ui, scope: Category) -> Option<&'static 
             ui.add_space(3.);
         }
         for svc in group.choices() {
-            rows.push((menu_item(ui, svc.id, svc.label), svc.id));
+            rows.push((
+                menu_item(ui, svc.id, svc.label),
+                Creation::Connection(svc.id),
+            ));
         }
     }
     let bounds = rows.first()?.0.rect.union(rows.last()?.0.rect);
     let pointer = theme::track_pointer(ui, rows.iter().map(|v| &v.0), bounds);
     let chosen = rows.iter().find(|(hit, _)| {
         hit.clicked()
-            || pointer.is_some_and(|t| t.released && hit.rect.contains(t.pos) && hit.enabled())
+            || pointer
+                .is_some_and(|t| t.released && hit.interact_rect.contains(t.pos) && hit.enabled())
     })?;
     ui.close();
     Some(chosen.1)
@@ -500,7 +530,10 @@ impl Desktop {
     }
     pub(super) fn create_menu(&mut self, ui: &mut Ui, plus: bool) {
         let z = self.zh;
-        let scope = if self.active_console.is_some() || self.selected.is_some() || self.shell.audit
+        let scope = if self.active_console.is_some()
+            || self.shell.tabs.active_local.is_some()
+            || self.selected.is_some()
+            || self.shell.audit
         {
             Category::All
         } else {
@@ -508,13 +541,18 @@ impl Desktop {
         };
         let mut choices = scope.choices();
         let Some(first) = choices.next() else { return };
-        let label = tr(z, "新建连接", "New connection");
+        let local = cfg!(windows) && (plus || scope == Category::All);
+        let label = if local {
+            localize("新建连接或本地终端")
+        } else {
+            tr(z, "新建连接", "New connection")
+        };
         let response = if plus {
             icon_button(ui, "add", label, vec2(30., 30.))
         } else {
             action(ui, label, Role::Create)
         };
-        if choices.next().is_none() {
+        if !local && choices.next().is_none() {
             if response.clicked() {
                 self.begin_connection(first.id);
             }
@@ -525,8 +563,17 @@ impl Desktop {
             .gap(5.)
             .frame(frame)
             .show(|ui| {
-                if let Some(driver) = creation_choices(ui, scope) {
-                    self.begin_connection(driver);
+                ui.set_width(MENU_WIDTH);
+                let max = (ui.ctx().content_rect().height() - 78.).max(96.);
+                let selection = egui::ScrollArea::vertical()
+                    .max_height(max)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| creation_menu(ui, scope, local))
+                    .inner;
+                match selection {
+                    Some(Creation::Connection(driver)) => self.begin_connection(driver),
+                    Some(Creation::Local(shell)) => self.open_local(ui.ctx(), shell),
+                    None => {}
                 }
             });
     }
@@ -639,6 +686,7 @@ impl Desktop {
                         let visible = &groups[slot];
                         let active = self.group == group
                             && self.active_console.is_none()
+                            && self.shell.tabs.active_local.is_none()
                             && self.selected.is_none()
                             && !self.shell.audit;
                         let count = visible.count.to_string();
@@ -811,18 +859,24 @@ impl Desktop {
                                                                     .get(&p.id)
                                                                     .is_some_and(|d| d.visible))
                                                 };
+                                                let elapsed = if self.book.hide_latency {
+                                                    String::new()
+                                                } else {
+                                                    connect::latency_label(self.shell.latency.get(&p.id).copied())
+                                                };
                                                 let render = |ui: &mut Ui| {
+                                                    let suffix = if ui.available_width() >= 120. { &elapsed[..] } else { "" };
                                                     if has_children || expandable {
                                                         branch(
                                                             ui,
                                                             &p.driver,
                                                             &p.name,
-                                                            "",
+                                                            suffix,
                                                             has_children && !folded,
                                                             active,
                                                         )
                                                     } else {
-                                                        tree_leaf(ui, &p.driver, &p.name, active)
+                                                        styled_row(ui, &p.driver, &p.name, active, LEAF_HEIGHT, RowStyle::TreeLabel, suffix)
                                                     }
                                                 };
                                                 let hit = if let Some(env) = p.environment {

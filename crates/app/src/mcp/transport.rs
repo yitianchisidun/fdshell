@@ -10,10 +10,8 @@ use tokio::{
     net::windows::named_pipe::ServerOptions,
     time::{Instant, timeout},
 };
-use wire::{
-    BINDING, FILE, HANDSHAKE, MAX_LINE, WRITE, address, authenticate, random, send_line, strip_line,
-};
-pub(crate) use wire::{MAX_REPLY, SLOTS, bridge, slot_key};
+use wire::{BINDING, FILE, HANDSHAKE, MAX_LINE, WRITE, address, random, send_line, strip_line};
+pub(crate) use wire::{MAX_REPLY, MODERN, SLOTS, bridge, complete, slot_key, validate_request};
 use zeroize::Zeroizing;
 
 pub(super) const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -32,7 +30,7 @@ fn limited_reply(line: &[u8]) -> Option<Vec<u8>> {
 }
 
 // The desktop is the only writer (Vault lock). Rotate the private pipe seed
-// on every startup. Client configuration contains no capability or credential.
+// on every startup. The optional per-config key is independent of this startup seed.
 pub(super) fn publish(root: &std::path::Path) -> Option<Zeroizing<String>> {
     let seed = Zeroizing::new(pair_code()?);
     let blob =
@@ -50,20 +48,73 @@ pub(super) fn pair_code() -> Option<String> {
     Some(format!("{:032x}", u128::from_be_bytes(random().ok()?)))
 }
 
+pub(super) fn paired_config() -> Option<(String, String)> {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ed25519_dalek::SigningKey;
+    let mut seed = Zeroizing::new([0u8; 32]);
+    getrandom::fill(&mut *seed).ok()?;
+    let key = SigningKey::from_bytes(&seed);
+    let sealed =
+        windows_dpapi::encrypt_data(&*seed, windows_dpapi::Scope::User, Some(wire::PAIR_CONTEXT))
+            .ok()?;
+    let label = super::consent::fingerprint(key.verifying_key().as_bytes());
+    Some((label, URL_SAFE_NO_PAD.encode(sealed)))
+}
+pub(super) use wire::PAIR_ENV;
+
+async fn accept_identity<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    code: &str,
+) -> std::io::Result<Option<[u8; 32]>> {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    use tokio::io::AsyncWriteExt;
+    let (client, server) = wire::exchange(stream, code, true, false).await?;
+    if !client.starts_with(wire::PAIR_MARKER) {
+        return Ok(None);
+    }
+    let mut key = [0; 32];
+    let mut tag = [0; 64];
+    stream.read_exact(&mut key).await?;
+    stream.read_exact(&mut tag).await?;
+    // The peer supplies the key. Only a strict, successful verification may
+    // attach an identity, even when no saved grants exist yet.
+    VerifyingKey::from_bytes(&key)
+        .and_then(|vk| {
+            vk.verify_strict(
+                &wire::transcript(&client, &server),
+                &Signature::from_bytes(&tag),
+            )
+        })
+        .map_err(|_| std::io::ErrorKind::PermissionDenied)?;
+    stream.write_u8(1).await?;
+    Ok(Some(key))
+}
+#[cfg(test)]
+async fn authenticate<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    code: &str,
+    server: bool,
+) -> std::io::Result<()> {
+    wire::exchange(stream, code, server, false)
+        .await
+        .map(|_| ())
+}
+#[cfg(test)]
 pub(super) async fn serve<F: std::future::Future<Output = Option<Vec<u8>>> + Send>(
     code: String,
-    handler: impl FnMut(Vec<u8>) -> F + Send,
-) {
-    serve_with_idle(code, handler, IDLE).await
-}
-async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send>(
-    code: String,
     mut handler: impl FnMut(Vec<u8>) -> F + Send,
-    idle: Duration,
 ) {
+    let _ = serve_attached(code, |msg, _| handler(msg), IDLE, || Duration::ZERO).await;
+}
+pub(super) async fn serve_attached<F: std::future::Future<Output = Option<Vec<u8>>> + Send>(
+    code: String,
+    mut dispatch: impl FnMut(Vec<u8>, Option<[u8; 32]>) -> F + Send,
+    idle: Duration,
+    keep: impl Fn() -> Duration + Send,
+) -> &'static str {
     let code = Zeroizing::new(code);
     let Ok(path) = address(&code) else {
-        return;
+        return "通信中断";
     };
     let Ok(mut server) = ServerOptions::new()
         .first_pipe_instance(true)
@@ -71,16 +122,15 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
         .reject_remote_clients(true)
         .create(path)
     else {
-        return;
+        return "通信中断";
     };
-    if server.connect().await.is_err()
-        || !matches!(
-            timeout(HANDSHAKE, authenticate(&mut server, &code, true)).await,
-            Ok(Ok(()))
-        )
-    {
-        return;
+    if server.connect().await.is_err() {
+        return "通信中断";
     }
+    let Ok(Ok(key)) = timeout(HANDSHAKE, accept_identity(&mut server, &code)).await else {
+        return "通信中断";
+    };
+    let mut handler = |bytes| dispatch(bytes, key);
     drop(code);
     let mut pipe = BufReader::new(server);
     let mut line = Vec::with_capacity(MAX_LINE + 2);
@@ -88,6 +138,7 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
     let mut count = 0;
     let mut work = dispatch::Dispatch::default();
     let mut expires = Instant::now() + idle;
+    let mut reason = "客户端关闭输入";
     loop {
         work.start(&mut handler);
         // read_until is cancel safe. A completed reply must not discard a
@@ -99,18 +150,24 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
                 if let Some(bytes) = reply
                     && (bytes.is_empty() || send_line::<MAX_REPLY>(pipe.get_mut(), bytes).await.is_err())
                 {
-                    return;
+                    return "通信中断";
                 }
                 continue;
             }
             _ = tokio::time::sleep_until(expires) => {
-                let msg = serde_json::json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"SESSION_EXPIRED: idle timeout. Restart fdshell --mcp, initialize a new session and call fdshell_connections. Never replay operations automatically."}});
+                let left = keep();
+                if !left.is_zero() {
+                    expires = Instant::now() + left.min(idle);
+                    continue;
+                }
+                reason="空闲会话已释放";
+                let msg = serde_json::json!({"jsonrpc":"2.0","method":"notifications/message","params":{"level":"warning","data":"SESSION_EXPIRED: idle timeout. Call fdshell_connections to open a fresh session. Never replay operations automatically."}});
                 let _ = send_line::<MAX_REPLY>(pipe.get_mut(), msg.to_string().into_bytes()).await;
                 line.clear();
             }
             read = limited.read_until(b'\n', &mut line) => {
                 if read.is_err() || strip_line::<MAX_LINE>(&mut line).is_err() {
-                    return;
+                    return "通信中断";
                 }
             }
         }
@@ -124,7 +181,7 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
             {
                 let _ = timeout(WRITE, pipe.read_u8()).await;
             }
-            return;
+            return reason;
         }
         if window.elapsed() >= WINDOW {
             window = Instant::now();
@@ -132,7 +189,7 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
         }
         count += 1;
         if count > RATE * 2 {
-            return;
+            return "请求过于频繁，已断开";
         }
         let frame = dispatch::Frame::parse(&line);
         if let Some(cancel) = frame.cancel {
@@ -155,7 +212,7 @@ async fn serve_with_idle<F: std::future::Future<Output = Option<Vec<u8>>> + Send
         if let Some(error) = response
             && send_line::<MAX_REPLY>(pipe.get_mut(), error).await.is_err()
         {
-            return;
+            return "通信中断";
         }
         line.clear();
     }
@@ -172,6 +229,44 @@ mod tests {
     };
     use tokio::{io::AsyncWriteExt, net::windows::named_pipe::ClientOptions};
     use wire::read_line;
+
+    #[tokio::test]
+    async fn invalid_config_proof_does_not_fall_back_to_anonymous() -> io::Result<()> {
+        let (mut a, mut b) = tokio::io::duplex(512);
+        let (result, sent) = tokio::join!(accept_identity(&mut a, "test"), async {
+            wire::exchange(&mut b, "test", false, true).await?;
+            b.write_all(&[0; 96]).await
+        });
+        sent?;
+        assert!(matches!(result, Err(e) if e.kind()==ErrorKind::PermissionDenied));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn paired_identity_requires_the_current_handshake() -> io::Result<()> {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let public = key.verifying_key().to_bytes();
+        let mut previous = None;
+        for fresh in [true, false] {
+            let (mut a, mut b) = tokio::io::duplex(512);
+            let (result, sent) = tokio::join!(accept_identity(&mut a, "test"), async {
+                let (client, server) = wire::exchange(&mut b, "test", false, true).await?;
+                let proof = previous.get_or_insert_with(|| {
+                    key.sign(&wire::transcript(&client, &server)).to_bytes()
+                });
+                b.write_all(&public).await?;
+                b.write_all(proof).await
+            });
+            sent?;
+            if fresh {
+                assert_eq!(result?, Some(public));
+            } else {
+                assert!(matches!(result, Err(e) if e.kind()==ErrorKind::PermissionDenied));
+            }
+        }
+        Ok(())
+    }
 
     async fn connect(path: &str) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
         timeout(HANDSHAKE, async {
@@ -298,10 +393,12 @@ mod tests {
         assert_eq!(SLOTS, 16);
         let code = pair_code().ok_or(ErrorKind::InvalidData)?;
         let path = address(&code)?;
-        let task = tokio::spawn(serve_with_idle(
+        let started = Instant::now();
+        let task = tokio::spawn(serve_attached(
             code.clone(),
-            |_| async { Some(b"ok".to_vec()) },
-            Duration::from_millis(400),
+            |_, _| async { Some(b"ok".to_vec()) },
+            Duration::from_millis(130),
+            move || Duration::from_millis(420).saturating_sub(started.elapsed()),
         ));
         let mut client = connect(&path).await?;
         authenticate(&mut client, &code, false).await?;
@@ -315,8 +412,9 @@ mod tests {
             .await?;
             timeout(HANDSHAKE, read_line::<MAX_LINE>(&mut pipe, &mut line)).await??;
             if String::from_utf8_lossy(&line).contains("SESSION_EXPIRED") {
+                assert!(started.elapsed() >= Duration::from_millis(420));
                 drop(pipe);
-                timeout(HANDSHAKE, task).await??;
+                assert_eq!(timeout(HANDSHAKE, task).await??, "空闲会话已释放");
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(65)).await;

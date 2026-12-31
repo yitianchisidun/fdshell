@@ -41,7 +41,8 @@ use zeroize::Zeroizing;
 type Saved = Result<(Book, Option<u64>), &'static str>;
 struct Probe {
     handle: JoinHandle<()>,
-    reply: oneshot::Receiver<Answer>,
+    // Only fresh opens and explicit tests carry an owner and elapsed time.
+    reply: oneshot::Receiver<(Answer, Option<(u64, u128)>)>,
 }
 impl Drop for Probe {
     fn drop(&mut self) {
@@ -302,6 +303,20 @@ impl Desktop {
     }
     fn replace_book(&mut self, mut book: Book) {
         book.order_connections();
+        if !self.shell.latency.is_empty() {
+            let mut kept = std::collections::HashMap::new();
+            for p in &book.profiles {
+                if let Some(&ms) = self.shell.latency.get(&p.id)
+                    && self
+                        .shell
+                        .profile(&self.book, p.id)
+                        .is_some_and(|old| old.same_target(p))
+                {
+                    kept.insert(p.id, ms);
+                }
+            }
+            self.shell.latency = kept;
+        }
         for old in &self.book.profiles {
             if (old.driver == "mqtt" || old.queue())
                 && !book
@@ -440,6 +455,8 @@ impl Desktop {
         };
         self.expiry_dialog = None;
         let handle = self.runtime.spawn(async move {
+            let started = std::time::Instant::now();
+            let reused = handoff.is_some();
             let output = if !tcp
                 && matches!(p.driver.as_str(), "mysql" | "postgres" | "dm")
                 && p.database.is_empty()
@@ -452,8 +469,14 @@ impl Desktop {
             } else {
                 adapter::run(&p, &secret, tcp, key).await
             };
+            let timing = match &output {
+                Ok(Report::Tcp(ms) | Report::Pong(ms)) => Some((p.id, *ms)),
+                Ok(Report::Catalog(b)) if !reused => Some((p.id, b.ms)),
+                Ok(Report::Databases(_)) | Err(_) => Some((p.id, started.elapsed().as_millis())),
+                _ => None,
+            };
             session.close();
-            let _ = tx.send(output);
+            let _ = tx.send((output, timing));
             ctx.request_repaint();
         });
         self.probe = Some(Probe { handle, reply });
@@ -483,20 +506,25 @@ impl Desktop {
         let ctx = ctx.clone();
         let handle = self.runtime.spawn(async move {
             let output = keys::commit(p, snapshot, change).await;
-            let _ = tx.send(output);
+            let _ = tx.send((output, None));
             ctx.request_repaint();
         });
         self.probe = Some(Probe { handle, reply });
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        for (id, workspace) in &mut self.engines {
+            self.shell.poll_latency(*id, &mut workspace.connection_time);
+        }
         for (id, workspace) in &mut self.queues {
             if let Some(p) = self.shell.profile(&self.book, *id) {
                 workspace.poll_monitors(ctx, p, &self.runtime);
+                self.shell.poll_latency(*id, &mut workspace.connection_time);
             }
         }
         for (id, workspace) in &mut self.brokers {
             if let Some(p) = self.shell.profile(&self.book, *id) {
                 workspace.poll(ctx, p, &self.runtime);
+                self.shell.poll_latency(*id, &mut workspace.connection_time);
             }
         }
         self.poll_consoles(ctx);
@@ -527,7 +555,15 @@ impl Desktop {
         if let Some(tree) = &mut self.directory {
             tree.expire(ctx);
         }
-        let _ = self.check.poll();
+        if self.check.poll().is_some()
+            && let Some(draft) = &self.draft
+            && self
+                .shell
+                .profile(&self.book, draft.id)
+                .is_some_and(|p| p.same_target(draft))
+        {
+            self.shell.record_latency(draft.id, self.check.elapsed_ms());
+        }
         self.poll_mcp(ctx);
         use oneshot::error::TryRecvError;
         if let Some(rx) = &mut self.saving {
@@ -573,7 +609,6 @@ impl Desktop {
                         ui::feedback::success(ctx, "已保存到本机");
                         return;
                     }
-                    self.shell.latency.clear();
                     if let Some(id) = id
                         && self.book.profiles.iter().find(|p| p.id == id)
                             != book.profiles.iter().find(|p| p.id == id)
@@ -586,6 +621,12 @@ impl Desktop {
                         self.terminals.remove(&id);
                     }
                     self.replace_book(book);
+                    if let Some(id) = id
+                        && self.draft.as_ref().is_some_and(|p| p.id == 0 || p.id == id)
+                        && let Some(ms) = self.check.elapsed_ms()
+                    {
+                        self.shell.record_latency(id, Some(ms));
+                    }
                     self.set_language(self.book.language);
                     if self.draft.is_some() {
                         ui::feedback::success(ctx, "已保存到本机");
@@ -645,7 +686,7 @@ impl Desktop {
         }
         if let Some(probe) = &mut self.probe {
             match probe.reply.try_recv() {
-                Ok(result) => {
+                Ok((result, timing)) => {
                     self.check.access.complete(match &result {
                         Ok(Report::Key(k)) => k.error,
                         _ => result.as_ref().err().copied(),
@@ -661,16 +702,10 @@ impl Desktop {
                         self.park_key();
                     }
                     self.committing = false;
-                    if let Some(id) = self.selected {
-                        match &result {
-                            Ok(Report::Tcp(ms)) => {
-                                self.shell.latency.insert(id, *ms);
-                            }
-                            Err(_) => {
-                                self.shell.latency.remove(&id);
-                            }
-                            _ => {}
-                        }
+                    if let Some((id, ms)) = timing
+                        && self.selected == Some(id)
+                    {
+                        self.shell.record_latency(id, result.is_ok().then_some(ms));
                     }
                     if result.is_ok() {
                         self.shell.show_value = false;
