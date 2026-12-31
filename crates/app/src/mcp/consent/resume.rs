@@ -4,7 +4,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-type Identity = [u8; 32];
+use crate::mcp::agents::{Directory, Identity};
 const MAX_SAVED: usize = 128;
 pub(crate) fn fingerprint(key: &[u8]) -> String {
     let h = Sha256::digest(key);
@@ -18,6 +18,7 @@ pub(crate) fn fingerprint(key: &[u8]) -> String {
 pub(crate) struct Pairings(Arc<Mutex<Index>>);
 #[derive(Default)]
 struct Index {
+    agents: Arc<Directory>,
     revision: Option<u64>,
     saved: BTreeMap<(Identity, u64), Record>,
     pending: Vec<Waiting>,
@@ -52,6 +53,7 @@ pub(super) struct Binding {
     pairs: Pairings,
 }
 pub(crate) struct Saved {
+    pub agent: Option<String>,
     pub owner: String,
     pub label: String,
     pub grant: Live,
@@ -67,6 +69,22 @@ impl Binding {
     }
 }
 impl Pairings {
+    pub(in crate::mcp) fn accepts(&self, key: &Identity) -> bool {
+        self.0.lock().is_ok_and(|i| i.agents.accepts(key))
+    }
+    pub(in crate::mcp) fn install(&self, directory: Arc<Directory>) {
+        if let Ok(mut index) = self.0.lock() {
+            index.saved.retain(|(key, _), record| {
+                if directory.accepts(key) {
+                    return true;
+                }
+                record.tx.send_replace(State::Revoked);
+                false
+            });
+            index.pending.retain(|w| directory.accepts(&w.key.0));
+            index.agents = directory;
+        }
+    }
     pub(in crate::mcp) fn reset(&self, revision: Option<u64>) {
         if let Ok(mut index) = self.0.lock() {
             index.revision = revision;
@@ -105,6 +123,7 @@ impl Pairings {
                     _ => return None,
                 };
                 Some(Saved {
+                    agent: index.agents.find(key).map(|a| a.name.clone()),
                     owner: item.client.clone(),
                     label: fingerprint(key),
                     grant: Live {
@@ -143,6 +162,14 @@ impl Pairings {
     }
 }
 impl Session {
+    pub(in crate::mcp) fn identity(&self) -> Option<Identity> {
+        self.2.as_ref().map(|b| b.key)
+    }
+    pub(crate) fn agent_name(&self) -> Option<String> {
+        let b = self.2.as_ref()?;
+        let index = b.pairs.0.lock().ok()?;
+        Some(index.agents.find(&b.key)?.name.clone())
+    }
     pub(in crate::mcp) fn bind(&mut self, key: Identity, client: &str, pairs: &Pairings) {
         self.2 = Some(Binding {
             key,
@@ -194,6 +221,7 @@ impl Session {
         };
         index.prune();
         p.need.read()
+            && index.agents.accepts(&b.key)
             && index.revision == Some(p.revision)
             && index.saved.len() < MAX_SAVED
             && !index.saved.contains_key(&(b.key, p.target))
@@ -225,7 +253,8 @@ impl Session {
         };
         index.prune();
         let key = (b.key, prompt.target);
-        if index.revision != Some(prompt.revision)
+        if !index.agents.accepts(&b.key)
+            || index.revision != Some(prompt.revision)
             || index.saved.len() >= MAX_SAVED
             || index.saved.contains_key(&key)
         {

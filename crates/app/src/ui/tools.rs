@@ -7,6 +7,7 @@ use eframe::egui::{self, Align, Context, Frame, Layout, Ui, vec2};
 
 #[derive(Default)]
 pub(super) struct Settings {
+    pairing: super::pairing::Editor,
     reading: appearance::Draft,
     pub(super) keys: super::shortcuts::Editor,
     query: String,
@@ -22,6 +23,7 @@ pub(super) struct Settings {
 }
 #[derive(Default)]
 pub(crate) struct ShellState {
+    pub(super) agents: super::pairing::Manager,
     wallpaper: super::theme::reading::Cache,
     pub(crate) updates: super::updates::Updates,
     pub(crate) restore_bounds: Option<(egui::Pos2, egui::Vec2)>,
@@ -454,6 +456,10 @@ impl Desktop {
                 ui.set_height(50.);
                 ui.spacing_mut().item_spacing.x = 8.;
                 ui.add_space(10.);
+                if d.section == 2 && d.query.trim().is_empty() && !self.draft_changed(&d) {
+                    close |= super::secondary(ui, l("关闭"));
+                    return;
+                }
                 apply = ui
                     .add_enabled_ui(
                         self.saving.is_none()
@@ -682,11 +688,17 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
         }
     }
     if (d.section == 2 || !query.is_empty())
-        && (matches(SECTIONS[2]) || matches("stdio") || matches("Codex") || matches("只读授权"))
+        && (matches(SECTIONS[2])
+            || matches("stdio")
+            || matches("只读授权")
+            || matches("配对编号")
+            || crate::mcp::PairedClient::ALL
+                .into_iter()
+                .any(|c| matches(c.title()))
+            || app.shell.agents.matches(&query))
     {
-        ui.heading(l(SECTIONS[2]));
         found = true;
-        app.mcp_controls(ui);
+        app.mcp_controls(ui, &mut d.pairing);
     }
     if (d.section == VERSION_SECTION || !query.is_empty())
         && (matches(SECTIONS[VERSION_SECTION])
@@ -750,6 +762,19 @@ fn settings_content(ui: &mut Ui, d: &mut Settings, app: &mut Desktop) {
     if !found {
         ui.caption(l("无匹配项"));
     }
+}
+pub(super) fn group(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let c = super::theme::colors(ui);
+    egui::Frame::new()
+        .fill(c.bg)
+        .stroke(egui::Stroke::new(1_f32, c.line))
+        .corner_radius(14.)
+        .inner_margin(egui::Margin::symmetric(14, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.;
+            add(ui);
+        });
 }
 fn setting(ui: &mut Ui, title: &str, draw: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {

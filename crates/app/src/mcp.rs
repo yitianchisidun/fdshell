@@ -1,4 +1,5 @@
 //! Short-lived, local MCP. Only the desktop resolves connection handles.
+pub(crate) mod agents;
 pub(crate) mod consent;
 mod detail;
 pub(crate) mod journal;
@@ -113,6 +114,7 @@ impl Endpoint {
             while !db.failed() {
                 let reason = transport::serve_attached(
                     code.to_string(),
+                    |key| access.pairings().accepts(key),
                     |bytes, key| {
                         let state = state.clone();
                         let changed = changed.clone();
@@ -124,6 +126,9 @@ impl Endpoint {
                                 let mut peer = state.lock().ok()?;
                                 let ready = peer.ready;
                                 if peer.client.is_empty() {
+                                    if key.is_some_and(|k| !access.pairings().accepts(&k)) {
+                                        return Some(Vec::new());
+                                    }
                                     peer.proof = key.map(|k| (k, access.pairings().clone()));
                                 }
                                 let reply = peer.handle(&bytes);
@@ -253,10 +258,14 @@ impl Endpoint {
         std::mem::take(&mut p.queue)
     }
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum PairedClient {
+    #[default]
     Codex,
     WorkBuddy,
+    Claude,
+    Cursor,
+    VsCode,
     Json,
 }
 #[derive(Default)]
@@ -315,33 +324,14 @@ impl Hub {
             );
         }
     }
-    pub fn config(codex: bool) -> Option<String> {
-        Self::config_for(&std::env::current_exe().ok()?, codex)
-    }
+    #[cfg(test)]
     pub(crate) fn paired_config(client: PairedClient) -> Option<(String, String)> {
-        let codex = client == PairedClient::Codex;
-        let (label, sealed) = transport::paired_config()?;
-        let mut config = Self::config(codex)?;
-        if codex {
-            config.push_str(&format!(
-                "\nenv = {{ {} = \"{}\" }}",
-                transport::PAIR_ENV,
-                sealed
-            ));
-        } else {
-            let mut value: serde_json::Value = serde_json::from_str(&config).ok()?;
-            value["mcpServers"]["fdshell"]["env"] =
-                serde_json::json!({(transport::PAIR_ENV):sealed});
-            // WorkBuddy's bundled stdio host reports the MCP server key
-            // as clientInfo.name. Keep generic fdshell entries anonymous.
-            if client == PairedClient::WorkBuddy {
-                let servers = value["mcpServers"].as_object_mut()?;
-                let service = servers.remove("fdshell")?;
-                servers.insert("fdshell-workbuddy".into(), service);
-            }
-            config = serde_json::to_string_pretty(&value).ok()?;
-        }
-        Some((label, config))
+        let mut agents = agents::Directory::default();
+        let key = agents
+            .update(agents::Change::Create(client, "Fixture".into()))
+            .ok()??;
+        let item = agents.find(&key)?;
+        Some((item.label(), item.config()?))
     }
     fn config_for(exe: &std::path::Path, codex: bool) -> Option<String> {
         // Older/standalone distributions only have the embedded stdio entry.

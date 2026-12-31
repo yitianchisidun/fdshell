@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "fdshell-app"
-version = "0.1.88"
+version = "0.1.89"
 dependencies = [
  "aes-gcm",
  "arboard",
@@ -1106,18 +1106,18 @@ dependencies = [
 
 [[package]]
 name = "fdshell-catalog"
-version = "0.1.88"
+version = "0.1.89"
 dependencies = [
  "fdshell-contracts",
 ]
 
 [[package]]
 name = "fdshell-contracts"
-version = "0.1.88"
+version = "0.1.89"
 
 [[package]]
 name = "fdshell-session"
-version = "0.1.88"
+version = "0.1.89"
 dependencies = [
  "fdshell-contracts",
 ]

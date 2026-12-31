@@ -91,15 +91,35 @@ pub(super) fn level(p: &Profile) -> &'static str {
     })
 }
 
-pub(super) fn scope_names(target: &Profile, items: &[Scope]) -> String {
+fn scope_labels(target: &Profile, items: &[Scope]) -> Vec<&'static str> {
     let shell = items.contains(&Scope::Shell);
     items
         .iter()
         .filter(|s| !shell || !matches!(s, Scope::Command(_)))
         .map(|&s| operation_name(target, s))
-        .collect::<Vec<_>>()
-        .join(" · ")
+        .collect()
 }
+
+pub(super) fn scope_names(target: &Profile, items: &[Scope]) -> String {
+    scope_labels(target, items).join(" · ")
+}
+
+pub(super) fn scope_details(ui: &mut Ui, target: &Profile, items: &[Scope]) {
+    let labels = scope_labels(target, items);
+    if let [only] = labels.as_slice() {
+        ui.caption(*only);
+    } else if !labels.is_empty() {
+        let title = format!("{} · {}", l("授权范围"), labels.len());
+        super::theme::disclosure(egui::RichText::new(title).small())
+            .id_salt(("scope-details", target.id))
+            .show(ui, |ui| {
+                for label in labels {
+                    ui.caption(label);
+                }
+            });
+    }
+}
+
 pub(super) fn ceiling(p: &Profile) -> &'static str {
     l(match (p.driver.as_str(), p.mcp_protected()) {
         ("ssh", true) => "诊断与读取远程文件",
@@ -334,7 +354,11 @@ impl Desktop {
                 l("本机会话 · 来源未验证")
             };
             let identity = session.label();
+            let agent = session.agent_name();
             if let Some(code) = &identity {
+                if let Some(name) = &agent {
+                    ui.strong(name);
+                }
                 ui.caption(format!(
                     "{}  ·  {} {code}",
                     client.split(" #").next().unwrap_or("MCP"),
@@ -347,6 +371,9 @@ impl Desktop {
             // Keep whole segmented controls, decisions and the sharing
             // boundary fixed. Only long target and capability text scroll.
             let mut reserved = if compact { 233. } else { 248. };
+            if agent.is_some() {
+                reserved += 28.;
+            }
             if choice.mode != Mode::Once {
                 reserved += if compact { 39. } else { 68. };
             }
@@ -405,12 +432,14 @@ impl Desktop {
                         ui.caption(format!("{} · {}", l("本次目标"), name));
                     }
                     if choice.mode != Mode::Once {
-                        if compact || ctx.content_rect().height() < 510. {
-                            super::theme::disclosure(l("授权范围")).show(ui, |ui| {
-                                ui.caption(scope_names(target, &choice.selected(&p)));
-                            });
+                        let selected = choice.selected(&p);
+                        if compact
+                            || ctx.content_rect().height() < 510.
+                            || choice.mode == Mode::Read
+                        {
+                            scope_details(ui, target, &selected);
                         } else {
-                            ui.caption(scope_names(target, &choice.selected(&p)));
+                            ui.caption(scope_names(target, &selected));
                         }
                     }
                     if !p.offers_once() && p.choices.iter().all(|scope| scope.read()) {
@@ -494,6 +523,36 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_lists_expand_independently_and_leave_single_actions_visible()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::ops_lab::{click, frame, scene};
+        let ctx = scene();
+        super::super::theme::reduce_motion(&ctx, true);
+        let profile = Profile::new("postgres");
+        let draw = |ui: &mut Ui| {
+            for grant in [1, 2] {
+                ui.push_id(grant, |ui| {
+                    scope_details(ui, &profile, &[Scope::Snapshot, Scope::Inspect])
+                });
+            }
+            scope_details(ui, &profile, &[Scope::Query]);
+        };
+        let count = |scope| {
+            frame(&ctx, vec![], draw).shapes.iter().filter(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == operation_name(&profile, scope))
+            }).count()
+        };
+        let title = format!("{} · 2", l("授权范围"));
+        assert_eq!(count(Scope::Query), 1);
+        assert_eq!(count(Scope::Inspect), 0);
+        click(&ctx, &title, draw)?;
+        assert_eq!(count(Scope::Inspect), 1);
+        click(&ctx, &title, draw)?;
+        assert_eq!(count(Scope::Inspect), 0);
+        Ok(())
+    }
 
     #[test]
     fn approval_full_access_requires_a_real_write_scope() -> Result<(), Box<dyn std::error::Error>>

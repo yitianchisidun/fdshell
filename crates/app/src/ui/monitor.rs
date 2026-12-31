@@ -322,10 +322,17 @@ fn disks(
     } else {
         &s.disks[..local]
     };
+    // The status panel may already be full here. Size the list from its
+    // viewport, reserving one row for the heading and panel padding.
+    let gap = ui.spacing().item_spacing.y;
+    let stride = DISK_ROW_HEIGHT + gap;
+    let visible = ((ui.clip_rect().height() / stride).floor() - 1.).max(2.);
+    let height = visible.min(rows.len() as f32) * stride - gap;
     let mut open = None;
     egui::ScrollArea::vertical()
         .id_salt(("mounts", *local_only))
-        .max_height(DISK_ROW_HEIGHT * 3. + 2. * ui.spacing().item_spacing.y)
+        .min_scrolled_height(height)
+        .max_height(height)
         .show_rows(ui, DISK_ROW_HEIGHT, rows.len(), |ui, visible| {
             ui.set_width((ui.available_width() - 8.).max(100.));
             for d in &rows[visible] {
@@ -1009,23 +1016,83 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let mut local_only = false;
+            let mut local_only = width == 385;
             let out = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    ui.spacing_mut().item_spacing.y = 5.;
-                    ui.style_mut().override_font_id = Some(FontId::proportional(12.));
-                    processes::show(ui, &mut state, &rt, &Profile::new("ssh"));
-                    disks(
-                        ui,
-                        &sample,
-                        Tone::Host.ink(ui.visuals().dark_mode),
-                        &mut local_only,
-                        true,
-                    );
+                    crate::ui::theme::panel_scroll(ui, "metrics", 5, |ui| {
+                        ui.spacing_mut().item_spacing.y = 5.;
+                        ui.style_mut().override_font_id = Some(FontId::proportional(12.));
+                        processes::show(ui, &mut state, &rt, &Profile::new("ssh"));
+                        disks(
+                            ui,
+                            &sample,
+                            Tone::Host.ink(ui.visuals().dark_mode),
+                            &mut local_only,
+                            true,
+                        );
+                    });
                 });
             });
             let file = folder.join(format!("monitor-{width}.png"));
             capture.push(&ctx, &out, Some(&file))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mount_list_keeps_whole_rows_below_a_full_status_panel() -> Result<(), &'static str> {
+        use crate::files::metrics::{Disk, Sample};
+        let ctx = egui::Context::default();
+        crate::apply_mono(&ctx, crate::desktop_fonts(), Default::default());
+        crate::ui::theme::install(&ctx);
+        let mut sample = Sample::fixture(Instant::now(), 1)?;
+        sample.loading_details = false;
+        sample.disks = (0..33)
+            .map(|i| Disk {
+                mount: format!("/mnt/{i}"),
+                device: "/dev/vda".into(),
+                fs: "ext4".into(),
+                local: i < 2,
+                readonly: false,
+                space: None,
+            })
+            .collect();
+        let measure = |height, pad, mut local_only, before| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(350., height),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(1.5);
+            let mut used = 0.;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::ui::theme::panel_scroll(ui, "metrics", pad, |ui| {
+                        ui.spacing_mut().item_spacing.y = 5.;
+                        ui.add_space(before);
+                        let start = ui.cursor().top();
+                        disks(ui, &sample, Color32::BLUE, &mut local_only, true);
+                        used = ui.cursor().top() - start;
+                    });
+                });
+            });
+            used
+        };
+        for (height, pad) in [(310., 5), (880., 12)] {
+            let short = measure(height, pad, true, 1200.);
+            assert!(short >= 2. * DISK_ROW_HEIGHT + 5., "{short}");
+            assert!((short - measure(height, pad, true, 0.)).abs() <= 1.);
+            let all = measure(height, pad, false, 1200.);
+            assert!(all >= short && all <= height, "{all}");
+            if height > 600. {
+                assert!(all > height * 0.7, "{all}");
+            }
         }
         Ok(())
     }

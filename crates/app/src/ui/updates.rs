@@ -1154,6 +1154,7 @@ mod tests {
                     d.section = section;
                 }
                 let mut key_pos = Pos2::ZERO;
+                let narrow = wide == "keys-narrow";
                 for i in 0..20 {
                     frame += 1;
                     let mut raw = egui::RawInput {
@@ -1165,7 +1166,7 @@ mod tests {
                         .entry(egui::ViewportId::ROOT)
                         .or_default()
                         .native_pixels_per_point = Some(1.25);
-                    if wide == "keys" && i >= 11 {
+                    if section == 1 && i >= 11 {
                         assert_ne!(key_pos, Pos2::ZERO, "shortcut control not visible");
                         raw.events.push(Event::PointerMoved(key_pos));
                         if matches!(i, 11 | 12) {
@@ -1176,17 +1177,20 @@ mod tests {
                                 modifiers: egui::Modifiers::NONE,
                             });
                         }
-                        if matches!(i, 14 | 17) {
+                        if matches!(i, 14 | 15 | 17 | 18) {
+                            let (key, modifiers) = if i <= 15 {
+                                (egui::Key::F, egui::Modifiers::CTRL)
+                            } else if narrow {
+                                (egui::Key::P, egui::Modifiers::CTRL | egui::Modifiers::SHIFT)
+                            } else {
+                                (egui::Key::F8, egui::Modifiers::NONE)
+                            };
                             raw.events.push(Event::Key {
-                                key: if i == 14 { egui::Key::F } else { egui::Key::F8 },
-                                physical_key: None,
-                                pressed: true,
+                                key,
+                                physical_key: Some(key),
+                                pressed: matches!(i, 14 | 17),
                                 repeat: false,
-                                modifiers: if i == 14 {
-                                    egui::Modifiers::CTRL
-                                } else {
-                                    egui::Modifiers::NONE
-                                },
+                                modifiers,
                             });
                         }
                     }
@@ -1198,13 +1202,17 @@ mod tests {
                         app.preferences(ctx);
                     });
                     let mut name = wide;
-                    if wide == "keys" {
+                    if section == 1 {
                         if i == 10 {
                             for shape in &out.shapes {
                                 if let egui::Shape::Text(t) = &shape.shape
                                     && t.galley.text() == "Ctrl+K"
                                 {
                                     key_pos = t.pos + t.galley.size() * 0.5;
+                                    if narrow {
+                                        // The gap between the label and the recorder is clickable.
+                                        key_pos.x -= 120.;
+                                    }
                                 }
                             }
                         }
@@ -1212,11 +1220,16 @@ mod tests {
                         match i {
                             13 | 15 => {
                                 assert!(keys.recording() && keys.save().is_empty());
-                                name = if i == 13 { "recording" } else { "conflict" };
+                                name = match (narrow, i) {
+                                    (true, 13) => "recording-narrow",
+                                    (true, _) => "conflict-narrow",
+                                    (false, 13) => "recording",
+                                    (false, _) => "conflict",
+                                };
                             }
                             19 => assert_eq!(
                                 keys.save().get("connections").map(String::as_str),
-                                Some("F8")
+                                Some(if narrow { "Ctrl+Shift+P" } else { "F8" })
                             ),
                             _ => {}
                         }

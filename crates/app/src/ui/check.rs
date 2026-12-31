@@ -602,8 +602,11 @@ pub(super) fn password(ui: &mut Ui, value: &mut String, hint: &str) -> bool {
 pub(super) fn input(ui: &mut Ui, value: &mut String, hint: &str, masked: bool) -> bool {
     field(ui, value, hint, masked, false, None).0
 }
+pub(super) fn name_input(ui: &mut Ui, value: &mut String, hint: &str, focus: bool) -> bool {
+    field(ui, value, hint, false, focus, None).1
+}
 pub(super) fn folder_name(ui: &mut Ui, value: &mut String, focus: bool) -> bool {
-    field(ui, value, l("目录名称"), false, focus, None).1
+    name_input(ui, value, l("目录名称"), focus)
 }
 pub(super) fn master(ui: &mut Ui, value: &mut String, hint: &str, request: bool) -> (bool, bool) {
     field(ui, value, hint, true, request, None)
@@ -673,6 +676,15 @@ fn field(
     }
     let eye_focused = eye.has_focus();
     let focus = ui.memory(|m| m.has_focus(id)) || eye_focused;
+    // TextEdit can remove IME events when focus changes. Inspect the original
+    // frame so candidate confirmation neither submits nor blurs this field.
+    let ime = focus
+        && ui.input(|i| {
+            i.raw
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Ime(_)))
+        });
     super::theme::field_face(ui, outer, focus);
     // Load into a short-lived masked editor on focus, never into a login attempt.
     // Only an actual edit promotes this buffer to the connection draft.
@@ -738,6 +750,9 @@ fn field(
                 let mut input = field_editor(ui, buffer, id, inner, hint)
                     .password(masked)
                     .char_limit(if masked { 4096 } else { 253 });
+                if ime {
+                    input = input.return_key(None);
+                }
                 if visible {
                     input = input.layouter(&mut reveal);
                 }
@@ -757,12 +772,7 @@ fn field(
     {
         *value = std::mem::take(&mut *text);
     }
-    let submitted = focus
-        && !eye_focused
-        && ui.input(|i| {
-            i.key_pressed(egui::Key::Enter)
-                && !i.events.iter().any(|ev| matches!(ev, egui::Event::Ime(_)))
-        });
+    let submitted = focus && !eye_focused && !ime && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if !masked {
         return (changed, submitted);
     }

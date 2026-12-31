@@ -243,6 +243,13 @@ impl Desktop {
             }
             return;
         };
+        if !self
+            .shell
+            .agents
+            .poll(ctx, &self.runtime, self.vault.as_ref(), &mut self.mcp)
+        {
+            return;
+        }
         for i in 0..self.mcp.slots.len() {
             let queue = self.mcp.slots[i].poll(ctx);
             if !queue.is_empty() && !db.submit(queue) {
@@ -276,129 +283,116 @@ impl Desktop {
         }
         self.mcp.listen(&self.runtime, ctx, db);
     }
-    fn pairing_options(ui: &mut Ui) {
-        super::theme::disclosure(l("配对客户端")).show(ui, |ui| {
-            ui.caption(l(
-                "每个客户端单独复制一份。仅保存到本机用户设置，勿分享或提交到项目。",
-            ));
-            ui.caption(l(
-                "核对配对编号后，可在限时只读审批中允许重连。复制配置不会授予权限。",
-            ));
-            let id = ui.id().with("paired-config-receipt");
-            ui.horizontal_wrapped(|ui| {
-                use crate::mcp::PairedClient;
-                for (host, title) in [
-                    (PairedClient::Codex, "复制 Codex 配对配置"),
-                    (PairedClient::WorkBuddy, "复制 WorkBuddy 配对配置"),
-                    (PairedClient::Json, "复制 JSON 配对配置"),
-                ] {
-                    if super::secondary(ui, l(title)) {
-                        let receipt =
-                            if let Some((label, config)) = crate::mcp::Hub::paired_config(host) {
-                                ui.ctx().copy_text(config);
-                                format!("{} · {} {label}", l("已复制"), l("配对编号"))
-                            } else {
-                                l("无法生成配对配置").to_owned()
-                            };
-                        ui.ctx().data_mut(|d| d.insert_temp(id, receipt));
-                    }
-                }
+    pub(super) fn mcp_controls(&mut self, ui: &mut Ui, pairing: &mut super::pairing::Editor) {
+        let db = self.journal.as_ref().filter(|db| !db.failed());
+        let ready = self.shell.agents.ready();
+        let mut enabled = db.is_some() && ready && !self.mcp.paused;
+        let initial = enabled;
+        super::theme::control_row(ui, |ui| {
+            ui.heading(l("MCP 与 Agent"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = l("本机接入");
+                let width = ui
+                    .painter()
+                    .layout_no_wrap(
+                        text.into(),
+                        egui::FontId::proportional(super::theme::BODY),
+                        ui.visuals().text_color(),
+                    )
+                    .size()
+                    .x
+                    + 62.;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width.min(ui.available_width()), super::theme::CONTROL),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if !ready || db.is_none() {
+                            ui.disable();
+                        }
+                        super::option(ui, text, &mut enabled);
+                    },
+                );
             });
-            if let Some(receipt) = ui.ctx().data(|d| d.get_temp::<String>(id)) {
-                ui.caption(receipt);
-            }
         });
-    }
-    pub(super) fn mcp_controls(&mut self, ui: &mut Ui) {
-        let Some(db) = self.journal.as_ref().filter(|db| !db.failed()) else {
+        if enabled != initial {
+            if enabled {
+                self.mcp.paused = false;
+            } else {
+                self.mcp.pause();
+            }
+            ui.ctx().request_repaint();
+        }
+        let Some(db) = db else {
             ui.colored_label(ui.visuals().error_fg_color, l("审计存储不可用，已禁用接入"));
             return;
         };
-        let n = self
-            .mcp
-            .slots
-            .iter()
-            .filter(|ep| !ep.client.is_empty())
-            .count();
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                if self.mcp.paused {
-                    ui.visuals().weak_text_color()
-                } else {
-                    super::success(ui)
-                },
-                l(if self.mcp.paused {
-                    "已暂停"
-                } else {
-                    "允许本机接入"
-                }),
+        if !ready {
+            pairing.show(
+                ui,
+                &mut self.shell.agents,
+                &self.runtime,
+                self.vault.as_ref(),
             );
-            ui.caption(format!("{} {n} / {}", l("已连接"), self.mcp.slots.len()));
-            if self.mcp.paused {
-                if super::secondary(ui, l("恢复接入")) {
-                    self.mcp.paused = false;
-                    ui.ctx().request_repaint();
-                }
-            } else if super::secondary(ui, l("暂停接入")) {
-                self.mcp.pause();
-                ui.ctx().request_repaint();
-            }
-        });
+            return;
+        }
         if !crate::mcp::Hub::available(db) {
             ui.caption(l("本地通道不可用"));
             return;
         }
         ui.add_space(8.);
-        ui.label(super::bold(l("连接 AI 客户端"), 15.));
-        ui.label(l("复制配置到客户端的全局 MCP 设置，保持 fdshell 运行。"));
-        ui.horizontal_wrapped(|ui| {
-            for (codex, name) in [(true, "复制 Codex 配置"), (false, "复制 JSON 配置")] {
-                if super::secondary(ui, l(name))
-                    && let Some(config) = crate::mcp::Hub::config(codex)
-                {
-                    ui.ctx().copy_text(config);
-                }
-            }
-        });
-        Self::pairing_options(ui);
-        crate::ui::theme::disclosure(l("查看配置")).show(ui, |ui| {
-            if let Some(config) = crate::mcp::Hub::config(true) {
-                ui.add(egui::Label::new(egui::RichText::new(config).monospace()).wrap());
-            }
-        });
-        ui.add_space(10.);
-        ui.separator();
-        ui.label(super::bold(l("连接权限"), 15.));
-        ui.caption(l(
-            "客户端可看到已开放的连接名称和环境，请勿在名称中填写密钥。",
-        ));
-        ui.label(l("首次使用需本机批准，权限不超过连接设置。"));
-        for p in self
-            .book
-            .profiles
+        pairing.show(
+            ui,
+            &mut self.shell.agents,
+            &self.runtime,
+            self.vault.as_ref(),
+        );
+        ui.add_space(12.);
+        let n = self
+            .mcp
+            .slots
             .iter()
-            .filter(|p| crate::mcp::operation::discoverable(p))
-        {
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(format!("#{}", p.id));
-                ui.label(&p.name);
-                let level = super::approval::level(p);
-                ui.label(level);
-                let detail = super::approval::ceiling(p);
-                if detail != level {
-                    ui.caption(detail);
+            .filter(|s| !s.client.is_empty())
+            .count();
+        super::tools::group(ui, |ui| {
+            super::theme::control_row(ui, |ui| {
+                ui.label(l("在线客户端"))
+                    .on_hover_text(l("有效授权期间保持连接。无授权且空闲 30 分钟后断开。"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.caption(format!("{n} / {}", self.mcp.slots.len()));
+                });
+            });
+            if n > 0 || self.mcp.access.pairings().has_entries() {
+                super::agent::sessions(
+                    ui,
+                    &mut self.mcp,
+                    &self.book.profiles,
+                    self.journal.as_ref(),
+                );
+            }
+            ui.separator();
+            super::theme::disclosure(l("连接权限")).show(ui, |ui| {
+                ui.caption(l(
+                    "客户端可看到已开放的连接名称和环境，请勿在名称中填写密钥。",
+                ));
+                ui.caption(l("首次使用需本机批准，权限不超过连接设置。"));
+                for p in self
+                    .book
+                    .profiles
+                    .iter()
+                    .filter(|p| crate::mcp::operation::discoverable(p))
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.monospace(format!("#{}", p.id));
+                        ui.label(&p.name);
+                        let level = super::approval::level(p);
+                        ui.label(level);
+                        let detail = super::approval::ceiling(p);
+                        if detail != level {
+                            ui.caption(detail);
+                        }
+                    });
                 }
             });
-        }
-        ui.add_space(10.);
-        ui.separator();
-        ui.label(super::bold(l("在线客户端"), 15.));
-        ui.caption(l("有效授权期间保持连接。无授权且空闲 30 分钟后断开。"));
-        super::agent::sessions(
-            ui,
-            &mut self.mcp,
-            &self.book.profiles,
-            self.journal.as_ref(),
-        );
+        });
     }
 }

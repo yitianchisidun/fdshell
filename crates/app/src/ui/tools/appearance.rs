@@ -1,4 +1,5 @@
 //! A reversible settings draft. No remote paths, uploads or saved image bytes.
+use super::group;
 use crate::{
     egui::{self, Context, Ui, vec2},
     files::picker::{Pick, Selection},
@@ -350,19 +351,6 @@ impl Draft {
             ui.colored_label(theme::colors(ui).failure, l(e));
         }
     }
-}
-fn group(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    let c = theme::colors(ui);
-    egui::Frame::new()
-        .fill(c.bg)
-        .stroke(egui::Stroke::new(1_f32, c.line))
-        .corner_radius(14.)
-        .inner_margin(egui::Margin::symmetric(14, 7))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.;
-            add(ui);
-        });
 }
 fn choose(prefs: &mut Reading, path: Option<std::path::PathBuf>) {
     prefs.wallpaper_enabled = Some(prefs.use_wallpaper());

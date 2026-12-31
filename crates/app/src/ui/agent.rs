@@ -166,7 +166,7 @@ fn permission(ui: &mut Ui, target: &Profile, grant: &Live) -> Option<&'static st
                     ui.horizontal_wrapped(status);
                 }
                 if !grant.blocked {
-                    ui.caption(approval::scope_names(target, &grant.scopes));
+                    approval::scope_details(ui, target, &grant.scopes);
                 }
             });
     }
@@ -191,6 +191,9 @@ pub(super) fn sessions(
                 continue;
             };
             ui.push_id(("paired", grant.id), |ui| {
+                if let Some(name) = &saved.agent {
+                    ui.strong(name);
+                }
                 ui.caption(format!(
                     "{} · {} {}",
                     saved.owner.split(" #").next().unwrap_or("MCP"),
@@ -233,17 +236,24 @@ pub(super) fn sessions(
         ui.push_id(egui::Id::new(&slot.client), |ui| {
             ui.spacing_mut().item_spacing = vec2(8., 4.);
             ui.add_space(5.);
-            if session_title(ui, &slot.application, &slot.client) {
-                slot.disconnect();
-                ui.ctx().request_repaint();
-                return;
-            }
             let Some((client, session)) =
                 slot.session().filter(|(client, _)| *client == slot.client)
             else {
                 ui.ctx().request_repaint_after(Duration::from_millis(50));
                 return;
             };
+            let title = session
+                .agent_name()
+                .map(|name| format!("{name} · {}", slot.application));
+            if session_title(
+                ui,
+                title.as_deref().unwrap_or(&slot.application),
+                &slot.client,
+            ) {
+                slot.disconnect();
+                ui.ctx().request_repaint();
+                return;
+            }
             egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: 16,

@@ -1205,36 +1205,66 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
             "同じ Windows アカウントでこの設定を持つ全アプリが読み取れます。",
             "All apps with this configuration on this Windows account can reuse read access.",
         ],
-        "配对客户端" => ["配對用戶端", "クライアントをペアリング", "Pair a client"],
-        "每个客户端单独复制一份。仅保存到本机用户设置，勿分享或提交到项目。" => {
-            [
-                "每個用戶端分別複製一份。僅儲存至本機使用者設定，請勿分享或提交到專案。",
-                "クライアントごとに発行し、ローカルのユーザー設定にのみ保存してください。共有やコミットはしないでください。",
-                "Create a separate copy per client. Save only in local user settings. Do not share or commit it.",
-            ]
-        }
-        "核对配对编号后，可在限时只读审批中允许重连。复制配置不会授予权限。" => {
-            [
-                "核對配對編號後，可在限時唯讀核准中允許重新連線。複製設定不會授予權限。",
-                "番号を確認し、時間指定の読み取り時に再接続を許可できます。コピーだけではアクセスできません。",
-                "Match the ID before allowing reconnection during a timed read approval. Copying grants no access.",
-            ]
-        }
-        "复制 Codex 配对配置" => [
-            "複製 Codex 配對設定",
-            "Codex ペア設定をコピー",
-            "Copy paired Codex config",
+        "本机接入" => ["本機連線", "ローカル接続", "Local access"],
+        "自定义 Agent" => ["自訂 Agent", "カスタム Agent", "Custom Agent"],
+        "共用此配置会共享配对授权。" => [
+            "共用此設定會共用配對授權。",
+            "設定を共有するとペア権限も共有されます。",
+            "Sharing this config also shares its paired access.",
         ],
-        "复制 WorkBuddy 配对配置" => [
-            "複製 WorkBuddy 配對設定",
-            "WorkBuddy ペアリング設定をコピー",
-            "Copy WorkBuddy pairing",
+        "配对编号固定，会话号随连接变化。" => [
+            "配對編號固定，工作階段編號隨連線變更。",
+            "ペア番号は固定で、セッション番号は接続ごとに変わります。",
+            "The pairing ID stays the same. Each connection has a new session ID.",
         ],
-        "复制 JSON 配对配置" => [
-            "複製 JSON 配對設定",
-            "JSON ペア設定をコピー",
-            "Copy paired JSON config",
+        "新建 Agent" => ["新增 Agent", "Agent を作成", "New Agent"],
+        "创建 Agent" => ["建立 Agent", "Agent を作成", "Create Agent"],
+        "加载中" => ["載入中", "読み込み中", "Loading"],
+        "复制配置" => ["複製設定", "設定をコピー", "Copy config"],
+        "通用 JSON" => ["通用 JSON", "汎用 JSON", "Generic JSON"],
+        "复制「{name}」配置" => [
+            "複製「{name}」設定",
+            "「{name}」の設定をコピー",
+            "Copy {name} config",
         ],
+        "保存名称" => ["儲存名稱", "名前を保存", "Save name"],
+        "复制普通配置" => ["複製一般設定", "通常の設定をコピー", "Copy unpaired config"],
+        "仅当前会话有效，重连后重新申请。" => [
+            "僅限本次工作階段，重新連線後需再次申請。",
+            "現在のセッションのみ有効です。再接続時に再申請します。",
+            "Access lasts for this session only. Reconnect to request it again.",
+        ],
+        "删除后将断开此 Agent 的会话并撤销授权，原配置将失效。" => [
+            "刪除後將中斷此 Agent 的工作階段並撤銷授權，原設定將失效。",
+            "削除するとこの Agent の接続が切れ、権限と元の設定が無効になります。",
+            "Deleting this Agent disconnects its sessions, revokes access and invalidates the old config.",
+        ],
+        "无法读取 Agent，已暂停接入。请检查本机账户和存储。" => [
+            "無法讀取 Agent，已暫停接入。請檢查本機帳戶和儲存空間。",
+            "Agent を読み込めず、接続を停止しました。アカウントとストレージを確認してください。",
+            "Could not load Agents. Access is paused. Check your local account and storage.",
+        ],
+        "无法保存 Agent，请检查本机存储。" => [
+            "無法儲存 Agent，請檢查本機儲存空間。",
+            "Agent を保存できません。ストレージを確認してください。",
+            "Could not save Agent. Check local storage.",
+        ],
+        "名称限 1–24 个字，可用文字、数字、空格和常用分隔符。" => [
+            "名稱限 1–24 個字，可用文字、數字、空格和常用分隔符號。",
+            "名前には文字、数字、空白、一般的な区切り記号を 1～24 文字で入力してください。",
+            "Use 1–24 letters, numbers, spaces or common separators.",
+        ],
+        "Agent 名称已存在" => [
+            "Agent 名稱已存在",
+            "この Agent 名は使用中です",
+            "Agent name already in use",
+        ],
+        "已达到 Agent 数量上限" => [
+            "已達到 Agent 數量上限",
+            "Agent の上限に達しました",
+            "Agent limit reached",
+        ],
+        "Agent 不存在" => ["Agent 不存在", "Agent がありません", "Agent not found"],
         "无法生成配对配置" => [
             "無法產生配對設定",
             "ペア設定の作成に失敗しました",
@@ -1538,11 +1568,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "跟随系统" => ["跟隨系統", "システム設定に従う", "System"],
         "浅色" => ["淺色", "ライト", "Light"],
         "深色" => ["深色", "ダーク", "Dark"],
-        "保持桌面端运行，将配置加入客户端的全局 MCP 设置。" => [
-            "保持桌面端執行，將設定加入用戶端的全域 MCP 設定。",
-            "デスクトップを実行したままクライアントのグローバル MCP 設定に追加します。",
-            "Keep the desktop app running and add this to your client's global MCP settings.",
-        ],
         "新建连接或本地终端" => [
             "新增連線或本機終端機",
             "接続またはローカル端末を作成",
@@ -1610,8 +1635,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
                 "Clients supply their own names. Only loaded counts or CPU cores and used memory are shared.",
             ]
         }
-        "复制 Codex 配置" => ["複製 Codex 設定", "Codex 設定をコピー", "Copy Codex config"],
-        "复制 JSON 配置" => ["複製 JSON 設定", "JSON 設定をコピー", "Copy JSON config"],
         "审计存储不可用，已禁用接入" => [
             "稽核儲存區無法使用，已停用存取",
             "監査ストレージの障害で接続を無効にしました",
@@ -1765,7 +1788,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "显示预览" => ["顯示預覽", "プレビューを表示", "Show preview"],
         "服务未接入" => ["服務未接入", "サービス未接続", "Service unavailable"],
-        "已配对客户端" => ["已配對用戶端", "ペアリング済み", "Paired clients"],
         "本机加密" => ["本機加密", "ローカル暗号化", "Local encryption"],
         "删除本机连接及已存密码，远端数据不受影响。" => [
             "刪除本機連線及已存密碼，遠端資料不受影響。",
@@ -2114,10 +2136,15 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         "请按快捷键" => ["請按快捷鍵", "キーを押す", "Press keys"],
         "未设置" => ["未設定", "未設定", "Not set"],
         "执行查询" => ["執行查詢", "クエリを実行", "Run query"],
-        "Esc 取消 · Backspace 清除" => [
-            "Esc 取消 · Backspace 清除",
-            "Esc で取消 · Backspace で解除",
-            "Esc to cancel · Backspace to clear",
+        "Ctrl 组合键或 F1–F12 · Esc 取消 · Backspace 清除" => [
+            "Ctrl 組合鍵或 F1–F12 · Esc 取消 · Backspace 清除",
+            "Ctrl の組み合わせか F1–F12 · Esc で取消 · Backspace で解除",
+            "Ctrl combination or F1–F12 · Esc to cancel · Backspace to clear",
+        ],
+        "此快捷键已保留，请换一个组合键" => [
+            "此快捷鍵已保留，請換一個組合鍵",
+            "予約済みのキーです。別の組み合わせをお試しください",
+            "Reserved shortcut. Try another combination.",
         ],
         "搜索设置" => ["搜尋設定", "設定を検索", "Search settings"],
         "快捷键" => ["快速鍵", "ショートカット", "Shortcuts"],
@@ -2223,17 +2250,6 @@ fn translations(key: &str) -> Option<[&'static str; 3]> {
         ],
         "允许一次" => ["允許一次", "今回のみ許可", "Allow once"],
         "拒绝" => ["拒絕", "拒否", "Deny"],
-        "连接 AI 客户端" => [
-            "連線 AI 用戶端",
-            "AI クライアントを接続",
-            "Connect an AI client",
-        ],
-        "复制配置到客户端的全局 MCP 设置，保持 fdshell 运行。" => [
-            "將設定複製到用戶端的全域 MCP 設定，保持 fdshell 執行。",
-            "クライアントのグローバル MCP 設定にコピーし、fdshell を起動したままにします。",
-            "Copy the configuration into your client's global MCP settings and keep fdshell running.",
-        ],
-        "查看配置" => ["檢視設定", "設定を表示", "View configuration"],
         "SSH 执行命令，数据库查询库名或时间，Redis 检查连通性或键数量。" => {
             [
                 "SSH 執行命令，資料庫查詢庫名或時間，Redis 檢查連線或鍵數量。",

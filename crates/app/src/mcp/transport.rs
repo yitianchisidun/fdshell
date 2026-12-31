@@ -48,7 +48,12 @@ pub(super) fn pair_code() -> Option<String> {
     Some(format!("{:032x}", u128::from_be_bytes(random().ok()?)))
 }
 
-pub(super) fn paired_config() -> Option<(String, String)> {
+#[cfg(test)]
+fn paired_config() -> Option<(String, String)> {
+    let (key, sealed) = new_pair()?;
+    Some((super::consent::fingerprint(&key), sealed))
+}
+pub(super) fn new_pair() -> Option<([u8; 32], String)> {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ed25519_dalek::SigningKey;
     let mut seed = Zeroizing::new([0u8; 32]);
@@ -57,14 +62,17 @@ pub(super) fn paired_config() -> Option<(String, String)> {
     let sealed =
         windows_dpapi::encrypt_data(&*seed, windows_dpapi::Scope::User, Some(wire::PAIR_CONTEXT))
             .ok()?;
-    let label = super::consent::fingerprint(key.verifying_key().as_bytes());
-    Some((label, URL_SAFE_NO_PAD.encode(sealed)))
+    Some((
+        key.verifying_key().to_bytes(),
+        URL_SAFE_NO_PAD.encode(sealed),
+    ))
 }
 pub(super) use wire::PAIR_ENV;
 
 async fn accept_identity<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
     code: &str,
+    accepts: impl FnOnce(&[u8; 32]) -> bool,
 ) -> std::io::Result<Option<[u8; 32]>> {
     use ed25519_dalek::{Signature, VerifyingKey};
     use tokio::io::AsyncWriteExt;
@@ -86,6 +94,11 @@ async fn accept_identity<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin
             )
         })
         .map_err(|_| std::io::ErrorKind::PermissionDenied)?;
+    if !accepts(&key) {
+        // Explicit rejection lets compatible bridges report PAIRING_FAILED before forwarding a request.
+        stream.write_u8(0).await?;
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     stream.write_u8(1).await?;
     Ok(Some(key))
 }
@@ -104,10 +117,18 @@ pub(super) async fn serve<F: std::future::Future<Output = Option<Vec<u8>>> + Sen
     code: String,
     mut handler: impl FnMut(Vec<u8>) -> F + Send,
 ) {
-    let _ = serve_attached(code, |msg, _| handler(msg), IDLE, || Duration::ZERO).await;
+    let _ = serve_attached(
+        code,
+        |_| true,
+        |msg, _| handler(msg),
+        IDLE,
+        || Duration::ZERO,
+    )
+    .await;
 }
 pub(super) async fn serve_attached<F: std::future::Future<Output = Option<Vec<u8>>> + Send>(
     code: String,
+    accepts: impl FnOnce(&[u8; 32]) -> bool + Send,
     mut dispatch: impl FnMut(Vec<u8>, Option<[u8; 32]>) -> F + Send,
     idle: Duration,
     keep: impl Fn() -> Duration + Send,
@@ -127,7 +148,7 @@ pub(super) async fn serve_attached<F: std::future::Future<Output = Option<Vec<u8
     if server.connect().await.is_err() {
         return "通信中断";
     }
-    let Ok(Ok(key)) = timeout(HANDSHAKE, accept_identity(&mut server, &code)).await else {
+    let Ok(Ok(key)) = timeout(HANDSHAKE, accept_identity(&mut server, &code, accepts)).await else {
         return "通信中断";
     };
     let mut handler = |bytes| dispatch(bytes, key);
@@ -233,7 +254,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_config_proof_does_not_fall_back_to_anonymous() -> io::Result<()> {
         let (mut a, mut b) = tokio::io::duplex(512);
-        let (result, sent) = tokio::join!(accept_identity(&mut a, "test"), async {
+        let (result, sent) = tokio::join!(accept_identity(&mut a, "test", |_| true), async {
             wire::exchange(&mut b, "test", false, true).await?;
             b.write_all(&[0; 96]).await
         });
@@ -250,7 +271,7 @@ mod tests {
         let mut previous = None;
         for fresh in [true, false] {
             let (mut a, mut b) = tokio::io::duplex(512);
-            let (result, sent) = tokio::join!(accept_identity(&mut a, "test"), async {
+            let (result, sent) = tokio::join!(accept_identity(&mut a, "test", |_| true), async {
                 let (client, server) = wire::exchange(&mut b, "test", false, true).await?;
                 let proof = previous.get_or_insert_with(|| {
                     key.sign(&wire::transcript(&client, &server)).to_bytes()
@@ -268,6 +289,25 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn retired_pair_fails_before_dispatch() -> io::Result<()> {
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[8; 32]);
+        let (mut a, mut b) = tokio::io::duplex(512);
+        let (server, client) = tokio::join!(
+            accept_identity(&mut a, "test", |id| *id != key.verifying_key().to_bytes()),
+            async {
+                let (client, server) = wire::exchange(&mut b, "test", false, true).await?;
+                b.write_all(key.verifying_key().as_bytes()).await?;
+                b.write_all(&key.sign(&wire::transcript(&client, &server)).to_bytes())
+                    .await?;
+                b.read_u8().await
+            }
+        );
+        assert!(matches!(server,Err(e) if e.kind()==ErrorKind::PermissionDenied));
+        assert_eq!(client?, 0);
+        Ok(())
+    }
     async fn connect(path: &str) -> io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
         timeout(HANDSHAKE, async {
             loop {
@@ -396,6 +436,7 @@ mod tests {
         let started = Instant::now();
         let task = tokio::spawn(serve_attached(
             code.clone(),
+            |_| true,
             |_, _| async { Some(b"ok".to_vec()) },
             Duration::from_millis(130),
             move || Duration::from_millis(420).saturating_sub(started.elapsed()),

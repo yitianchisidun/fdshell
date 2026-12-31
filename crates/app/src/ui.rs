@@ -19,6 +19,7 @@ mod hash;
 mod local_time;
 pub(crate) mod lock;
 pub(crate) mod pager;
+mod pairing;
 mod queries;
 mod sql_completion;
 mod sql_ddl;

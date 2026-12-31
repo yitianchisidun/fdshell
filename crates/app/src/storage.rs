@@ -33,6 +33,7 @@ mod platform {
 }
 use zeroize::Zeroizing;
 const LIMIT: usize = 64 * 1024 * 1024;
+const AGENTS: &[u8] = b"fdshell/agents/v1";
 const HEADER: &[u8] = b"FDS1";
 const FAILURE: &str = "无法保存，请检查本机磁盘空间与访问权限。";
 const INVALID: &str = "无法解密或识别连接库，已停止写入。请检查 Windows 账户与备份。";
@@ -233,14 +234,48 @@ impl Vault {
         if blob.len() > LIMIT {
             return Err("加密连接库空间不足，请将大型脚本另存为 SQL 文件。");
         }
+        self.replace("connections", &blob)
+    }
+    // Separate from portable connections and audit exports. Local pairings stay on this account.
+    pub(crate) fn agents(&self) -> Outcome<crate::mcp::agents::Directory> {
+        let file = match File::open(self.root.join("agents.fds")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(_) => return Err(INVALID),
+        };
+        let mut bytes = Vec::new();
+        const MAX: u64 = 1024 * 1024;
+        file.take(MAX + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| INVALID)?;
+        if bytes.len() as u64 > MAX {
+            return Err(INVALID);
+        }
+        let data = Zeroizing::new(platform::open(&bytes, Some(AGENTS)).ok_or(INVALID)?);
+        let directory: crate::mcp::agents::Directory =
+            serde_json::from_slice(&data).map_err(|_| INVALID)?;
+        directory.valid().then_some(directory).ok_or(INVALID)
+    }
+    pub(crate) fn save_agents(&self, directory: &crate::mcp::agents::Directory) -> Outcome<()> {
+        if !directory.valid() {
+            return Err(FAILURE);
+        }
+        let bytes = Zeroizing::new(serde_json::to_vec(directory).map_err(|_| FAILURE)?);
+        let blob = platform::seal(&bytes, Some(AGENTS)).ok_or(FAILURE)?;
+        if blob.len() > 1024 * 1024 {
+            return Err(FAILURE);
+        }
+        self.replace("agents", &blob)
+    }
+    fn replace(&self, stem: &str, blob: &[u8]) -> Outcome<()> {
         let tmp = self.root.join(format!(
-            "connections-{:016x}.new",
+            "{stem}-{:016x}.new",
             getrandom::u64().map_err(|_| FAILURE)?
         ));
-        let dest = self.root.join("connections.fds");
+        let dest = self.root.join(format!("{stem}.fds"));
         let mut f = File::create_new(&tmp).map_err(|_| "无法创建临时文件，请检查连接目录。")?;
         let result = (|| {
-            f.write_all(&blob)?;
+            f.write_all(blob)?;
             f.sync_all()?;
             drop(f);
             fs::rename(&tmp, dest)

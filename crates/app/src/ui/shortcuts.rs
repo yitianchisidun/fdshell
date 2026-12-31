@@ -78,7 +78,7 @@ impl Binding {
                 | Key::F12
         );
         let letter = key.name().len() == 1 && key.name().as_bytes()[0].is_ascii_alphanumeric();
-        if (key == Key::F10 && m.shift)
+        if Self::reserved(key, m)
             || m.alt
             || m.mac_cmd
             || (!ctrl && !function)
@@ -88,15 +88,18 @@ impl Binding {
                     key,
                     Key::Space | Key::Enter | Key::Comma | Key::Period | Key::Slash
                 ))
-            || (ctrl
-                && (matches!(
-                    key,
-                    Key::C | Key::V | Key::X | Key::Z | Key::Y | Key::A | Key::L | Key::F4
-                ) || (!m.shift && matches!(key, Key::W | Key::R))))
         {
             return None;
         }
         Some(Self::chord(ctrl, m.shift, key))
+    }
+    fn reserved(key: Key, m: Modifiers) -> bool {
+        (key == Key::F10 && m.shift)
+            || ((m.ctrl || m.command)
+                && (matches!(
+                    key,
+                    Key::C | Key::V | Key::X | Key::Z | Key::Y | Key::A | Key::L | Key::F4
+                ) || (!m.shift && matches!(key, Key::W | Key::R))))
     }
     fn parse(value: &str) -> Option<Self> {
         if value.is_empty() {
@@ -275,6 +278,11 @@ impl Editor {
     }
     pub(super) fn capture(&mut self, ctx: &Context) {
         let Some(target) = self.listening else { return };
+        if !ctx.input(|i| i.focused) {
+            self.stop();
+            return;
+        }
+        let mut reserved = false;
         let input = ctx.input_mut(|i| {
             let mut event = None;
             i.events.retain(|e| match e {
@@ -290,16 +298,29 @@ impl Editor {
                     }
                     false
                 }
-                Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy => false,
+                // The Windows backend translates clipboard shortcuts before
+                // emitting a key event. Never inspect or retain the payload.
+                Event::Paste(_) | Event::Cut | Event::Copy => {
+                    reserved = true;
+                    false
+                }
+                Event::Text(_) => false,
                 _ => true,
             });
             event
         });
-        let Some((key, m)) = input else { return };
+        let Some((key, m)) = input else {
+            if reserved {
+                self.message = l("此快捷键已保留，请换一个组合键").into();
+            }
+            return;
+        };
         if key == Key::Escape {
             self.stop()
         } else if key == Key::Backspace && m == Modifiers::NONE {
             self.set(target, Binding::Off)
+        } else if Binding::reserved(key, m) {
+            self.message = l("此快捷键已保留，请换一个组合键").into();
         } else if let Some(b) = Binding::from_event(key, m) {
             self.set(target, b)
         } else {
@@ -333,40 +354,66 @@ impl Editor {
             ui.push_id(a.id(), |ui| {
                 ui.horizontal(|ui| {
                     ui.set_height(34.);
-                    ui.label(l(label));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled_ui(b != initial, |ui| {
-                                super::icon_button(
-                                    ui,
-                                    "cell-undo",
-                                    l("恢复默认"),
-                                    super::TOOL_BUTTON,
-                                )
-                                .clicked()
-                            })
-                            .inner
-                        {
-                            self.set(a, initial);
-                        }
-                        let text = if listening {
-                            l("请按快捷键")
-                        } else if b == Binding::Off {
-                            l("未设置")
-                        } else {
-                            &shortcut
-                        };
-                        if super::theme::key_recorder(ui, text, listening).clicked() {
-                            self.message.clear();
-                            self.listening = if listening { None } else { Some(a) };
-                        }
-                    });
+                    let row = ui.available_rect_before_wrap();
+                    let name = ui.add(egui::Label::new(l(label)).selectable(false));
+                    let field = ui
+                        .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled_ui(b != initial, |ui| {
+                                    super::icon_button(
+                                        ui,
+                                        "cell-undo",
+                                        l("恢复默认"),
+                                        super::TOOL_BUTTON,
+                                    )
+                                    .clicked()
+                                })
+                                .inner
+                            {
+                                self.set(a, initial);
+                            }
+                            let text = if listening {
+                                let m = ui.input(|i| i.modifiers);
+                                match (m.ctrl || m.command, m.shift) {
+                                    (true, true) => "Ctrl+Shift+…",
+                                    (true, false) => "Ctrl+…",
+                                    (false, true) => "Shift+…",
+                                    _ => l("请按快捷键"),
+                                }
+                            } else if b == Binding::Off {
+                                l("未设置")
+                            } else {
+                                &shortcut
+                            };
+                            super::theme::key_recorder(ui, text, listening).labelled_by(name.id)
+                        })
+                        .inner;
+                    // Keep one keyboard focus stop and exclude the separate reset button.
+                    let title = ui.interact(
+                        row.with_max_x(field.rect.left()),
+                        field.id.with("title"),
+                        egui::Sense::click() - egui::Sense::focusable_noninteractive(),
+                    );
+                    let hit = field
+                        .union(title)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if hit.clicked() {
+                        self.message.clear();
+                        self.listening = Some(a);
+                        hit.request_focus();
+                        ui.ctx().request_repaint();
+                    } else if listening && hit.clicked_elsewhere() {
+                        self.stop();
+                    }
                 });
                 if self.listening == Some(a) {
-                    if self.message.is_empty() {
-                        ui.small(l("Esc 取消 · Backspace 清除"));
+                    let hint = if self.message.is_empty() {
+                        ui.small(l("Ctrl 组合键或 F1–F12 · Esc 取消 · Backspace 清除"))
                     } else {
-                        ui.colored_label(ui.visuals().error_fg_color, &self.message);
+                        ui.colored_label(ui.visuals().error_fg_color, &self.message)
+                    };
+                    if !listening {
+                        hint.scroll_to_me(None);
                     }
                 }
                 ui.separator();
@@ -485,22 +532,43 @@ mod tests {
         let root = std::env::temp_dir().join(format!("fdshell-keys-{}", std::process::id()));
         std::fs::create_dir(&root)?;
         {
-            let (vault, book) = Vault::test_store(root.clone())?;
-            let ctx = Context::default();
+            use crate::ui::ops_lab::{click, frame, scene};
+            let (vault, mut book) = Vault::test_store(root.clone())?;
+            book.disable_updates = true;
+            let ctx = scene();
+            crate::ui::theme::reduce_motion(&ctx, true);
             let rt = tokio::runtime::Builder::new_current_thread().build()?;
             let mut app = Desktop::from_book(rt, &ctx, None, book, String::new());
             app.vault = Some(std::sync::Arc::new(vault));
             app.show_settings();
-            let draft = app.shell.settings.as_mut().ok_or("settings")?;
-            draft
+            app.shell
+                .settings
+                .as_mut()
+                .ok_or("settings")?
                 .keys
-                .set(Connections, Binding::chord(false, false, Key::F8));
-            draft.keys.set(Refresh, Binding::Off);
-            let mut next = app.book.clone();
-            next.shortcuts = draft.keys.save();
-            next.disable_updates = true;
-            app.shell.settings = None;
-            app.save_preferences(&ctx, next);
+                .set(Refresh, Binding::Off);
+            let mut draw = |ui: &mut Ui| {
+                if let Some(d) = &mut app.shell.settings {
+                    d.keys.capture(ui.ctx());
+                }
+                app.preferences(ui.ctx());
+            };
+            click(&ctx, l("快捷键"), &mut draw)?;
+            // A second click on the same row should still leave it ready to record.
+            click(&ctx, l("搜索连接和对象"), &mut draw)?;
+            click(&ctx, l("请按快捷键"), &mut draw)?;
+            for event in [Event::Copy, Event::Cut, Event::Paste("private".into())] {
+                let out = frame(&ctx, vec![event], &mut draw);
+                assert!(
+                    out.shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                    if t.galley.text() == l("此快捷键已保留，请换一个组合键")))
+                );
+            }
+            frame(&ctx, vec![fire(Key::F8, Modifiers::NONE)], &mut draw);
+            click(&ctx, l("应用"), &mut draw)?;
+            assert!(app.shell.settings.is_none() && app.saving.is_some());
             let start = Instant::now();
             while app.saving.is_some() && start.elapsed() < Duration::from_secs(5) {
                 app.poll(&ctx);

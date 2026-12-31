@@ -554,6 +554,7 @@ async fn installed_client() -> Check {
         let mut identity = None;
         let listener = serve_attached(
             slot_key(&seed, 0),
+            |_| true,
             |bytes, key| {
                 let ret = peer.handle(&bytes);
                 if peer.ready {
